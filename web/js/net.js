@@ -1,0 +1,148 @@
+// WebSocket 连接管理：自动重连（指数退避，上限 5s）、状态回调、发送队列。
+// 主动心跳：连接静默 25s 后发应用层 ping；发出 ping 后 10s 内没有任何消息（含 pong）
+// 就判定为半开连接并立即重连，不干等 TCP 超时。
+
+const SILENT_MS = 25000;
+const PONG_TIMEOUT_MS = 10000;
+const WATCHDOG_MS = 5000;
+
+export class Connection {
+  constructor({ onMessage, onStatus, onOpen }) {
+    this.onMessage = onMessage;
+    this.onStatus = onStatus;
+    this.onOpen = onOpen;
+    this.ws = null;
+    this.timer = null;
+    this.attempt = 0;
+    this.intentional = false;
+    this.backoff = [400, 800, 1600, 3000, 5000];
+    this.lastMessageAt = 0;
+    this.pingSentAt = 0;
+    this.watchdog = setInterval(() => this.checkAlive(), WATCHDOG_MS);
+  }
+
+  get isOpen() {
+    return !!this.ws && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  ensureOpen() {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
+    this.intentional = false;
+    this.open();
+  }
+
+  open() {
+    if (this.ws) return;
+    this.onStatus && this.onStatus('connecting');
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    let ws;
+    try {
+      ws = new WebSocket(`${proto}://${location.host}/ws`);
+    } catch (e) {
+      this.onStatus && this.onStatus('closed');
+      this.scheduleReconnect();
+      return;
+    }
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.attempt = 0;
+      this.lastMessageAt = Date.now();
+      this.pingSentAt = 0;
+      this.onStatus && this.onStatus('open');
+      this.onOpen && this.onOpen();
+    };
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      this.lastMessageAt = Date.now();
+      this.pingSentAt = 0;
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch (e) {
+        console.warn('bad message', e);
+        return;
+      }
+      this.onMessage && this.onMessage(msg);
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.onStatus && this.onStatus('closed');
+      if (!this.intentional) this.scheduleReconnect();
+    };
+    ws.onerror = () => {};
+  }
+
+  scheduleReconnect() {
+    if (this.timer || this.intentional) return;
+    const delay = this.backoff[Math.min(this.attempt, this.backoff.length - 1)];
+    this.attempt++;
+    this.onStatus && this.onStatus('connecting');
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (!this.intentional) this.open();
+    }, delay);
+  }
+
+  /** 看门狗：定期检查连接是否还活着。 */
+  checkAlive() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (this.pingSentAt) {
+      // 已经发过 ping 且在等回音：超过 10s 仍没有任何消息 → 半开连接，主动重连
+      if (now - this.pingSentAt >= PONG_TIMEOUT_MS) this.forceReconnect();
+      return;
+    }
+    if (now - this.lastMessageAt >= SILENT_MS) {
+      this.pingSentAt = now;
+      try {
+        this.ws.send(JSON.stringify({ type: 'ping' }));
+      } catch (e) {
+        this.forceReconnect();
+      }
+    }
+  }
+
+  /** 丢弃当前 socket 并立即重连（旧 socket 的 onclose 会被忽略，不走延迟重连）。 */
+  forceReconnect() {
+    this.pingSentAt = 0;
+    const ws = this.ws;
+    this.ws = null;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (ws) {
+      try { ws.close(); } catch (e) { /* ignore */ }
+    }
+    if (this.intentional) return;
+    this.attempt = 0;
+    this.open();
+  }
+
+  send(obj) {
+    if (!this.isOpen) return false;
+    try {
+      this.ws.send(JSON.stringify(obj));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  disconnect() {
+    this.intentional = true;
+    this.pingSentAt = 0;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      try { ws.close(); } catch (e) { /* ignore */ }
+    }
+    this.onStatus && this.onStatus('idle');
+  }
+}

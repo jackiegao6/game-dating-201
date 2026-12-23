@@ -1,0 +1,113 @@
+//! 全局状态、配置与随机工具。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use engine::rng::Rng64;
+use protocol::ROOM_CODE_ALPHABET;
+use tokio::sync::Mutex;
+
+use crate::room::Room;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub port: u16,
+    pub web_dir: PathBuf,
+    /// 断线后保留座位的时长（秒）
+    pub offline_keep_secs: u64,
+    /// 全员离线且无操作超过该时长（秒）后回收房间
+    pub room_idle_secs: u64,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let port = std::env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
+        let web_dir = std::env::var("WEB_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("web"));
+        let offline_keep_secs = std::env::var("OFFLINE_KEEP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(180);
+        let room_idle_secs = std::env::var("ROOM_IDLE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1800);
+        Self { port, web_dir, offline_keep_secs, room_idle_secs }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub rooms: Arc<Mutex<HashMap<String, Arc<Mutex<Room>>>>>,
+    pub config: Arc<Config>,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        Self { rooms: Arc::new(Mutex::new(HashMap::new())), config: Arc::new(config) }
+    }
+
+    pub async fn get_room(&self, id: &str) -> Option<Arc<Mutex<Room>>> {
+        self.rooms.lock().await.get(id).cloned()
+    }
+
+    pub async fn room_list(&self) -> Vec<(String, Arc<Mutex<Room>>)> {
+        self.rooms.lock().await.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn global_rng() -> std::sync::MutexGuard<'static, Rng64> {
+    static RNG: OnceLock<StdMutex<Rng64>> = OnceLock::new();
+    let m = RNG.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x1234_5678);
+        StdMutex::new(Rng64::new(nanos ^ (std::process::id() as u64) << 32))
+    });
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 取一个随机 u64（用于游戏随机种子等）。
+pub fn random_u64() -> u64 {
+    global_rng().next_u64()
+}
+
+/// 密码学意义上并不重要，但需要足够长且不可猜的重连凭证：128 位十六进制随机。
+pub fn gen_token() -> String {
+    let mut g = global_rng();
+    format!("{:016x}{:016x}", g.next_u64(), g.next_u64())
+}
+
+/// 6 位房间码，字符集剔除 0/O/1/I/L。
+pub fn gen_room_code() -> String {
+    let mut g = global_rng();
+    let n = ROOM_CODE_ALPHABET.len();
+    (0..protocol::ROOM_CODE_LEN)
+        .map(|_| ROOM_CODE_ALPHABET[g.below(n)] as char)
+        .collect()
+}
+
+pub fn next_conn_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 房间内玩家被移除（主动离开或离线超时）后的统一处理。
+pub fn remove_player(room: &mut Room, pid: &str, now: u64) {
+    let Some(pos) = room.players.iter().position(|p| p.id == pid) else { return };
+    room.players.remove(pos);
+    let seats = room.seats();
+    let logs = room.game.on_player_removed(&seats, &pid.to_string(), now);
+    room.push_log(format!("@{pid} 离开了房间"), now);
+    room.push_logs(logs, now);
+    if room.host == pid {
+        room.host.clear();
+    }
+    room.ensure_host(now);
+}

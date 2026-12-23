@@ -1,0 +1,625 @@
+// 浏览器端到端验证（不依赖第三方库，直接用 Chrome DevTools Protocol）。
+// 前置：1) 启动 party-server（BASE_URL，默认 http://127.0.0.1:3100）
+//       2) 启动无头 Chrome：chrome --headless=new --remote-debugging-port=9333 --user-data-dir=F:/tmp/chrome-e2e about:blank
+// 运行：node scripts/ui-e2e.mjs
+// 覆盖：首页创建 → 加入 → 五子棋点击落子/胜负/刷新重连/再来一局换色；你画我猜 3 人开局/选词/画板同步/猜词计分/公布答案。
+
+const CDP_HTTP = process.env.CDP_HTTP || 'http://127.0.0.1:9333';
+const APP = process.env.BASE_URL || 'http://127.0.0.1:3100';
+
+let passed = 0;
+function ok(cond, label) {
+  if (cond) {
+    passed++;
+    console.log(`  PASS  ${label}`);
+  } else {
+    console.error(`  FAIL  ${label}`);
+    throw new Error(`断言失败: ${label}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class Page {
+  constructor(ws) {
+    this.ws = ws;
+    this.seq = 0;
+    this.pending = new Map();
+    this.errors = [];
+    ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id && this.pending.has(m.id)) {
+        const { resolve, reject } = this.pending.get(m.id);
+        this.pending.delete(m.id);
+        if (m.error) reject(new Error(`CDP error ${m.error.message}`));
+        else resolve(m.result);
+      } else if (m.method === 'Runtime.exceptionThrown') {
+        const d = m.params.exceptionDetails;
+        this.errors.push(`exception: ${d.text} ${d.exception?.description || ''}`);
+      } else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
+        this.errors.push(`console.error: ${m.params.args.map((a) => a.value ?? a.description).join(' ')}`);
+      }
+    });
+  }
+
+  static async open(url) {
+    const res = await fetch(`${CDP_HTTP}/json/new?about:blank`, { method: 'PUT' });
+    const info = await res.json();
+    const ws = new WebSocket(info.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', reject, { once: true });
+    });
+    const p = new Page(ws);
+    p.targetId = info.id;
+    await p.send('Page.enable');
+    await p.send('Runtime.enable');
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await p.send('Page.navigate', { url });
+    return p;
+  }
+
+  send(method, params = {}) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expr) {
+    const r = await this.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) {
+      throw new Error(`页面脚本异常: ${r.exceptionDetails.text} ${r.exceptionDetails.exception?.description || ''}`);
+    }
+    return r.result.value;
+  }
+
+  async wait(expr, label, timeout = 8000) {
+    const t0 = Date.now();
+    let last;
+    while (Date.now() - t0 < timeout) {
+      try {
+        last = await this.eval(expr);
+        if (last) return last;
+      } catch (e) {
+        last = e.message;
+      }
+      await sleep(80);
+    }
+    throw new Error(`等待超时: ${label} (last=${JSON.stringify(last)})`);
+  }
+
+  close() {
+    try { this.ws.close(); } catch { /* ignore */ }
+    // 同时关掉浏览器标签页：否则旧标签页里的 WebSocket 仍占着连接，
+    // 经隧道（并发连接有限）跑测试时会拖垮后面的用例
+    if (this.targetId) {
+      try { fetch(`${CDP_HTTP}/json/close/${this.targetId}`).catch(() => {}); } catch { /* ignore */ }
+    }
+  }
+}
+
+const txt = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent || '').trim()`;
+
+async function setInput(page, sel, value) {
+  await page.eval(`(() => {
+    const el = document.querySelector(${JSON.stringify(sel)});
+    el.value = ${JSON.stringify(value)};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return el.value;
+  })()`);
+}
+
+async function setSelect(page, sel, value) {
+  await page.eval(`(() => {
+    const el = document.querySelector(${JSON.stringify(sel)});
+    el.value = ${JSON.stringify(value)};
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value;
+  })()`);
+  await sleep(120);
+}
+
+async function clickCell(page, r, c) {
+  await page.eval(`(() => {
+    const cv = document.querySelector('#gm-canvas');
+    const rect = cv.getBoundingClientRect();
+    const cell = rect.width / 15;
+    const x = rect.left + (${c} + 0.5) * cell;
+    const y = rect.top + (${r} + 0.5) * cell;
+    const init = { clientX: x, clientY: y, bubbles: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0 };
+    cv.dispatchEvent(new PointerEvent('pointerdown', init));
+    cv.dispatchEvent(new PointerEvent('pointerup', init));
+    return true;
+  })()`);
+  await sleep(120);
+}
+
+async function testGomokuUi() {
+  console.log('\n== 浏览器 · 五子棋 ==');
+  const p1 = await Page.open(APP + '/');
+  await p1.wait(`!!document.querySelector('#name-input')`, '首页加载');
+  ok((await p1.eval(`${txt('.home h1')}`)).includes('联机小游戏厅'), '首页标题渲染');
+
+  await setInput(p1, '#name-input', '页面甲');
+  await p1.eval(`document.querySelector('[data-create="gomoku"]').click()`);
+  const room = await p1.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '创建房间后显示房间码'
+  );
+  ok(room.length === 6, `创建成功，房间码 ${room}`);
+  await p1.wait(`${txt('#game-title')} === '五子棋'`, '标题为五子棋');
+  await p1.wait(`!!document.querySelector('#gm-canvas')`, '棋盘 canvas 已挂载');
+  await p1.wait(`${txt('#gm-status')}.includes('等待另一位玩家')`, '一人时等待加入');
+  // 限时设置：默认 10 分钟 / 30 秒；房主在等待阶段修改立即生效并写日志
+  ok((await p1.eval(`${txt('#gm-status')}`)).includes('总限时 10 分钟 · 每步 30 秒'), '等待时显示默认限时 10 分钟 / 30 秒');
+  ok((await p1.eval(`!!document.querySelector('#gm-set-total') && !!document.querySelector('#gm-set-move')`)) === true, '房主可见限时选择器');
+  await setSelect(p1, '#gm-set-total', '300');
+  await p1.wait(`${txt('#gm-status')}.includes('总限时 5 分钟')`, '房主把总限时改为 5 分钟');
+  await setSelect(p1, '#gm-set-move', '60');
+  await p1.wait(`${txt('#gm-status')}.includes('每步 60 秒')`, '房主把每步限时改为 60 秒');
+  await p1.wait(`document.querySelector('#log').innerText.includes('房主更新限时')`, '日志记录限时变更');
+
+  // 第二个标签页：直接打开 /r/CODE，进入昵称输入
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '加入页出现');
+  await setInput(p2, '#join-name', '页面乙');
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('#gm-canvas')`, '乙进入棋盘');
+  await p2.wait(`${txt('#gm-status')}.includes('等待对手落子')`, '乙执白等待');
+  await p1.wait(`${txt('#gm-status')}.includes('轮到你了')`, '甲执黑可以落子');
+  ok((await p1.eval(`document.querySelectorAll('.chip').length`)) === 2, '玩家列表显示两人');
+  ok((await p2.eval(`!document.querySelector('#gm-set-total') && !document.querySelector('#gm-set-move')`)) === true, '非房主看不到限时选择器');
+  // 开局后双方都能看到倒计时：总限时约 5 分钟、本步约 60 秒
+  const clockText = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent || '')`;
+  await p1.wait(`/^(0[45]):[0-9][0-9]$/.test(${clockText('[data-clock="total"] .v')})`, '甲看到总限时倒计时');
+  await p1.wait(`/^(01:00|00:5[0-9])$/.test(${clockText('[data-clock="move"] .v')})`, '甲看到本步 60 秒倒计时');
+  await p2.wait(`/^(01:00|00:5[0-9])$/.test(${clockText('[data-clock="move"] .v')})`, '乙也看到本步倒计时');
+  ok((await p1.eval(`${clockText('[data-clock="total"] .k')}`)) === '总限时', '总限时标签正确');
+
+  // 对局：前 8 手轮流落子，第 9 手甲在 7 行连五
+  const moves = [
+    ['p1', 7, 7], ['p2', 8, 8],
+    ['p1', 7, 8], ['p2', 8, 9],
+    ['p1', 7, 9], ['p2', 8, 10],
+    ['p1', 7, 10], ['p2', 8, 11],
+  ];
+  for (const [who, r, c] of moves) {
+    const page = who === 'p1' ? p1 : p2;
+    await clickCell(page, r, c);
+    const other = who === 'p1' ? p2 : p1;
+    await other.wait(`${txt('#gm-status')}.includes('轮到你了')`, `${who} 在 (${r},${c}) 落子后轮到对方`);
+    if (r === 7 && c === 7) {
+      // 换手后每步计时重新开始，轮到的一方显示"你的本步"
+      await p2.wait(`/^(01:00|00:5[0-9])$/.test(${clockText('[data-clock="move"] .v')})`, '落子换手后乙的本步计时重新计时');
+      ok((await p2.eval(`${clockText('[data-clock="move"] .k')}`)).includes('你的本步'), '轮到的一方本步标签高亮为"你的本步"');
+    }
+  }
+  await clickCell(p1, 7, 11);
+  await p1.wait(`${txt('#gm-status')}.includes('你赢了')`, '甲看到获胜');
+  await p2.wait(`${txt('#gm-status')}.includes('你输了')`, '乙看到失败');
+
+  // 刷新页面自动凭 token 重连回原座位
+  await p2.eval(`window.__beforeReload = true; 1`);
+  await p2.send('Page.reload');
+  await p2.wait(`window.__beforeReload === undefined && ${txt('#gm-status')}.includes('你输了') && document.querySelectorAll('.chip').length === 2`, '刷新后恢复对局与座位');
+  ok(true, '刷新后凭 sessionStorage 凭证自动重连');
+  await p2.wait(`!!document.querySelector('#gm-actions button[data-act="rematch"]')`, '看到再来一局按钮');
+
+  // 双方再来一局 → 换色
+  await p2.eval(`document.querySelector('#gm-actions button[data-act="rematch"]').click()`);
+  await p1.wait(`!!document.querySelector('#gm-actions button[data-act="rematch"]')`, '甲看到再来一局按钮');
+  await p1.eval(`document.querySelector('#gm-actions button[data-act="rematch"]').click()`);
+  await p1.wait(`${txt('#gm-status')}.includes('你执白')`, '甲重开后执白');
+  await p2.wait(`${txt('#gm-status')}.includes('你执黑')`, '乙重开后执黑');
+  ok(true, '再来一局后颜色互换');
+
+  // 悔棋：重开后 B（p2）执黑先手。B(7,7) A(8,8) → 轮到 B，B 点悔棋 → A 同意 → 撤回两手仍轮到 B
+  await p2.wait(`${txt('#gm-status')}.includes('轮到你了')`, '重开后轮到黑方');
+  ok((await p2.eval(`document.querySelector('#gm-actions button[data-act="undo_request"]')?.disabled`)) === true, '空棋盘时悔棋按钮禁用');
+  await clickCell(p2, 7, 7);
+  await p1.wait(`${txt('#gm-status')}.includes('轮到你了')`, '重开后 B 落子，轮到 A');
+  await clickCell(p1, 8, 8);
+  await p2.wait(`${txt('#gm-status')}.includes('轮到你了')`, 'A 落子后轮到 B');
+  ok((await p2.eval(`document.querySelector('#gm-actions button[data-act="undo_request"]').disabled`)) === false, '自己回合且有两手时悔棋按钮可用');
+  await p2.eval(`document.querySelector('#gm-actions button[data-act="undo_request"]').click()`);
+  await p2.wait(`document.querySelector('#gm-actions').innerText.includes('已申请悔棋')`, '发起方看到等待回应');
+  await p1.wait(`!!document.querySelector('#gm-actions button[data-act="undo_yes"]')`, '对手看到同意/拒绝按钮');
+  await p1.eval(`document.querySelector('#gm-actions button[data-act="undo_yes"]').click()`);
+  await p2.wait(`${txt('#gm-status')}.includes('轮到你了') && document.querySelector('#gm-actions button[data-act="undo_request"]').disabled === true`, '同意悔棋后两手撤回，轮到 B 且无可悔之棋');
+  await p1.wait(`${txt('#gm-status')}.includes('等待对手落子')`, '悔棋生效后轮到对手');
+  ok((await p1.eval(`document.querySelector('#log').innerText.includes('悔棋')`)) === true, '事件日志记录悔棋');
+  ok((await p2.eval(`document.querySelector('#log').innerText.includes('悔棋')`)) === true, '发起方日志也有悔棋记录');
+
+  // 客户端主动心跳：静置 27 秒（> 25 秒静默阈值）→ 前端应自行发一次应用层 ping 并收到 pong，
+  // 期间不应出现重连提示；之后对局仍可正常落子。
+  // 先把 p2 切到前台：Chrome 会节流后台标签页的定时器，导致看门狗不跑。
+  await p2.send('Page.bringToFront');
+  await sleep(100);
+  await p2.eval(`(() => {
+    window.__pingCount = 0;
+    window.__badgeLog = [];
+    if (!WebSocket.prototype.__wrappedByTest) {
+      const orig = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        try {
+          const m = JSON.parse(data);
+          if (m && m.type === 'ping') window.__pingCount++;
+        } catch (e) { /* ignore */ }
+        return orig.call(this, data);
+      };
+      WebSocket.prototype.__wrappedByTest = true;
+    }
+    const el = document.querySelector('#conn-badge');
+    if (el) {
+      new MutationObserver(() => window.__badgeLog.push(el.textContent.trim()))
+        .observe(el, { childList: true, characterData: true, subtree: true });
+    }
+    return true;
+  })()`);
+  // 看门狗每 5 秒检查一次，"静默满 25 秒"后的 0~5 秒内会发 ping，这里最多等 40 秒（留余量防节流抖动）
+  let pingCount = 0;
+  const idleStart = Date.now();
+  while (Date.now() - idleStart < 40000) {
+    pingCount = await p2.eval(`window.__pingCount`);
+    if (pingCount >= 1) break;
+    await sleep(500);
+  }
+  await sleep(400); // 留出 pong 往返时间
+  const badgeLog = await p2.eval(`window.__badgeLog`);
+  ok(pingCount >= 1, `静默 25~30 秒后前端主动发了 ping（实际 ${pingCount} 次）`);
+  ok(Array.isArray(badgeLog) && badgeLog.every((t) => t === ''), `心跳期间没有触发重连提示（${JSON.stringify(badgeLog)}）`);
+  ok((await p2.eval(`document.querySelector('#conn-badge').textContent.trim()`)) === '', '心跳后连接状态仍为已连接');
+  await clickCell(p2, 7, 7);
+  await p1.wait(`${txt('#gm-status')}.includes('轮到你了')`, '静置 27 秒后仍能正常落子');
+  ok(true, '心跳后对局仍可正常进行');
+
+  ok(p1.errors.length === 0, `页面甲无 JS 异常${p1.errors.length ? ': ' + p1.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `页面乙无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  p1.close();
+  p2.close();
+}
+
+async function countPainted(page) {
+  return page.eval(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    if (!cv) return -1;
+    const g = cv.getContext('2d');
+    const d = g.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) n++;
+    }
+    return n;
+  })()`);
+}
+
+async function submitGuess(page, text) {
+  await setInput(page, '#chat-input', text);
+  const sent = await page.eval(`(() => {
+    const input = document.querySelector('#chat-input');
+    if (input.disabled) return false;
+    document.querySelector('#chat-form').requestSubmit();
+    return true;
+  })()`);
+  await sleep(150);
+  return sent;
+}
+
+async function testDrawGuessUi() {
+  console.log('\n== 浏览器 · 你画我猜 ==');
+  const host = await Page.open(APP + '/');
+  await host.wait(`!!document.querySelector('#name-input')`, '首页加载');
+  await setInput(host, '#name-input', '画手');
+  await host.eval(`document.querySelector('[data-create="draw_guess"]').click()`);
+  const room = await host.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '创建你画我猜房间'
+  );
+  await host.wait(`${txt('#game-title')} === '你画我猜'`, '标题为你画我猜');
+  await host.wait(`!!document.querySelector('.dg')`, '画板区域已挂载');
+  ok((await host.eval(`document.body.innerText.includes('等待房主')`)) === true, '等待开始提示显示');
+
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '加入页');
+  await setInput(p2, '#join-name', '猜者一');
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('.dg')`, '猜者一进入');
+
+  const p3 = await Page.open(`${APP}/r/${room}`);
+  await p3.wait(`!!document.querySelector('#join-name')`, '加入页');
+  await setInput(p3, '#join-name', '猜者二');
+  await p3.eval(`document.querySelector('#join-go').click()`);
+  await p3.wait(`!!document.querySelector('.dg')`, '猜者二进入');
+  await host.wait(`!!document.querySelector('#dg-word button[data-start]')`, '房主看到开始按钮');
+
+  // 猜词规则：房主在等待阶段可切换；猜者看不到选择器，只能看到规则标签
+  ok((await p2.eval(`!!document.querySelector('#dg-mode')`)) === false, '非房主看不到规则选择器');
+  await setSelect(host, '#dg-mode', 'loose');
+  await p2.wait(`!!document.querySelector('.dg-rule-tag')`, '切换宽松规则后猜者看到规则标签');
+  await host.wait(`document.querySelector('#log').innerText.includes('猜词规则')`, '日志记录猜词规则变更');
+  ok((await host.eval(`document.querySelector('#dg-mode').value`)) === 'loose', '房主选择器保持选中宽松');
+
+  await host.eval(`document.querySelector('#dg-word button[data-start]').click()`);
+  await host.wait(`document.querySelectorAll('.cand-btn').length === 3`, '画手看到 3 个候选词');
+  await p2.wait(`${txt('#dg-word')}.includes('等待')`, '猜者看到等待选词');
+  ok((await p2.eval(`document.querySelectorAll('.cand-btn').length`)) === 0, '猜者看不到候选词按钮');
+
+  await host.eval(`document.querySelector('.cand-btn').click()`);
+  await host.wait(`document.querySelector('#dg-word .w') && !document.querySelector('.cand-btn')`, '选词后显示题目');
+  await host.wait(`getComputedStyle(document.querySelector('#dg-tools')).display !== 'none'`, '画手看到画图工具');
+  await p2.wait(`getComputedStyle(document.querySelector('#dg-tools')).display === 'none'`, '猜者没有画图工具');
+  const word = (await host.eval(`${txt('#dg-word .w')}`)).trim();
+  ok(word.length >= 2, `画手看到词：${word}`);
+  const masked = (await p2.eval(`${txt('#dg-word .w')}`)).trim();
+  ok(masked.includes('＿') && !masked.includes(word), `猜者看到掩码：${masked}`);
+  const hintText = await p2.eval(`${txt('#dg-word')}`);
+  ok(
+    word.length === 2 ? hintText.includes('两字词不提供首字提示') : hintText.includes('作画过半或猜错多次'),
+    `提示文案与字数匹配（${word.length} 字）`
+  );
+  ok((await p2.eval(`document.querySelector('#chat-input').disabled`)) === false, '猜者输入框可用');
+
+  // 画手在画板上画一笔（每一笔 = 一次按下-拖动-抬起，带独立 sid）
+  const drawStrokeOnHost = async () => {
+    await host.eval(`(() => {
+      const cv = document.querySelector('#dg-canvas');
+      const rect = cv.getBoundingClientRect();
+      const mk = (type, fx, fy) => new PointerEvent(type, {
+        clientX: rect.left + fx * rect.width, clientY: rect.top + fy * rect.height,
+        bubbles: true, pointerId: 7, pointerType: 'mouse', isPrimary: true, button: 0,
+      });
+      cv.dispatchEvent(mk('pointerdown', 0.2, 0.3));
+      for (let i = 1; i <= 16; i++) cv.dispatchEvent(mk('pointermove', 0.2 + i * 0.03, 0.3 + Math.sin(i / 2.5) * 0.12));
+      cv.dispatchEvent(mk('pointerup', 0.68, 0.3));
+      return true;
+    })()`);
+    await sleep(350);
+  };
+  const before = await countPainted(p2);
+  await drawStrokeOnHost();
+  const after = await countPainted(p2);
+  ok(after > before + 50, `猜者画面同步到笔画（像素 ${before} → ${after}）`);
+  const hostPainted = await countPainted(host);
+  ok(hostPainted > 50, '画手本地即时绘制');
+
+  // 撤销上一笔：画手点「撤销一笔」→ 双方画布回到空白；再画一笔恢复
+  ok((await host.eval(`!!document.querySelector('#dg-tools button[data-act="undo"]')`)) === true, '画手工具条有撤销一笔按钮');
+  await host.eval(`document.querySelector('#dg-tools button[data-act="undo"]').click()`);
+  await p2.wait(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g = cv.getContext('2d');
+    const d = g.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) n++;
+    return n;
+  })() <= 5`, '撤销后猜者画布清空');
+  ok((await countPainted(host)) <= 5, '撤销后画手画布也清空');
+  await drawStrokeOnHost();
+  await p2.wait(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g = cv.getContext('2d');
+    const d = g.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) n++;
+    return n;
+  })() > 50`, '撤销后再画一笔，猜者画面重新同步');
+  ok(true, '撤销一笔：两端画布同步清空并可继续作画');
+
+  // 调色盘：展开有 49 个预设色；选一个预设色后收起并成为当前色，画出的笔画在猜者端显示为该颜色
+  const countColorOn = (page, r, g, b) => page.eval(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g2 = cv.getContext('2d');
+    const d = g2.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - ${r}) < 30 && Math.abs(d[i + 1] - ${g}) < 30 && Math.abs(d[i + 2] - ${b}) < 30) n++;
+    return n;
+  })()`);
+  await host.eval(`document.querySelector('#dg-tools .pal-btn').click()`);
+  await host.wait(`document.querySelectorAll('#dg-pal-pop .pal-cell').length === 49`, '调色盘展开 49 个预设色');
+  await host.eval(`document.querySelector('#dg-pal-pop [data-pal-color="#15803d"]').click()`);
+  await host.wait(`!document.querySelector('#dg-pal-pop')`, '选中预设色后调色盘收起');
+  ok((await host.eval(`document.querySelector('#dg-tools .pal-btn').style.getPropertyValue('--cur').trim()`)) === '#15803d', '调色盘按钮显示当前色');
+  await drawStrokeOnHost();
+  await p2.wait(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g2 = cv.getContext('2d');
+    const d = g2.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 21) < 30 && Math.abs(d[i + 1] - 128) < 30 && Math.abs(d[i + 2] - 61) < 30) n++;
+    return n;
+  })() > 30`, '调色盘预设色笔画同步到猜者');
+  ok(true, '调色盘：49 个预设色可选，选色后笔画颜色同步到猜者');
+
+  // 自定义取色器：原生 color 输入改成 #123456 → 确认后面板收起并生效
+  await host.eval(`document.querySelector('#dg-tools .pal-btn').click()`);
+  await host.wait(`!!document.querySelector('#dg-pal-pop #dg-color-custom')`, '调色盘提供自定义取色器');
+  await host.eval(`(() => {
+    const el = document.querySelector('#dg-color-custom');
+    el.value = '#123456';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await host.wait(`!document.querySelector('#dg-pal-pop')`, '自定义颜色确认后调色盘收起');
+  ok((await host.eval(`document.querySelector('#dg-tools .pal-btn').style.getPropertyValue('--cur').trim()`)) === '#123456', '自定义颜色成为当前色');
+  await drawStrokeOnHost();
+  await p2.wait(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g2 = cv.getContext('2d');
+    const d = g2.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 18) < 30 && Math.abs(d[i + 1] - 52) < 30 && Math.abs(d[i + 2] - 86) < 30) n++;
+    return n;
+  })() > 30`, '自定义颜色笔画同步到猜者');
+  ok(true, '自定义颜色可选并同步到猜者');
+
+  // 橡皮擦：激活后按同一路径画一遍，白色更粗的笔迹覆盖之前的彩色笔画，猜者端对应色像素消失
+  const beforeErase = await countColorOn(p2, 18, 52, 86);
+  ok(beforeErase > 30, `橡皮擦前画布上有自定义色笔画（${beforeErase} 像素）`);
+  await host.eval(`document.querySelector('#dg-tools [data-tool="eraser"]').click()`);
+  ok((await host.eval(`document.querySelector('#dg-tools [data-tool="eraser"]').classList.contains('active')`)) === true, '橡皮擦按钮进入激活态');
+  ok((await host.eval(`document.querySelector('#dg-canvas').style.cursor`)) === 'cell', '橡皮擦光标提示切换');
+  await drawStrokeOnHost();
+  await p2.wait(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g2 = cv.getContext('2d');
+    const d = g2.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 18) < 30 && Math.abs(d[i + 1] - 52) < 30 && Math.abs(d[i + 2] - 86) < 30) n++;
+    return n;
+  })() <= 2`, '橡皮擦覆盖后猜者画面不再有该颜色像素');
+  ok(true, '橡皮擦：猜者端笔画被白色覆盖（画布变白）');
+  // 撤销橡皮擦：被擦掉的笔画恢复
+  await host.eval(`document.querySelector('#dg-tools button[data-act="undo"]').click()`);
+  await p2.wait(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g2 = cv.getContext('2d');
+    const d = g2.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 18) < 30 && Math.abs(d[i + 1] - 52) < 30 && Math.abs(d[i + 2] - 86) < 30) n++;
+    return n;
+  })() > 30`, '撤销橡皮擦后彩色笔画恢复');
+  ok(true, '橡皮擦笔画可撤销，被擦掉的颜色恢复');
+  // 再点一次橡皮擦切回画笔
+  await host.eval(`document.querySelector('#dg-tools [data-tool="eraser"]').click()`);
+  ok((await host.eval(`document.querySelector('#dg-tools [data-tool="eraser"]').classList.contains('active')`)) === false, '橡皮擦再点一次切回画笔');
+
+  // 猜错
+  ok(await submitGuess(p2, '肯定不是这个'), '猜者发送错误猜测');
+  await p2.wait(`document.querySelector('#dg-feed').innerText.includes('肯定不是这个')`, '错误猜测进入记录');
+  const wrongFeed = await p3.eval(`document.querySelector('#dg-feed').innerText`);
+  ok(wrongFeed.includes('肯定不是这个'), '其他猜者也能看到错误猜测');
+
+  // 猜错内容不泄露答案：猜者二的"文字"提示里仍然是掩码
+  ok(!(await p3.eval(`document.body.innerText`)).includes(word) || word.length < 2, '页面不含答案原文');
+
+  // 猜对（与上一条错误猜测间隔超过 250ms 节流窗口）
+  await sleep(300);
+  ok(await submitGuess(p2, word), '猜者一提交正确答案');
+  await p2.wait(`document.querySelector('#log').innerText.includes('猜中了')`, '事件日志显示猜中与加分');
+  await p2.wait(`document.querySelector('#dg-feed').innerText.includes(${JSON.stringify(word)})`, '猜中者自己的记录显示答案');
+  await p2.wait(`document.querySelector('#chat-input').placeholder.includes('已猜中')`, '猜中后输入框禁用并提示');
+  const s2 = await p3.eval(`document.querySelector('#dg-scores').innerText`);
+  ok(s2.includes('100'), '计分板显示 100 分');
+
+  // 第二个猜者猜中 → 公布答案
+  ok(await submitGuess(p3, word), '猜者二提交答案');
+  await p3.wait(`document.querySelector('#dg-word .w')?.textContent.trim() === ${JSON.stringify(word)}`, '公布阶段显示答案');
+  await host.wait(`document.querySelector('#dg-word .w')?.textContent.trim() === ${JSON.stringify(word)}`, '画手看到公布答案');
+  const s3 = await host.eval(`document.querySelector('#dg-scores').innerText`);
+  ok(s3.includes('80') && s3.includes('60'), '两人猜中得分 100/80，画手累计 60');
+
+  // 公布阶段：展示完整画作（标注「本轮画作」）+ 本轮得分明细
+  await host.wait(`document.querySelectorAll('#dg-word .round-row').length === 3`, '公布阶段显示 3 行得分明细');
+  const detail = await host.eval(`document.querySelector('#dg-word .round-detail').innerText`);
+  ok(detail.includes('画手') && detail.includes('第 1 个猜中') && detail.includes('第 2 个猜中'), '明细标注画手与猜中顺序');
+  ok(detail.includes('+100') && detail.includes('+80') && detail.includes('+60'), '明细包含各人本轮得分 +100/+80/+60');
+  ok((await host.eval(`document.querySelector('#dg-wrap').classList.contains('reveal')`)) === true, '公布阶段画布进入「本轮画作」状态');
+  ok((await host.eval(`document.querySelector('#dg-art-tag').offsetWidth > 0`)) === true, '画布显示「本轮画作」标签');
+  const paintedInReveal = await host.eval(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const g = cv.getContext('2d');
+    const d = g.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) n++;
+    return n;
+  })()`);
+  ok(paintedInReveal > 50, '公布阶段画作仍然显示在画布上');
+
+  ok(host.errors.length === 0, `画手页无 JS 异常${host.errors.length ? ': ' + host.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `猜者一页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  ok(p3.errors.length === 0, `猜者二页无 JS 异常${p3.errors.length ? ': ' + p3.errors.join(' | ') : ''}`);
+  host.close();
+  p2.close();
+  p3.close();
+}
+
+async function testRoomsUi() {
+  console.log('\n== 浏览器 · 公开房间列表 / 快速加入 / 房间密码 ==');
+  // 1) 创建公开的五子棋房（等待中）
+  const pubHost = await Page.open(APP + '/');
+  await pubHost.wait(`!!document.querySelector('#name-input')`, '首页加载（公开房）');
+  await setInput(pubHost, '#name-input', '房东甲');
+  await pubHost.eval(`document.querySelector('[data-create="gomoku"]').click()`);
+  const roomPub = await pubHost.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '公开房创建成功'
+  );
+  // 2) 创建带密码的你画我猜房
+  const lockHost = await Page.open(APP + '/');
+  await lockHost.wait(`!!document.querySelector('#name-input')`, '首页加载（带锁房）');
+  await setInput(lockHost, '#name-input', '锁房东');
+  await setInput(lockHost, '#home-password', 'mima123');
+  await lockHost.eval(`document.querySelector('[data-create="draw_guess"]').click()`);
+  const roomLock = await lockHost.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '带锁房创建成功'
+  );
+  await lockHost.wait(`document.querySelector('#log').innerText.includes('已设房间密码')`, '带锁房日志提示已设密码');
+
+  // 3) 第三个标签页打开首页：公开房间列表里能看到两个房间，带锁房有锁标记与密码框
+  const finder = await Page.open(APP + '/');
+  await finder.wait(`!!document.querySelector('#name-input')`, '首页加载（发现者）');
+  await setInput(finder, '#name-input', '发现者');
+  await finder.wait(`!!document.querySelector('.room-row[data-room="${roomPub}"]')`, '列表出现公开房');
+  await finder.wait(`!!document.querySelector('.room-row[data-room="${roomLock}"]')`, '列表出现带锁房');
+  ok(
+    (await finder.eval(`!!document.querySelector('.room-row[data-room="${roomPub}"] .lock-tag')`)) === false,
+    '公开房没有锁标记'
+  );
+  ok(
+    (await finder.eval(`!!document.querySelector('.room-row[data-room="${roomLock}"] .lock-tag') && !!document.querySelector('.room-row[data-room="${roomLock}"] [data-pw]')`)) === true,
+    '带锁房显示锁标记与密码输入框'
+  );
+  const rowText = await finder.eval(`document.querySelector('.room-row[data-room="${roomPub}"]').innerText`);
+  ok(rowText.includes('五子棋') && rowText.includes('房东甲') && rowText.includes('1/8') && rowText.includes('等待中'), `列表行信息完整：${rowText.replace(/\s+/g, ' ')}`);
+
+  // 4) 从列表点击公开房的「加入」→ 直接进入房间并开局
+  await finder.eval(`document.querySelector('.room-row[data-room="${roomPub}"] [data-join-room]').click()`);
+  await finder.wait(`!!document.querySelector('#gm-canvas') && ${txt('#room-code')} === ${JSON.stringify(roomPub)}`, '从列表进入公开房');
+  await finder.wait(`${txt('#gm-status')}.includes('等待对手落子')`, '作为第二位玩家进入对局');
+  ok(true, '公开房间列表一键加入成功');
+
+  // 5) 带锁房：直接打开 /r/CODE → 加入页要密码；错密码报错留在加入页，对密码进入
+  const guest = await Page.open(`${APP}/r/${roomLock}`);
+  await guest.wait(`!!document.querySelector('#join-name') && !!document.querySelector('#join-password')`, '加入页有密码输入框');
+  await setInput(guest, '#join-name', '访客');
+  await setInput(guest, '#join-password', 'wrong');
+  await guest.eval(`document.querySelector('#join-go').click()`);
+  await guest.wait(`document.body.innerText.includes('房间密码不正确')`, '错误密码提示停留在加入页');
+  ok((await guest.eval(`!!document.querySelector('#join-password')`)) === true, '密码错误后仍可重新输入');
+  await setInput(guest, '#join-password', 'mima123');
+  await guest.eval(`document.querySelector('#join-go').click()`);
+  await guest.wait(`!!document.querySelector('.dg') && ${txt('#room-code')} === ${JSON.stringify(roomLock)}`, '正确密码进入带锁房');
+  ok(true, '房间密码校验生效');
+
+  // 6) 快速加入：首页点「快速加入」自动进入一个可加入的公开房间
+  const quick = await Page.open(APP + '/');
+  await quick.wait(`!!document.querySelector('#name-input') && !!document.querySelector('#quick-join')`, '首页有快速加入按钮');
+  await setInput(quick, '#name-input', '随机路人');
+  await quick.eval(`document.querySelector('#quick-join').click()`);
+  await quick.wait(`/^[A-Z0-9]{6}$/.test(${txt('#room-code')}) && !!document.querySelector('#stage')`, '快速加入进入某个房间');
+  ok(true, '快速加入成功进入公开房间');
+
+  ok(pubHost.errors.length === 0, `公开房房主页无 JS 异常${pubHost.errors.length ? ': ' + pubHost.errors.join(' | ') : ''}`);
+  ok(finder.errors.length === 0, `发现者页无 JS 异常${finder.errors.length ? ': ' + finder.errors.join(' | ') : ''}`);
+  ok(guest.errors.length === 0, `访客页无 JS 异常${guest.errors.length ? ': ' + guest.errors.join(' | ') : ''}`);
+  ok(quick.errors.length === 0, `快速加入页无 JS 异常${quick.errors.length ? ': ' + quick.errors.join(' | ') : ''}`);
+  pubHost.close();
+  lockHost.close();
+  finder.close();
+  guest.close();
+  quick.close();
+}
+
+try {
+  await testGomokuUi();
+  await testDrawGuessUi();
+  await testRoomsUi();
+  console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
+  process.exit(0);
+} catch (e) {
+  console.error('\nUI 测试失败:', e.message);
+  process.exit(1);
+}
