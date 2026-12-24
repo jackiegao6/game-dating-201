@@ -429,7 +429,8 @@ impl Undercover {
             });
         }
         let mut logs = Vec::new();
-        if changed {
+        // 盲投的共享日志也必须隐藏改票信息，直到统一计票。
+        if changed && !self.blind_vote {
             logs.push(format!("@{actor} 改投了 @{target}"));
         }
         if self
@@ -1397,6 +1398,13 @@ mod tests {
         let v2 = view(&g, &four, "p2");
         assert!(v2.votes.is_empty(), "盲投时看不到别人的票");
         assert_eq!(v2.voted_count, 1, "但能看到已投人数");
+
+        // 改票仍只更新本人视图；共享日志也不得泄露投票对象。
+        let changed = g.handle(&four, &pid(1), &pid(1), GameAction::Vote { target: pid(3) }, T0 + 2_050).unwrap();
+        assert!(changed.is_empty(), "盲投改票不能产生公开日志");
+        assert_eq!(view(&g, &four, "p1").votes[0].target, "p3");
+        assert!(view(&g, &four, "p2").votes.is_empty());
+        assert!(g.handle(&four, &pid(1), &pid(1), GameAction::Vote { target: pid(2) }, T0 + 2_060).unwrap().is_empty());
 
         g.handle(&four, &pid(1), &pid(2), GameAction::Vote { target: pid(3) }, T0 + 2_100).unwrap();
         let v1 = view(&g, &four, "p1");

@@ -1462,7 +1462,9 @@ async function testUndercover() {
   ok(blindB.game.votes.length === 0 && blindB.game.voted_count === 1, '盲投：别人看不到甲投给了谁，只知道已投 1 人');
   a.action({ type: 'vote', target: c.playerId });
   const blindChg = (await a.waitState((s) => s.game.votes.length === 1 && s.game.votes[0].target === c.playerId, '甲盲投改票')).state;
-  ok(blindChg.log.some((l) => l.text.includes('改投')), '盲投改票写日志');
+  ok(JSON.stringify(blindChg.log) === JSON.stringify(blindA.log), '盲投改票不写公开日志');
+  const afterChange = await b.waitState((s) => s.now_ms >= blindChg.now_ms && s.game.voted_count === 1, '乙同步盲投改票后的快照');
+  ok(afterChange.state.game.votes.length === 0 && JSON.stringify(afterChange.state.log) === JSON.stringify(blindB.log), '其他玩家的快照和日志都不泄露改票');
   // 其余 5 人投甲（甲已投丙）→ 甲 5 票被淘汰，计票后公开全部 6 票
   for (const cl of sixClients) {
     if (cl === a) continue;
