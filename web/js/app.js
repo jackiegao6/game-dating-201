@@ -432,7 +432,7 @@ function renderHome() {
             </button>
             <button class="pick-btn" data-create="draw_guess" type="button">
               <strong>你画我猜</strong>
-              <span>3–8 人，3 轮，每轮 90 秒</span>
+              <span>3–8 人，每轮 90 秒，轮数可设</span>
             </button>
           </div>
           <div class="time-opts">

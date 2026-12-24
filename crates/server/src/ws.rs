@@ -183,7 +183,7 @@ async fn handle_text(
                 id: pid.clone(),
                 name,
                 token: token.clone(),
-                conn: Some(Conn { id: conn_id, out: out.clone() }),
+                conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
                 offline_since: None,
             });
             room.host = pid.clone();
@@ -286,7 +286,15 @@ async fn handle_text(
             if !is_current_conn(&r, &pid, conn_id) {
                 return;
             }
-            if !r.game.draw(&pid, event.clone()) {
+            let accepted = r.game.draw(&pid, event.clone());
+            if accepted {
+                // 画手本人本地就是新版本；其他人的增量送达后也标记同步
+                r.mark_strokes_synced(&pid);
+            }
+            if !accepted {
+                // 被拒（超出笔画预算 / 坏数据 / 不在作画阶段）：画手本地可能多画了一笔或已落后，
+                // 只给他补一份完整笔画快照让它回滚校准，不打扰其他人
+                r.send_full_state(&pid, now);
                 return;
             }
             // 慢客户端不会静默漏笔画：队列满会被踢下线，重连后通过 room_state 补全 strokes
@@ -359,6 +367,18 @@ async fn handle_text(
             out.send(ServerMsg::Notice { text: "已离开房间".to_string() });
         }
 
+        ClientMsg::Sync => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let now = now_ms();
+            let mut r = arc.lock().await;
+            r.last_active = Instant::now();
+            if !is_current_conn(&r, &pid, conn_id) {
+                return;
+            }
+            r.send_full_state(&pid, now);
+        }
+
         ClientMsg::Ping => {
             out.send(ServerMsg::Pong);
         }
@@ -417,7 +437,7 @@ async fn join_room(
                 old.out.close();
             }
         }
-        r.players[idx].conn = Some(Conn { id: conn_id, out: out.clone() });
+        r.players[idx].conn = Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None });
         r.players[idx].offline_since = None;
         if was_offline {
             r.push_log(format!("@{pid} 重连成功"), now);
@@ -453,7 +473,7 @@ async fn join_room(
         id: pid.clone(),
         name,
         token: tok.clone(),
-        conn: Some(Conn { id: conn_id, out: out.clone() }),
+        conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
         offline_since: None,
     });
     if r.host.is_empty() {

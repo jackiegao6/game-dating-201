@@ -25,12 +25,20 @@ const MAX_GUESSES_PER_ROUND: usize = 80;
 pub const MAX_STROKES: usize = 800;
 pub const MAX_POINTS_PER_STROKE: usize = 200;
 pub const MAX_TOTAL_POINTS: usize = 18_000;
+/// 宽松规则「包含」匹配的最小猜词长度：防止单字蒙中（如猜「子」命中「桌子」）。
+pub const LOOSE_MIN_GUESS_CHARS: usize = 2;
+/// 轮数设置：0 表示每人画一次（开局按实际人数定轮数），1–MAX_ROUNDS_SETTING 为固定轮数。
+pub const ROUNDS_PER_PLAYER: u8 = 0;
+pub const MAX_ROUNDS_SETTING: u8 = 5;
 
 #[derive(Debug, Clone)]
 pub struct DrawGuess {
     phase: DgPhase,
     round: u32,
+    /// 本局锁定的总轮数（开局时由 rounds_setting 与人数决定）。
     max_rounds: u32,
+    /// 轮数设置：0 = 每人画一次，1–5 固定轮数（房主在等待/结束后可改，下一局生效）。
+    rounds_setting: u8,
     /// 本轮参与者（含画手），每轮开始时刷新为房间当前玩家。
     order: Vec<PlayerId>,
     drawer: Option<PlayerId>,
@@ -38,6 +46,8 @@ pub struct DrawGuess {
     word: Option<String>,
     candidates: Vec<String>,
     strokes: Vec<Stroke>,
+    /// 笔画版本号：每次笔画变化（落笔 / 撤销 / 清空 / 换轮 / 开新局）递增。
+    strokes_rev: u64,
     /// 当前已存笔画的总点数（用于 MAX_TOTAL_POINTS 预算控制）。
     stroke_points: usize,
     deadline_ms: u64,
@@ -60,12 +70,14 @@ impl DrawGuess {
             phase: DgPhase::Lobby,
             round: 0,
             max_rounds: MAX_ROUNDS,
+            rounds_setting: MAX_ROUNDS as u8,
             order: Vec::new(),
             drawer: None,
             next_drawer: None,
             word: None,
             candidates: Vec::new(),
             strokes: Vec::new(),
+            strokes_rev: 0,
             stroke_points: 0,
             deadline_ms: 0,
             scores: HashMap::new(),
@@ -81,6 +93,26 @@ impl DrawGuess {
     /// 当前答案是否允许首字提示：两字词不提示，三字及以上才提示。
     fn hint_eligible(&self) -> bool {
         self.word.as_ref().is_some_and(|w| w.chars().count() >= HINT_MIN_CHARS)
+    }
+
+    /// 清空画布并推进笔画版本号（换轮 / 开始作画 / 重开时用）。
+    fn clear_strokes(&mut self) {
+        self.strokes.clear();
+        self.stroke_points = 0;
+        self.strokes_rev = self.strokes_rev.wrapping_add(1);
+    }
+
+    fn bump_strokes(&mut self) {
+        self.strokes_rev = self.strokes_rev.wrapping_add(1);
+    }
+
+    /// 轮数设置换算成实际总轮数：0 = 每人画一次（按开局人数，限制 3–8），否则固定值。
+    fn planned_max_rounds(&self, seats: &[PlayerId]) -> u32 {
+        if self.rounds_setting == ROUNDS_PER_PLAYER {
+            seats.len().clamp(3, 8) as u32
+        } else {
+            self.rounds_setting as u32
+        }
     }
 
     /// 揭示答案首字（作画过半或猜错次数够多时调用）。重复调用无副作用。
@@ -133,7 +165,7 @@ impl DrawGuess {
             self.deadline_ms = 0;
             self.word = None;
             self.candidates.clear();
-            self.strokes.clear();
+            self.clear_strokes();
             self.guesses.clear();
             self.guessed.clear();
             self.order.clear();
@@ -157,8 +189,7 @@ impl DrawGuess {
         self.drawer = Some(drawer.clone());
         self.word = None;
         self.candidates = self.pick_candidates(3);
-        self.strokes.clear();
-        self.stroke_points = 0;
+        self.clear_strokes();
         self.guesses.clear();
         self.guessed.clear();
         self.hint_revealed = false;
@@ -173,8 +204,7 @@ impl DrawGuess {
     fn begin_drawing(&mut self, now_ms: u64) -> Vec<String> {
         self.phase = DgPhase::Drawing;
         self.deadline_ms = now_ms + DRAW_MS;
-        self.strokes.clear();
-        self.stroke_points = 0;
+        self.clear_strokes();
         self.guesses.clear();
         self.guessed.clear();
         self.hint_revealed = false;
@@ -226,6 +256,124 @@ pub fn normalize_guess(s: &str) -> String {
         .collect()
 }
 
+impl DrawGuess {
+    fn build_view(
+        &self,
+        seats: &[PlayerId],
+        host: &PlayerId,
+        actor: &PlayerId,
+        include_strokes: bool,
+    ) -> DrawGuessView {
+        let you_are_drawer = self.drawer.as_deref() == Some(actor);
+        let reveal_like = matches!(self.phase, DgPhase::Reveal | DgPhase::Finished);
+        let word = if you_are_drawer || reveal_like { self.word.clone() } else { None };
+        let candidates = if you_are_drawer && self.phase == DgPhase::Choosing {
+            Some(self.candidates.clone())
+        } else {
+            None
+        };
+        let word_len = if matches!(self.phase, DgPhase::Drawing | DgPhase::Reveal) && !you_are_drawer {
+            self.word.as_ref().map(|w| w.chars().count())
+        } else {
+            None
+        };
+        let you_guessed = self.guessed.contains(&actor.to_string());
+        let guesses: Vec<GuessItem> = self
+            .guesses
+            .iter()
+            .map(|g| {
+                let text = if g.correct {
+                    if you_are_drawer || reveal_like || you_guessed {
+                        self.word.clone()
+                    } else {
+                        None
+                    }
+                } else {
+                    g.text.clone()
+                };
+                GuessItem { player: g.player.clone(), text, correct: g.correct }
+            })
+            .collect();
+        let scores: Vec<ScoreEntry> = seats
+            .iter()
+            .map(|p| ScoreEntry { player: p.clone(), score: *self.scores.get(p).unwrap_or(&0) })
+            .collect();
+        let you_are_player = self.order.contains(&actor.to_string());
+        // 首字提示：仅三字及以上、作画阶段、提示已触发且对猜者展示（画手与公布阶段直接看完整答案）
+        let hint_enabled = self.hint_eligible();
+        let hint_first_char = if self.hint_revealed && hint_enabled && !you_are_drawer && self.phase == DgPhase::Drawing {
+            self.word.as_ref().and_then(|w| w.chars().next()).map(|c| c.to_string())
+        } else {
+            None
+        };
+        let guesser_total = if matches!(self.phase, DgPhase::Drawing | DgPhase::Reveal) {
+            self.guesser_count() as u32
+        } else {
+            0
+        };
+        // 公布阶段：本轮得分明细（谁猜中了、按第几个猜中加了多少分、画手加了多少分）
+        let round_scores: Vec<RoundScore> = if self.phase == DgPhase::Reveal {
+            const ORDER_GAIN: [u32; 4] = [100, 80, 60, 40];
+            let mut order_map: HashMap<&str, (u32, u32)> = HashMap::new();
+            for (idx, p) in self.guessed.iter().enumerate() {
+                let gain = ORDER_GAIN.get(idx).copied().unwrap_or(40);
+                order_map.insert(p.as_str(), ((idx + 1) as u32, gain));
+            }
+            let drawer_gain = 30 * self.guessed.len() as u32;
+            self.order
+                .iter()
+                .map(|p| {
+                    let is_drawer = self.drawer.as_ref() == Some(p);
+                    let (guess_order, gained) = if is_drawer {
+                        (None, drawer_gain)
+                    } else {
+                        match order_map.get(p.as_str()) {
+                            Some((o, g)) => (Some(*o), *g),
+                            None => (None, 0),
+                        }
+                    };
+                    RoundScore { player: p.clone(), gained, guess_order, is_drawer }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        DrawGuessView {
+            phase: self.phase,
+            round: self.round,
+            // Lobby 里按当前设置与人数预览本局总轮数；一旦开局就锁定
+            max_rounds: if self.phase == DgPhase::Lobby {
+                self.planned_max_rounds(seats)
+            } else {
+                self.max_rounds
+            },
+            rounds_setting: self.rounds_setting,
+            drawer: self.drawer.clone(),
+            word,
+            word_len,
+            candidates,
+            strokes: if include_strokes { self.strokes.clone() } else { Vec::new() },
+            strokes_rev: self.strokes_rev,
+            strokes_complete: include_strokes,
+            deadline_ms: self.deadline_ms,
+            scores,
+            guessed: self.guessed.clone(),
+            guesses,
+            you_are_drawer,
+            you_guessed,
+            you_are_player,
+            can_start: actor == host && seats.len() >= 3 && matches!(self.phase, DgPhase::Lobby | DgPhase::Finished),
+            can_pick: you_are_drawer && self.phase == DgPhase::Choosing,
+            ranking: self.ranking(),
+            loose_matching: self.loose_matching,
+            hint_enabled,
+            hint_first_char,
+            guesser_total,
+            round_scores,
+        }
+    }
+}
+
 impl Game for DrawGuess {
     fn kind(&self) -> GameKind {
         GameKind::DrawGuess
@@ -255,8 +403,9 @@ impl Game for DrawGuess {
                 self.scores.clear();
                 self.guesses.clear();
                 self.guessed.clear();
-                self.strokes.clear();
+                self.clear_strokes();
                 self.hint_revealed = false;
+                self.max_rounds = self.planned_max_rounds(seats);
                 // 新的一局：清空"本局已出现的词"记录（同一局内的多轮之间共享）
                 self.used_words.clear();
                 let mut logs = vec!["你画我猜开始！".to_string()];
@@ -288,6 +437,28 @@ impl Game for DrawGuess {
                 Ok(vec![format!(
                     "房主设置猜词规则：{}",
                     if loose { "宽松（猜中包含答案也算）" } else { "精确（同词与常见别名）" }
+                )])
+            }
+            GameAction::SetRounds { rounds } => {
+                if actor != host {
+                    return Err(GameError::new("not_host", "只有房主可以设置轮数"));
+                }
+                if !matches!(self.phase, DgPhase::Lobby | DgPhase::Finished) {
+                    return Err(GameError::new("wrong_phase", "对局进行中不能修改轮数，下一局生效"));
+                }
+                let setting = if rounds == ROUNDS_PER_PLAYER {
+                    ROUNDS_PER_PLAYER
+                } else {
+                    rounds.clamp(1, MAX_ROUNDS_SETTING)
+                };
+                self.rounds_setting = setting;
+                Ok(vec![format!(
+                    "房主设置轮数：{}",
+                    if setting == ROUNDS_PER_PLAYER {
+                        "每人画一次（按开局人数）".to_string()
+                    } else {
+                        format!("共 {setting} 轮")
+                    }
                 )])
             }
             GameAction::SkipRound => {
@@ -396,105 +567,15 @@ impl Game for DrawGuess {
     }
 
     fn view_for(&self, seats: &[PlayerId], host: &PlayerId, actor: &PlayerId) -> GameView {
-        let you_are_drawer = self.drawer.as_deref() == Some(actor);
-        let reveal_like = matches!(self.phase, DgPhase::Reveal | DgPhase::Finished);
-        let word = if you_are_drawer || reveal_like { self.word.clone() } else { None };
-        let candidates = if you_are_drawer && self.phase == DgPhase::Choosing {
-            Some(self.candidates.clone())
-        } else {
-            None
-        };
-        let word_len = if matches!(self.phase, DgPhase::Drawing | DgPhase::Reveal) && !you_are_drawer {
-            self.word.as_ref().map(|w| w.chars().count())
-        } else {
-            None
-        };
-        let you_guessed = self.guessed.contains(&actor.to_string());
-        let guesses: Vec<GuessItem> = self
-            .guesses
-            .iter()
-            .map(|g| {
-                let text = if g.correct {
-                    if you_are_drawer || reveal_like || you_guessed {
-                        self.word.clone()
-                    } else {
-                        None
-                    }
-                } else {
-                    g.text.clone()
-                };
-                GuessItem { player: g.player.clone(), text, correct: g.correct }
-            })
-            .collect();
-        let scores: Vec<ScoreEntry> = seats
-            .iter()
-            .map(|p| ScoreEntry { player: p.clone(), score: *self.scores.get(p).unwrap_or(&0) })
-            .collect();
-        let you_are_player = self.order.contains(&actor.to_string());
-        // 首字提示：仅三字及以上、作画阶段、提示已触发且对猜者展示（画手与公布阶段直接看完整答案）
-        let hint_enabled = self.hint_eligible();
-        let hint_first_char = if self.hint_revealed && hint_enabled && !you_are_drawer && self.phase == DgPhase::Drawing {
-            self.word.as_ref().and_then(|w| w.chars().next()).map(|c| c.to_string())
-        } else {
-            None
-        };
-        let guesser_total = if matches!(self.phase, DgPhase::Drawing | DgPhase::Reveal) {
-            self.guesser_count() as u32
-        } else {
-            0
-        };
-        // 公布阶段：本轮得分明细（谁猜中了、按第几个猜中加了多少分、画手加了多少分）
-        let round_scores: Vec<RoundScore> = if self.phase == DgPhase::Reveal {
-            const ORDER_GAIN: [u32; 4] = [100, 80, 60, 40];
-            let mut order_map: HashMap<&str, (u32, u32)> = HashMap::new();
-            for (idx, p) in self.guessed.iter().enumerate() {
-                let gain = ORDER_GAIN.get(idx).copied().unwrap_or(40);
-                order_map.insert(p.as_str(), ((idx + 1) as u32, gain));
-            }
-            let drawer_gain = 30 * self.guessed.len() as u32;
-            self.order
-                .iter()
-                .map(|p| {
-                    let is_drawer = self.drawer.as_ref() == Some(p);
-                    let (guess_order, gained) = if is_drawer {
-                        (None, drawer_gain)
-                    } else {
-                        match order_map.get(p.as_str()) {
-                            Some((o, g)) => (Some(*o), *g),
-                            None => (None, 0),
-                        }
-                    };
-                    RoundScore { player: p.clone(), gained, guess_order, is_drawer }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        GameView::DrawGuess(DrawGuessView {
-            phase: self.phase,
-            round: self.round,
-            max_rounds: self.max_rounds,
-            drawer: self.drawer.clone(),
-            word,
-            word_len,
-            candidates,
-            strokes: self.strokes.clone(),
-            deadline_ms: self.deadline_ms,
-            scores,
-            guessed: self.guessed.clone(),
-            guesses,
-            you_are_drawer,
-            you_guessed,
-            you_are_player,
-            can_start: actor == host && seats.len() >= 3 && matches!(self.phase, DgPhase::Lobby | DgPhase::Finished),
-            can_pick: you_are_drawer && self.phase == DgPhase::Choosing,
-            ranking: self.ranking(),
-            loose_matching: self.loose_matching,
-            hint_enabled,
-            hint_first_char,
-            guesser_total,
-            round_scores,
-        })
+        GameView::DrawGuess(self.build_view(seats, host, actor, true))
+    }
+
+    fn view_for_light(&self, seats: &[PlayerId], host: &PlayerId, actor: &PlayerId) -> GameView {
+        GameView::DrawGuess(self.build_view(seats, host, actor, false))
+    }
+
+    fn strokes_rev(&self) -> u64 {
+        self.strokes_rev
     }
 
     fn draw(&mut self, actor: &PlayerId, event: DrawEvent) -> bool {
@@ -502,8 +583,7 @@ impl Game for DrawGuess {
             return false;
         }
         if event.clear {
-            self.strokes.clear();
-            self.stroke_points = 0;
+            self.clear_strokes();
             return true;
         }
         if event.undo {
@@ -523,6 +603,7 @@ impl Game for DrawGuess {
                     self.stroke_points = self.stroke_points.saturating_sub(stroke.points.len());
                 }
             }
+            self.bump_strokes();
             return true;
         }
         let Some(mut stroke) = event.stroke else { return false };
@@ -547,6 +628,7 @@ impl Game for DrawGuess {
         }
         self.stroke_points += stroke.points.len();
         self.strokes.push(stroke);
+        self.bump_strokes();
         true
     }
 
@@ -574,10 +656,14 @@ impl Game for DrawGuess {
         let target = canonical(&target_norm);
         let guess_norm = normalize_guess(&raw);
         let guess = canonical(&guess_norm);
-        // 精确模式：同词或互为别名；宽松模式：包含答案（或答案包含猜词）也算
-        let exact_match = !target.is_empty() && guess == target;
+        // 精确模式：同词或互为别名；宽松模式：包含答案（或答案包含猜词）也算，
+        // 但「包含」只对至少 2 个字的猜词生效，防止单字蒙中（如猜「子」命中「桌子」）。
+        let target_len = target.chars().count();
+        let guess_len = guess.chars().count();
+        let exact_match = target_len > 0 && guess == target;
         let contains_match = self.loose_matching
-            && !target.is_empty()
+            && target_len > 0
+            && guess_len >= LOOSE_MIN_GUESS_CHARS
             && (guess.contains(target) || target.contains(guess));
         if exact_match || contains_match {
             let rank = self.guessed.len();
@@ -1107,5 +1193,130 @@ mod tests {
         let p3 = row("p3");
         assert!(!p3.is_drawer && p3.guess_order == Some(2) && p3.gained == 80, "第二个猜中 +80");
         assert_eq!(v.guesser_total, 2);
+    }
+
+    #[test]
+    fn loose_mode_requires_two_char_guess() {
+        // 宽松模式：单字猜词不参与「包含」匹配（防止猜「子」命中「桌子」）
+        let (mut g, seats) = started();
+        choose_word(&mut g, &seats, "p1");
+        g.word = Some("桌子".to_string());
+        g.loose_matching = true;
+        g.guess(&"p2".into(), "子", T0 + 2000).unwrap();
+        assert!(g.guessed.is_empty(), "单字「子」不应命中「桌子」");
+        assert!(!g.guesses.last().unwrap().correct);
+        g.guess(&"p2".into(), "桌", T0 + 2500).unwrap();
+        assert!(g.guessed.is_empty(), "单字「桌」也不应命中");
+        // 两字答案猜两字子串可以命中
+        g.word = Some("生日蛋糕".to_string());
+        g.guess(&"p2".into(), "蛋糕", T0 + 3000).unwrap();
+        assert!(g.guessed.contains(&"p2".to_string()), "两字猜词命中四字答案的子串");
+        // 多字包含答案仍正常
+        let (mut g2, seats2) = started();
+        choose_word(&mut g2, &seats2, "p1");
+        g2.word = Some("西瓜".to_string());
+        g2.loose_matching = true;
+        g2.guess(&"p2".into(), "大西瓜", T0 + 2000).unwrap();
+        assert!(g2.guessed.contains(&"p2".to_string()));
+    }
+
+    #[test]
+    fn rounds_setting_is_host_only_and_controls_total_rounds() {
+        let seats = three();
+        let mut g = DrawGuess::new(11);
+        // Lobby 默认 3 轮
+        let GameView::DrawGuess(v) = g.view_for(&seats, &seats[0], &"p2".into()) else { panic!() };
+        assert_eq!((v.rounds_setting, v.max_rounds), (3, 3));
+        // 非房主不能改
+        assert_eq!(
+            g.handle(&seats, &seats[0], &"p2".into(), GameAction::SetRounds { rounds: 2 }, T0).unwrap_err().code,
+            "not_host"
+        );
+        // 房主设「每人画一次」：Lobby 视图按当前 3 人预览为 3 轮
+        let logs = g.handle(&seats, &seats[0], &"p1".into(), GameAction::SetRounds { rounds: 0 }, T0).unwrap();
+        assert!(logs[0].contains("每人画一次"), "日志: {logs:?}");
+        let GameView::DrawGuess(v) = g.view_for(&seats, &seats[0], &"p2".into()) else { panic!() };
+        assert_eq!((v.rounds_setting, v.max_rounds), (0, 3));
+        // 超上限钳制到 5
+        g.handle(&seats, &seats[0], &"p1".into(), GameAction::SetRounds { rounds: 9 }, T0).unwrap();
+        assert_eq!(g.rounds_setting, 5);
+        // 固定 2 轮
+        g.handle(&seats, &seats[0], &"p1".into(), GameAction::SetRounds { rounds: 2 }, T0).unwrap();
+        let GameView::DrawGuess(v) = g.view_for(&seats, &seats[0], &"p2".into()) else { panic!() };
+        assert_eq!((v.rounds_setting, v.max_rounds), (2, 2));
+        // 开局：锁定 2 轮
+        g.handle(&seats, &seats[0], &"p1".into(), GameAction::Start, T0).unwrap();
+        assert_eq!(g.phase(), DgPhase::Choosing);
+        assert_eq!((g.round, g.max_rounds), (1, 2));
+        // 对局中不能改
+        assert_eq!(
+            g.handle(&seats, &seats[0], &"p1".into(), GameAction::SetRounds { rounds: 5 }, T0 + 100).unwrap_err().code,
+            "wrong_phase"
+        );
+        let mut g_tmp = g.clone();
+        for round in 1..=2u32 {
+            let drawer = g_tmp.drawer.clone().unwrap();
+            g_tmp.handle(&seats, &seats[0], &drawer, GameAction::PickWord { index: 0 }, T0).unwrap();
+            let word = g_tmp.word.clone().unwrap();
+            for p in &seats {
+                if Some(p) != g_tmp.drawer.as_ref() {
+                    g_tmp.guess(p, &word, T0 + 1000).unwrap();
+                }
+            }
+            assert_eq!(g_tmp.phase(), DgPhase::Reveal, "全员猜中进入公布");
+            g_tmp.tick(&seats, g_tmp.deadline_ms);
+            if round < 2 {
+                assert_eq!((g_tmp.phase(), g_tmp.round), (DgPhase::Choosing, round + 1));
+            }
+        }
+        assert_eq!(g_tmp.phase(), DgPhase::Finished, "2 轮后结束");
+
+        // 每人画一次：4 人房 → 4 轮
+        let seats4 = vec!["p1".to_string(), "p2".to_string(), "p3".to_string(), "p4".to_string()];
+        let mut g4 = DrawGuess::new(13);
+        g4.handle(&seats4, &seats4[0], &"p1".into(), GameAction::SetRounds { rounds: 0 }, T0).unwrap();
+        let GameView::DrawGuess(v) = g4.view_for(&seats4, &seats4[0], &"p2".into()) else { panic!() };
+        assert_eq!((v.rounds_setting, v.max_rounds), (0, 4));
+        g4.handle(&seats4, &seats4[0], &"p1".into(), GameAction::Start, T0).unwrap();
+        assert_eq!((g4.round, g4.max_rounds), (1, 4), "每人画一次 = 开局人数 4 轮");
+    }
+
+    #[test]
+    fn strokes_rev_tracks_changes_and_light_view_omits_strokes() {
+        let (mut g, seats) = started();
+        choose_word(&mut g, &seats, "p1");
+        let rev0 = g.strokes_rev();
+        assert!(rev0 > 0, "开局/进入作画会推进版本号");
+        let full = g.view_for(&seats, &seats[0], &"p2".into());
+        let light = g.view_for_light(&seats, &seats[0], &"p2".into());
+        let (GameView::DrawGuess(full), GameView::DrawGuess(light)) = (full, light) else { panic!() };
+        assert!(full.strokes_complete && full.strokes_rev == rev0);
+        assert!(!light.strokes_complete && light.strokes.is_empty() && light.strokes_rev == rev0);
+        assert_eq!(light.word, full.word);
+        // 落笔 → 版本 +1，完整视图有笔画、轻量视图仍为空
+        let ev = DrawEvent {
+            clear: false,
+            undo: false,
+            stroke: Some(Stroke { points: vec![[0.1, 0.1], [0.2, 0.2]], color: "#111111".into(), width: 4.0, sid: 1 }),
+        };
+        assert!(g.draw(&"p1".into(), ev.clone()));
+        let rev1 = g.strokes_rev();
+        assert!(rev1 > rev0);
+        let (GameView::DrawGuess(f), GameView::DrawGuess(l)) =
+            (g.view_for(&seats, &seats[0], &"p2".into()), g.view_for_light(&seats, &seats[0], &"p2".into()))
+        else { panic!() };
+        assert_eq!(f.strokes.len(), 1);
+        assert!(l.strokes.is_empty() && !l.strokes_complete);
+        // 撤销 → 版本 +1
+        assert!(g.draw(&"p1".into(), DrawEvent { clear: false, undo: true, stroke: None }));
+        let rev2 = g.strokes_rev();
+        assert!(rev2 > rev1);
+        // 清空 → 版本 +1
+        assert!(g.draw(&"p1".into(), DrawEvent { clear: true, undo: false, stroke: None }));
+        assert!(g.strokes_rev() > rev2);
+        // 被拒的笔画不推进版本
+        let rev3 = g.strokes_rev();
+        assert!(!g.draw(&"p2".into(), ev));
+        assert_eq!(g.strokes_rev(), rev3, "非画手的 draw 被拒且不改版本");
     }
 }

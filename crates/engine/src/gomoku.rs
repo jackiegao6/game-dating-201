@@ -546,6 +546,7 @@ fn action_name(a: &GameAction) -> &'static str {
         GameAction::UndoAnswer { .. } => "undo_answer",
         GameAction::SetTimeControl { .. } => "set_time_control",
         GameAction::SetGuessMode { .. } => "set_guess_mode",
+        GameAction::SetRounds { .. } => "set_rounds",
         GameAction::Rematch => "rematch",
         GameAction::PickWord { .. } => "pick_word",
         GameAction::SkipRound => "skip_round",

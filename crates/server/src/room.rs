@@ -30,6 +30,8 @@ impl Outbox {
 pub struct Conn {
     pub id: u64,
     pub out: Outbox,
+    /// 该连接本地画布已同步到的笔画版本；None = 尚未同步过（下一次快照必须带完整 strokes）。
+    pub synced_strokes_rev: Option<u64>,
 }
 
 pub struct PlayerSlot {
@@ -136,14 +138,21 @@ impl Room {
         }
     }
 
-    pub fn state_for(&self, pid: &str, now_ms: u64) -> RoomView {
+    /// 生成给 `pid` 的全量视图。`include_strokes=false` 时使用轻量视图（不克隆/序列化笔画）。
+    pub fn state_for(&self, pid: &str, now_ms: u64, include_strokes: bool) -> RoomView {
+        let seats = self.seats();
+        let game = if include_strokes {
+            self.game.view_for(&seats, &self.host, &pid.to_string())
+        } else {
+            self.game.view_for_light(&seats, &self.host, &pid.to_string())
+        };
         RoomView {
             room: self.id.clone(),
             host: self.host.clone(),
             you: pid.to_string(),
             players: self.player_views(),
             game_kind: self.kind(),
-            game: self.game.view_for(&self.seats(), &self.host, &pid.to_string()),
+            game,
             log: self.log.iter().cloned().collect(),
             now_ms,
         }
@@ -153,13 +162,21 @@ impl Room {
     /// 队列已满（慢客户端）或已关闭的连接直接被踢下线：丢弃连接句柄并标记离线，
     /// 由客户端自动重连带 token 恢复后拿最新全量快照，避免状态永久落后。
     pub fn broadcast(&mut self, now_ms: u64) {
+        let rev = self.game.strokes_rev();
         let mut kicked = Vec::new();
         for i in 0..self.players.len() {
             let Some(conn) = self.players[i].conn.as_ref() else { continue };
+            // 只有本地画布落后（或新连接从未同步）的收件人，快照里才带完整 strokes；
+            // 其余人拿到轻量快照（strokes 为空 + strokes_complete=false），避免每次猜词/聊天重发整幅画。
+            let include = conn.synced_strokes_rev != Some(rev);
             let pid = self.players[i].id.clone();
-            let state = self.state_for(&pid, now_ms);
+            let state = self.state_for(&pid, now_ms, include);
             if conn.out.0.try_send(OutMsg::Msg(ServerMsg::RoomState { state })).is_err() {
                 kicked.push(i);
+            } else if include {
+                if let Some(c) = self.players[i].conn.as_mut() {
+                    c.synced_strokes_rev = Some(rev);
+                }
             }
         }
         for i in kicked.into_iter().rev() {
@@ -174,6 +191,7 @@ impl Room {
     /// 直接踢下线，它重连后会拿到带完整 `strokes` 的全量快照，不会永久少一笔。
     /// 返回被踢下线的玩家人数。
     pub fn send_others(&mut self, except: &str, msg: ServerMsg) -> usize {
+        let rev = self.game.strokes_rev();
         let mut kicked = Vec::new();
         for i in 0..self.players.len() {
             if self.players[i].id == except {
@@ -182,6 +200,9 @@ impl Room {
             let Some(conn) = self.players[i].conn.as_ref() else { continue };
             if conn.out.0.try_send(OutMsg::Msg(msg.clone())).is_err() {
                 kicked.push(i);
+            } else if let Some(c) = self.players[i].conn.as_mut() {
+                // 增量已送达：对方本地画布已包含这笔，与当前版本一致
+                c.synced_strokes_rev = Some(rev);
             }
         }
         let n = kicked.len();
@@ -190,6 +211,33 @@ impl Room {
             self.players[i].offline_since = Some(Instant::now());
         }
         n
+    }
+
+    /// 标记某玩家连接已同步当前笔画版本（画手本人发出 draw 被接受后，其本地即新版本）。
+    pub fn mark_strokes_synced(&mut self, pid: &str) {
+        let rev = self.game.strokes_rev();
+        if let Some(p) = self.players.iter_mut().find(|p| p.id == pid) {
+            if let Some(c) = p.conn.as_mut() {
+                c.synced_strokes_rev = Some(rev);
+            }
+        }
+    }
+
+    /// 只给 `pid` 发一份含完整笔画的快照（不广播给其他人），用于 `Sync` 请求
+    /// 或画手 draw 被拒后让其本地画布回滚到服务端状态。
+    pub fn send_full_state(&mut self, pid: &str, now_ms: u64) {
+        let rev = self.game.strokes_rev();
+        let state = self.state_for(pid, now_ms, true);
+        let Some(slot) = self.players.iter_mut().find(|p| p.id == pid) else { return };
+        let Some(conn) = slot.conn.as_ref() else { return };
+        if conn.out.0.try_send(OutMsg::Msg(ServerMsg::RoomState { state })).is_ok() {
+            if let Some(c) = slot.conn.as_mut() {
+                c.synced_strokes_rev = Some(rev);
+            }
+        } else {
+            slot.conn = None;
+            slot.offline_since = Some(Instant::now());
+        }
     }
 
     pub fn has_online(&self) -> bool {
@@ -239,7 +287,7 @@ mod tests {
             id: id.to_string(),
             name: id.to_string(),
             token: format!("tok-{id}"),
-            conn: Some(Conn { id: 1, out: Outbox(tx.clone()) }),
+            conn: Some(Conn { id: 1, out: Outbox(tx.clone()), synced_strokes_rev: None }),
             offline_since: None,
         };
         (slot, tx, rx)
@@ -297,5 +345,103 @@ mod tests {
         room.broadcast(2_000);
         assert!(fast_rx.try_recv().is_ok());
         assert!(fast_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn broadcast_sends_full_strokes_only_to_stale_conns() {
+        use engine::draw_guess::DrawGuess;
+        use protocol::{GameAction, Stroke};
+
+        let mut room = Room::new("DG0001".to_string(), Box::new(DrawGuess::new(42)));
+        let (s1, _t1, mut rx1) = seat("p1", 16);
+        let (s2, _t2, mut rx2) = seat("p2", 16);
+        let (s3, _t3, mut rx3) = seat("p3", 16);
+        room.players.extend([s1, s2, s3]);
+        room.host = "p1".to_string();
+        let seats = room.seats();
+        let host = room.host.clone();
+        room.game.handle(&seats, &host, &"p1".into(), GameAction::Start, 1_000).unwrap();
+        room.game.handle(&seats, &host, &"p1".into(), GameAction::PickWord { index: 0 }, 2_000).unwrap();
+        let drain = |rx: &mut mpsc::Receiver<OutMsg>| while rx.try_recv().is_ok() {};
+        let expect_draw = |rx: &mut mpsc::Receiver<OutMsg>, full: bool, n: usize, msg: &str| match rx.try_recv() {
+            Ok(OutMsg::Msg(ServerMsg::RoomState { state })) => match state.game {
+                GameView::DrawGuess(v) => {
+                    assert_eq!(v.strokes_complete, full, "{msg}");
+                    assert_eq!(v.strokes.len(), n, "{msg}");
+                }
+                other => panic!("{msg}: 不是你画我猜视图: {other:?}"),
+            },
+            other => panic!("{msg}: 期望 RoomState，实际 {other:?}"),
+        };
+
+        // 首次广播：所有连接从未同步过 → 都带完整笔画
+        room.broadcast(3_000);
+        expect_draw(&mut rx1, true, 0, "首次广播 p1 完整");
+        expect_draw(&mut rx2, true, 0, "首次广播 p2 完整");
+        expect_draw(&mut rx3, true, 0, "首次广播 p3 完整");
+
+        // 再次广播：全部已同步 → 轻量快照，不带笔画
+        room.broadcast(3_500);
+        expect_draw(&mut rx1, false, 0, "常规广播 p1 轻量");
+        expect_draw(&mut rx2, false, 0, "常规广播 p2 轻量");
+        expect_draw(&mut rx3, false, 0, "常规广播 p3 轻量");
+
+        // 画手落一笔：mark + send_others 后所有人都同步到新版本 → 广播仍是轻量
+        let ev = DrawEvent {
+            clear: false,
+            undo: false,
+            stroke: Some(Stroke {
+                points: vec![[0.1, 0.1], [0.2, 0.2]],
+                color: "#111111".into(),
+                width: 4.0,
+                sid: 1,
+            }),
+        };
+        assert!(room.game.draw(&"p1".into(), ev.clone()));
+        room.mark_strokes_synced("p1");
+        assert_eq!(room.send_others("p1", ServerMsg::Draw { event: ev }), 0);
+        drain(&mut rx1);
+        drain(&mut rx2);
+        drain(&mut rx3);
+        room.broadcast(4_000);
+        expect_draw(&mut rx1, false, 0, "落笔后 p1 轻量");
+        expect_draw(&mut rx2, false, 0, "落笔后 p2 轻量");
+        expect_draw(&mut rx3, false, 0, "落笔后 p3 轻量");
+
+        // 新连接（加入/重连）从未同步 → 只有它拿到完整笔画（1 笔）；其余人仍是轻量
+        let (s4, _t4, mut rx4) = seat("p4", 8);
+        room.players.push(s4);
+        room.broadcast(5_000);
+        expect_draw(&mut rx4, true, 1, "新连接 p4 拿到完整笔画");
+        expect_draw(&mut rx2, false, 0, "已有连接 p2 仍为轻量");
+        drain(&mut rx1);
+        drain(&mut rx3);
+
+        // 主动 Sync：只给请求者一份完整快照，不广播、不影响其他人
+        room.send_full_state("p2", 5_500);
+        expect_draw(&mut rx2, true, 1, "Sync 后 p2 拿到完整笔画");
+        assert!(rx1.try_recv().is_err(), "Sync 不发给其他人");
+        assert!(rx2.try_recv().is_err(), "Sync 只发一份");
+
+        // 撤销：版本推进；p1 标记同步、送 others 后 p2/p3/p4 也同步 → 广播仍全员轻量
+        assert!(room.game.draw(&"p1".into(), DrawEvent { clear: false, undo: true, stroke: None }));
+        room.mark_strokes_synced("p1");
+        room.send_others("p1", ServerMsg::Draw { event: DrawEvent { clear: false, undo: true, stroke: None } });
+        drain(&mut rx1);
+        drain(&mut rx2);
+        drain(&mut rx3);
+        drain(&mut rx4);
+        room.broadcast(6_000);
+        expect_draw(&mut rx1, false, 0, "撤销后 p1 轻量");
+        expect_draw(&mut rx2, false, 0, "撤销后 p2 轻量");
+        expect_draw(&mut rx3, false, 0, "撤销后 p3 轻量");
+        expect_draw(&mut rx4, false, 0, "撤销后 p4 轻量");
+
+        // 撤销之后才加入的新连接 → 收到完整快照（空画布）
+        let (s5, _t5, mut rx5) = seat("p5", 4);
+        room.players.push(s5);
+        room.broadcast(7_000);
+        expect_draw(&mut rx5, true, 0, "撤销后新连接拿到完整空画布");
+        drain(&mut rx1);
     }
 }

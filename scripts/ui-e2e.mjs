@@ -341,6 +341,14 @@ async function testDrawGuessUi() {
   await host.wait(`document.querySelector('#log').innerText.includes('猜词规则')`, '日志记录猜词规则变更');
   ok((await host.eval(`document.querySelector('#dg-mode').value`)) === 'loose', '房主选择器保持选中宽松');
 
+  // 每局轮数：房主可在等待阶段改，猜者看不到选择器、只看到当前轮数文案
+  ok((await p2.eval(`!!document.querySelector('#dg-rounds')`)) === false, '非房主看不到轮数选择器');
+  ok((await p2.eval(`document.querySelector('#dg-word').innerText.includes('每局轮数：3 轮')`)) === true, '默认轮数文案为 3 轮');
+  await setSelect(host, '#dg-rounds', '2');
+  await host.wait(`document.querySelector('#log').innerText.includes('共 2 轮')`, '日志记录轮数变更');
+  await p2.wait(`document.querySelector('#dg-word').innerText.includes('每局轮数：2 轮')`, '猜者看到新轮数 2 轮');
+  ok((await host.eval(`document.querySelector('#dg-rounds').value`)) === '2', '房主轮数选择器保持 2 轮');
+
   await host.eval(`document.querySelector('#dg-word button[data-start]').click()`);
   await host.wait(`document.querySelectorAll('.cand-btn').length === 3`, '画手看到 3 个候选词');
   await p2.wait(`${txt('#dg-word')}.includes('等待')`, '猜者看到等待选词');
@@ -526,6 +534,53 @@ async function testDrawGuessUi() {
     return n;
   })()`);
   ok(paintedInReveal > 50, '公布阶段画作仍然显示在画布上');
+
+  // 公布阶段：猜词记录里猜中的行显示答案词（作画阶段只显示「猜中了！」）
+  const hostFeedReveal = await host.eval(`document.querySelector('#dg-feed').innerText`);
+  ok(hostFeedReveal.includes(word), `公布阶段猜词记录显示答案词（${JSON.stringify(hostFeedReveal)}）`);
+
+  // 重播画作：点击后画布逐笔重放（采样像素由少到多），播完保留完整画作
+  // 先把画手页切到前台：Chrome 会节流后台标签页的定时器，后台时 30ms 的逐笔动画会被压到 1s 一次
+  await host.send('Page.bringToFront');
+  await sleep(100);
+  ok((await host.eval(`!!document.querySelector('#dg-replay')`)) === true, '公布阶段有「重播画作」按钮');
+  await host.eval(`(() => {
+    window.__replaySamples = [];
+    const cv = document.querySelector('#dg-canvas');
+    const g = cv.getContext('2d');
+    const sample = () => {
+      const d = g.getImageData(0, 0, cv.width, cv.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) n++;
+      window.__replaySamples.push(n);
+    };
+    document.querySelector('#dg-replay').click();
+    window.__replayTimer = setInterval(sample, 60);
+    return true;
+  })()`);
+  await sleep(1700);
+  const samples = await host.eval(`(() => { clearInterval(window.__replayTimer); return window.__replaySamples; })()`);
+  const sampleMin = Math.min(...samples);
+  const sampleMax = Math.max(...samples);
+  ok(samples.length >= 5 && sampleMin < sampleMax, `重播逐笔重绘（采样 ${samples.length} 次：min=${sampleMin} max=${sampleMax}）`);
+  ok(sampleMax > 50, '重播结束后保留完整画作');
+
+  // 进入第 2 轮（本局设为 2 轮）：普通画布清空，右侧出现「上一轮画作」缩略图 + 上轮答案
+  await p2.wait(`document.querySelector('#dg-banner')?.innerText.includes('第 2 / 2 轮')`, '进入第 2 轮选词', 9000);
+  await p2.wait(
+    `!document.querySelector('#dg-last-panel').hidden && document.querySelector('#dg-last-word').innerText.includes(${JSON.stringify(word)})`,
+    '上一轮画作面板出现并标注答案'
+  );
+  const thumbPainted = await p2.eval(`(() => {
+    const cv = document.querySelector('#dg-last-canvas');
+    const g = cv.getContext('2d');
+    const d = g.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) n++;
+    return n;
+  })()`);
+  ok(thumbPainted > 50, `上一轮画作已在缩略图画布上绘制（${thumbPainted} 像素）`);
+  ok((await p2.eval(`document.querySelector('#dg-word').innerText.includes('每局轮数：2 轮')`)) === false, '对局中面板不再显示大厅轮数设置（隐藏由服务端视图控制）');
 
   ok(host.errors.length === 0, `画手页无 JS 异常${host.errors.length ? ': ' + host.errors.join(' | ') : ''}`);
   ok(p2.errors.length === 0, `猜者一页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);

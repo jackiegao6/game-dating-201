@@ -85,6 +85,21 @@ class Client {
     return this.waitFor((m) => m.type === 'room_state' && pred(m.state), label, timeout);
   }
 
+  /** 请求一份含完整笔画的全量快照（服务端只回给本人），返回该快照的 state。 */
+  async syncState() {
+    const mark = this.msgs.length;
+    this.send({ type: 'sync' });
+    const m = await this.waitFor(
+      (msg) =>
+        msg.type === 'room_state' &&
+        msg.state.game &&
+        msg.state.game.strokes_complete === true &&
+        this.msgs.indexOf(msg) >= mark,
+      `${this.tag} sync 完整快照`
+    );
+    return m.state;
+  }
+
   async create(game, name) {
     this.send({ type: 'create', game, name });
     const w = await this.waitFor((m) => m.type === 'welcome', 'welcome(create)');
@@ -447,7 +462,9 @@ async function testDrawGuessExtras() {
   // 用一次错误猜测触发全量快照，检查服务端剩下的笔画
   a.send({ type: 'guess', text: '不会吧' });
   const st1 = (await a.waitState((s) => s.game.guesses.some((g) => g.text === '不会吧'), '错误猜测进入视图')).state;
-  ok(st1.game.strokes.length === 2 && st1.game.strokes.every((s) => s.sid === 1), '撤销 sid=2 后只剩 sid=1 的两个分片');
+  ok(st1.game.strokes.length === 0 && st1.game.strokes_complete === false, '常规快照不带笔画（strokes_complete=false）');
+  const snap1 = await a.syncState();
+  ok(snap1.game.strokes.length === 2 && snap1.game.strokes.every((s) => s.sid === 1), 'Sync 完整快照：撤销 sid=2 后只剩 sid=1 的两个分片');
   ok(st1.game.hint_first_char === null, '第一次猜错还没到提示阈值');
   ok(st1.game.guesser_total === 2 && st1.game.round_scores.length === 0, '作画阶段：猜者人数正确、得分明细为空');
 
@@ -456,8 +473,9 @@ async function testDrawGuessExtras() {
   await until(() => a.msgs.filter((m) => m.type === 'draw' && m.event.undo).length >= 2, '猜者收到第二次撤销');
   await sleep(270); // 与上一条猜测间隔超过 250ms 节流窗口
   a.send({ type: 'guess', text: '不对呀' });
-  const st2 = (await a.waitState((s) => s.game.guesses.some((g) => g.text === '不对呀'), '第二次猜错')).state;
-  ok(st2.game.strokes.length === 0, '同一 sid 的分片整笔撤销');
+  await a.waitState((s) => s.game.guesses.some((g) => g.text === '不对呀'), '第二次猜错');
+  const snap2 = await a.syncState();
+  ok(snap2.game.strokes.length === 0, '同一 sid 的分片整笔撤销');
   // 画手重新画最后一笔（sid=3），留到公布阶段展示完整画作
   h.send(drawEvent({ points: [[0.3, 0.3], [0.4, 0.4], [0.5, 0.5]], color: '#0ea5e9', width: 7, sid: 3 }));
   await until(() => a.msgs.filter((m) => m.type === 'draw' && m.event.stroke).length >= 4, '猜者收到重画的笔画');
@@ -476,8 +494,9 @@ async function testDrawGuessExtras() {
     await a.waitState((s) => s.game.guesses.filter((g) => !g.correct).length >= i, `第 ${i} 次猜错`);
   }
   ok(a.state().game.hint_first_char === null, '猜错 5 次尚未提示');
+  const snapE = await a.syncState();
   ok(
-    a.state().game.strokes.some((s) => s.sid === 4 && s.color === '#ffffff' && s.width === 28),
+    snapE.game.strokes.some((s) => s.sid === 4 && s.color === '#ffffff' && s.width === 28),
     '全量快照里保留橡皮擦笔画（白色宽笔画）'
   );
   await sleep(270);
@@ -495,6 +514,16 @@ async function testDrawGuessExtras() {
   const drawerView = h.state().game;
   ok(drawerView.hint_first_char === null && drawerView.word === word, '画手视图：完整词可见，提示字段为空');
 
+  // 宽松规则：单字猜词不参与“包含”判定（防止猜「子」命中「桌子」）
+  await sleep(270);
+  const single = [...word][0];
+  a.send({ type: 'guess', text: single });
+  const singleWrong = (await a.waitState(
+    (s) => s.game.guesses.some((g) => g.text === single && !g.correct),
+    '单字猜测入记录'
+  )).state;
+  ok(singleWrong.game.you_guessed === false && singleWrong.game.guessed.length === 0, '宽松规则下单字猜测不算命中');
+
   // 宽松规则：猜「答案+呀」也算中（精确模式下不算）
   await sleep(270);
   a.send({ type: 'guess', text: `${word}呀` });
@@ -508,11 +537,92 @@ async function testDrawGuessExtras() {
   ok(rows[h.playerId].is_drawer === true && rows[h.playerId].gained === 60 && rows[h.playerId].guess_order === null, '画手明细：被猜中两次 +60');
   ok(rows[a.playerId].gained === 100 && rows[a.playerId].guess_order === 1, '首猜明细：+100、第 1 个猜中');
   ok(rows[b.playerId].gained === 80 && rows[b.playerId].guess_order === 2, '次猜明细：+80、第 2 个猜中');
-  ok(rev.game.strokes.length === 2 && rev.game.strokes[0].sid === 3 && rev.game.strokes[1].sid === 4, '公布阶段仍保留完整画作（含橡皮擦笔画）');
+  ok(rev.game.strokes_complete === false && rev.game.strokes.length === 0, '公布阶段常规快照仍为轻量（不带画作）');
+  const revSnap = await b.syncState();
+  ok(revSnap.game.strokes.length === 2 && revSnap.game.strokes[0].sid === 3 && revSnap.game.strokes[1].sid === 4, '公布阶段 Sync 可见完整画作（含橡皮擦笔画）');
 
   h.close();
   a.close();
   b.close();
+}
+
+async function testDrawRounds() {
+  console.log('\n== 你画我猜：轮数可设置（1–5 / 每人画一次） ==');
+  const h = new Client('RD1');
+  const a = new Client('RD2');
+  const b = new Client('RD3');
+  const c = new Client('RD4');
+  await Promise.all([h.opened, a.opened, b.opened, c.opened]);
+  await h.create('draw_guess', '房主轮');
+  await a.join(h.room, '轮甲');
+  await b.join(h.room, '轮乙');
+  await c.join(h.room, '轮丙');
+  await h.waitState((s) => s.players.length === 4, '4 人到齐');
+
+  const v0 = h.state().game;
+  ok(v0.rounds_setting === 3 && v0.max_rounds === 3, '默认每局 3 轮');
+  a.action({ type: 'set_rounds', rounds: 2 });
+  await a.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主改轮数被拒');
+
+  // 「每人画一次」：4 人 → 4 轮
+  h.action({ type: 'set_rounds', rounds: 0 });
+  const per = (await h.waitState((s) => s.game.rounds_setting === 0 && s.game.max_rounds === 4, '设为每人画一次')).state;
+  ok(per.log.some((l) => l.text.includes('每人画一次')), '日志记录轮数设置（每人画一次）');
+  await a.waitState((s) => s.game.rounds_setting === 0 && s.game.max_rounds === 4, '其他玩家也看到 4 轮');
+
+  // 固定 2 轮 → 两轮后自动结算
+  h.action({ type: 'set_rounds', rounds: 2 });
+  const fixed = (await h.waitState((s) => s.game.rounds_setting === 2 && s.game.max_rounds === 2, '改为固定 2 轮')).state;
+  ok(fixed.log.some((l) => l.text.includes('共 2 轮')), '日志记录轮数设置（共 2 轮）');
+  h.action({ type: 'start' });
+  const started = (await h.waitState(
+    (s) => s.game.phase === 'choosing' && s.game.round === 1 && s.game.max_rounds === 2,
+    '开局锁定 2 轮'
+  )).state;
+  h.action({ type: 'set_rounds', rounds: 3 });
+  await h.waitFor((m) => m.type === 'error' && m.code === 'wrong_phase', '对局中改轮数被拒');
+
+  const clients = [h, a, b, c];
+  let st = started;
+  for (let round = 1; round <= 2; round++) {
+    if (round > 1) {
+      st = (await h.waitState(
+        (s) => s.game.phase === 'choosing' && s.game.round === round,
+        `第 ${round} 轮选词`,
+        9000
+      )).state;
+    }
+    const drawer = clients.find((cl) => cl.playerId === st.game.drawer);
+    drawer.action({ type: 'pick_word', index: 0 });
+    const dstate = (await drawer.waitState((s) => s.game.phase === 'drawing', `第 ${round} 轮作画`)).state;
+    const word = dstate.game.word;
+    for (const cl of clients) {
+      if (cl !== drawer) cl.send({ type: 'guess', text: word });
+    }
+    await h.waitState((s) => s.game.phase === 'reveal', `第 ${round} 轮公布`, 6000);
+    if (round === 1) {
+      await h.waitState((s) => s.game.phase === 'choosing' && s.game.round === 2, '第 2 轮开始', 9000);
+    }
+  }
+  const done = (await h.waitState((s) => s.game.phase === 'finished', '两轮后结算', 9000)).state;
+  ok(done.game.round === 2, '固定 2 轮：两轮后结束（不是默认的第 3 轮）');
+
+  h.close();
+  a.close();
+  b.close();
+  c.close();
+}
+
+async function testStaticHeaders() {
+  console.log('\n== 静态资源缓存头（刷新即生效） ==');
+  const js = await fetch(BASE + '/js/app.js');
+  const cc = js.headers.get('cache-control') || '';
+  ok(js.ok && cc.includes('no-cache'), `JS 带 Cache-Control: no-cache（实际 "${cc}"）`);
+  const idx = await fetch(BASE + '/');
+  const cc2 = idx.headers.get('cache-control') || '';
+  ok(idx.ok && cc2.includes('no-cache'), `首页带 Cache-Control: no-cache（实际 "${cc2}"）`);
+  const css = await fetch(BASE + '/style.css');
+  ok((css.headers.get('cache-control') || '').includes('no-cache'), 'CSS 带 no-cache');
 }
 
 async function testWordBankNoRepeat() {
@@ -673,10 +783,12 @@ async function testErrors() {
 }
 
 try {
+  await testStaticHeaders();
   await testRoomsAndPassword();
   await testGomoku();
   await testDrawGuess();
   await testDrawGuessExtras();
+  await testDrawRounds();
   await testWordBankNoRepeat();
   await testTimeControl();
   await testErrors();

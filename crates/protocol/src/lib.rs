@@ -103,6 +103,9 @@ pub enum ClientMsg {
     Guess { text: String },
     /// 主动离开房间。
     Leave,
+    /// 请求一份发给自己的完整快照（含完整笔画列表）。
+    /// 客户端画布自认为可能落后于服务端时使用；不影响其他人，也不会触发广播。
+    Sync,
     /// 应用层心跳。
     Ping,
 }
@@ -159,6 +162,9 @@ pub enum GameAction {
     SetGuessMode { loose: bool },
     /// 你画我猜：画手跳过本轮（可选）。
     SkipRound,
+    /// 你画我猜：房主设置每局轮数（0 = 每人画一次，按开局人数定；1–5 = 固定轮数）。
+    /// 仅等待开局或一局结束后可改，下一局生效；超出 1–5 的值被钳制到 5。
+    SetRounds { rounds: u8 },
 }
 
 // ---------------------------------------------------------------------------
@@ -322,7 +328,10 @@ pub struct GuessItem {
 pub struct DrawGuessView {
     pub phase: DgPhase,
     pub round: u32,
+    /// 本局总轮数（对局中为开局时锁定的值；Lobby 里为按当前设置与人数估算的值）。
     pub max_rounds: u32,
+    /// 轮数设置：0 = 每人画一次（按开局人数定轮数），1–5 = 固定轮数。
+    pub rounds_setting: u8,
     pub drawer: Option<PlayerId>,
     /// 仅画手（Choosing 后）与 Reveal / Finished 阶段可见。
     pub word: Option<String>,
@@ -331,6 +340,11 @@ pub struct DrawGuessView {
     /// 仅画手在 Choosing 阶段可见的候选词。
     pub candidates: Option<Vec<String>>,
     pub strokes: Vec<Stroke>,
+    /// 笔画版本号：每次笔画变化（落笔 / 撤销 / 清空 / 换轮 / 开新局）递增。
+    pub strokes_rev: u64,
+    /// 本快照里的 `strokes` 是否完整：false 表示轻量快照（保留本地已同步的画布），
+    /// 仅加入 / 重连 / 换轮 / 主动 `Sync` / 被回滚时下发完整笔画。
+    pub strokes_complete: bool,
     /// 当前阶段截止时间（服务端毫秒时间戳），0 表示无时限。
     pub deadline_ms: u64,
     pub scores: Vec<ScoreEntry>,

@@ -33,6 +33,11 @@ export function createDrawGuess(stage, ctx) {
         <div class="panel" id="dg-word"></div>
         <div class="panel"><h3>计分板</h3><div id="dg-scores"></div></div>
         <div class="panel"><h3>猜词记录</h3><div class="guess-feed" id="dg-feed"></div></div>
+        <div class="panel" id="dg-last-panel" hidden>
+          <h3>上一轮画作</h3>
+          <canvas id="dg-last-canvas" width="480" height="360"></canvas>
+          <p class="last-art-word" id="dg-last-word"></p>
+        </div>
       </div>
     </div>`;
 
@@ -43,6 +48,10 @@ export function createDrawGuess(stage, ctx) {
   const $word = stage.querySelector('#dg-word');
   const $scores = stage.querySelector('#dg-scores');
   const $feed = stage.querySelector('#dg-feed');
+  const $lastPanel = stage.querySelector('#dg-last-panel');
+  const $lastCanvas = stage.querySelector('#dg-last-canvas');
+  const $lastWord = stage.querySelector('#dg-last-word');
+  const $lastCtx = $lastCanvas.getContext('2d');
   const g2d = $canvas.getContext('2d');
 
   let view = null;
@@ -58,6 +67,9 @@ export function createDrawGuess(stage, ctx) {
   let dpr = window.devicePixelRatio || 1;
   let flushTimer = 0;
   let tickTimer = 0;
+  let replayTimer = 0;
+  let lastArt = null; // { strokes, word }：进入公布阶段时留存的画作快照
+  let renderedLast = null; // 已画到缩略图上的 lastArt 引用，避免每次更新重绘
 
   // ------------------------------------------------------------------ 画布尺寸
   function resize() {
@@ -82,38 +94,41 @@ export function createDrawGuess(stage, ctx) {
   }
 
   // ------------------------------------------------------------------ 绘制
-  function strokeWidth(w) {
-    const scale = Math.min(cw, ch) / 520;
-    return Math.max(1, w * Math.max(0.6, scale));
-  }
-
-  function drawStroke(s) {
+  /** 在任意 2d 上下文上按归一化坐标画一段笔画（w/h 为画布逻辑宽高）。 */
+  function paintStroke(ctx2, w, h, s) {
     if (!s || !s.points || s.points.length === 0) return;
-    g2d.strokeStyle = s.color || '#111111';
-    g2d.fillStyle = s.color || '#111111';
-    g2d.lineWidth = strokeWidth(s.width || 4);
-    g2d.lineCap = 'round';
-    g2d.lineJoin = 'round';
+    const scale = Math.min(w, h) / 520;
+    const lw = Math.max(1, (s.width || 4) * Math.max(0.6, scale));
+    ctx2.strokeStyle = s.color || '#111111';
+    ctx2.fillStyle = s.color || '#111111';
+    ctx2.lineWidth = lw;
+    ctx2.lineCap = 'round';
+    ctx2.lineJoin = 'round';
     if (s.points.length === 1) {
       const [x, y] = s.points[0];
-      g2d.beginPath();
-      g2d.arc(x * cw, y * ch, strokeWidth(s.width || 4) / 2, 0, Math.PI * 2);
-      g2d.fill();
+      ctx2.beginPath();
+      ctx2.arc(x * w, y * h, lw / 2, 0, Math.PI * 2);
+      ctx2.fill();
       return;
     }
-    g2d.beginPath();
-    g2d.moveTo(s.points[0][0] * cw, s.points[0][1] * ch);
+    ctx2.beginPath();
+    ctx2.moveTo(s.points[0][0] * w, s.points[0][1] * h);
     for (let i = 1; i < s.points.length; i++) {
-      g2d.lineTo(s.points[i][0] * cw, s.points[i][1] * ch);
+      ctx2.lineTo(s.points[i][0] * w, s.points[i][1] * h);
     }
-    g2d.stroke();
+    ctx2.stroke();
+  }
+
+  /** 白底 + 依次画完 list 里的全部笔画。 */
+  function paintAll(ctx2, w, h, list) {
+    ctx2.fillStyle = '#ffffff';
+    ctx2.fillRect(0, 0, w, h);
+    for (const s of list) paintStroke(ctx2, w, h, s);
   }
 
   function redraw() {
     g2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g2d.fillStyle = '#ffffff';
-    g2d.fillRect(0, 0, cw, ch);
-    for (const s of strokes) drawStroke(s);
+    paintAll(g2d, cw, ch, strokes);
   }
 
   function fromServer(s) {
@@ -186,7 +201,7 @@ export function createDrawGuess(stage, ctx) {
     const last = cur.points[cur.points.length - 1];
     if (Math.hypot(p[0] - last[0], p[1] - last[1]) < 0.0025) return;
     cur.points.push(p);
-    drawStroke({ points: [last, p], color: cur.color, width: cur.width });
+    paintStroke(g2d, cw, ch, { points: [last, p], color: cur.color, width: cur.width });
     flushChunk(false);
   });
   function endStroke() {
@@ -304,8 +319,12 @@ export function createDrawGuess(stage, ctx) {
   });
 
   $word.addEventListener('click', (ev) => {
-    const t = ev.target.closest('button[data-pick], button[data-start]');
+    const t = ev.target.closest('button[data-pick], button[data-start], #dg-replay');
     if (!t || !view) return;
+    if (t.id === 'dg-replay') {
+      replayOnCanvas(strokes);
+      return;
+    }
     if (t.dataset.pick !== undefined) {
       ctx.send({ type: 'action', action: { type: 'pick_word', index: Number(t.dataset.pick) } });
     } else if (t.dataset.start !== undefined) {
@@ -314,8 +333,12 @@ export function createDrawGuess(stage, ctx) {
   });
   $word.addEventListener('change', (ev) => {
     const t = ev.target;
-    if (!t || t.id !== 'dg-mode') return;
-    ctx.send({ type: 'action', action: { type: 'set_guess_mode', loose: t.value === 'loose' } });
+    if (!t) return;
+    if (t.id === 'dg-mode') {
+      ctx.send({ type: 'action', action: { type: 'set_guess_mode', loose: t.value === 'loose' } });
+    } else if (t.id === 'dg-rounds') {
+      ctx.send({ type: 'action', action: { type: 'set_rounds', rounds: Number(t.value) } });
+    }
   });
 
   // ------------------------------------------------------------------ 外部 draw 增量
@@ -336,8 +359,37 @@ export function createDrawGuess(stage, ctx) {
       if (view.you_are_drawer) return; // 画手本地已有
       const s = fromServer(event.stroke);
       strokes.push(s);
-      drawStroke(s);
+      paintStroke(g2d, cw, ch, s);
     }
+  }
+
+  // ------------------------------------------------------------------ 重播
+  function stopReplay() {
+    if (replayTimer) {
+      clearInterval(replayTimer);
+      replayTimer = 0;
+    }
+  }
+
+  /** 在主画布上逐笔重放 list（公布阶段「重播画作」）。 */
+  function replayOnCanvas(list) {
+    stopReplay();
+    if (!list || list.length === 0) {
+      redraw();
+      return;
+    }
+    const total = list.length;
+    const duration = Math.min(4000, Math.max(900, total * 28));
+    const t0 = performance.now();
+    const paintPartial = () => {
+      const t = Math.min(1, (performance.now() - t0) / duration);
+      const count = Math.max(1, Math.floor(total * t));
+      g2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      paintAll(g2d, cw, ch, list.slice(0, count));
+      if (t >= 1) stopReplay();
+    };
+    paintPartial();
+    replayTimer = setInterval(paintPartial, 30);
   }
 
   // ------------------------------------------------------------------ 面板渲染
@@ -394,6 +446,26 @@ export function createDrawGuess(stage, ctx) {
     return `<p class="rule-text muted">猜词规则：${g.loose_matching ? '宽松（包含答案也算）' : '精确（同词 / 常见别名）'}</p>`;
   }
 
+  function roundsRow(g, editable) {
+    const cur = g.rounds_setting ?? 3;
+    if (editable) {
+      const list = [
+        [0, '每人画一次（按人数）'],
+        [1, '1 轮'],
+        [2, '2 轮'],
+        [3, '3 轮'],
+        [4, '4 轮'],
+        [5, '5 轮'],
+      ];
+      const opts = list
+        .map(([v, label]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`)
+        .join('');
+      return `<div class="rule-row"><span class="muted">每局轮数</span><select id="dg-rounds" aria-label="每局轮数">${opts}</select></div>`;
+    }
+    const label = cur === 0 ? '每人画一次（按开局人数）' : `${cur} 轮`;
+    return `<p class="rule-text muted">每局轮数：${label}</p>`;
+  }
+
   function isHostNow() {
     const room = ctx.view();
     return !!room && room.host === ctx.me();
@@ -410,13 +482,15 @@ export function createDrawGuess(stage, ctx) {
         $word.innerHTML = `<h3>开始游戏</h3>
           <p class="muted" style="font-size:13px;margin:0 0 8px">人齐了（至少 3 人），你是房主，可以开始了。</p>
           ${ruleRow(g, true)}
+          ${roundsRow(g, true)}
           <button class="btn primary" data-start type="button" style="width:100%;margin-top:8px">开始你画我猜</button>`;
       } else {
         const onlineCount = (ctx.view()?.players || []).filter((p) => p.online).length;
         const hostName = ctx.nameOf(ctx.view()?.host || '');
         $word.innerHTML = `<h3>等待开始</h3>
           <p class="muted" style="font-size:13px;margin:0 0 8px">等待房主 ${esc(hostName)} 开始游戏。当前 ${onlineCount} 人在线，至少 3 人；把房间链接发给朋友吧。</p>
-          ${host ? ruleRow(g, true) : ruleRow(g, false)}`;
+          ${host ? ruleRow(g, true) : ruleRow(g, false)}
+          ${host ? roundsRow(g, true) : roundsRow(g, false)}`;
       }
       return;
     }
@@ -477,6 +551,7 @@ export function createDrawGuess(stage, ctx) {
         <div class="word-reveal"><div class="w">${esc(g.word || '')}</div></div>
         <h3 style="margin-top:10px">本轮得分明细</h3>
         <div class="round-detail">${rows || '<p class="muted">暂无</p>'}</div>
+        <button class="btn small" id="dg-replay" type="button" style="margin-top:8px">重播画作</button>
         <p class="muted" style="font-size:12px;margin:8px 0 0">马上进入下一轮…</p>`;
       return;
     }
@@ -487,7 +562,8 @@ export function createDrawGuess(stage, ctx) {
     const host = isHostNow();
     const btn = g.can_start ? `<button class="btn primary" data-start type="button" style="width:100%;margin-top:10px">再来一局</button>` : '';
     $word.innerHTML = `<h3>最终排名</h3>${rows || '<p class="muted">暂无数据</p>'}
-      ${host ? ruleRow(g, true) : ruleRow(g, false)}${btn}
+      ${host ? ruleRow(g, true) : ruleRow(g, false)}
+      ${host ? roundsRow(g, true) : roundsRow(g, false)}${btn}
       ${host ? '' : '<p class="muted" style="font-size:12px;margin:8px 0 0">等待房主开始新一局</p>'}`;
   }
 
@@ -515,12 +591,26 @@ export function createDrawGuess(stage, ctx) {
       .map((it) => {
         const name = esc(ctx.nameOf(it.player));
         if (it.correct) {
-          return `<div class="guess-item ok"><span class="g-name">${name}</span>${esc(it.text || '猜中了！')}</div>`;
+          const shown = it.text || (view && view.phase === 'reveal' && view.word ? view.word : '') || '猜中了！';
+          return `<div class="guess-item ok"><span class="g-name">${name}</span>${esc(shown)}</div>`;
         }
         return `<div class="guess-item"><span class="g-name">${name}：</span>${esc(it.text || '')}</div>`;
       })
       .join('');
     $feed.scrollTop = $feed.scrollHeight;
+  }
+
+  function renderLastArt(g) {
+    const show = !!lastArt && ['choosing', 'drawing', 'finished'].includes(g.phase);
+    $lastPanel.hidden = !show;
+    if (!show) {
+      renderedLast = null;
+      return;
+    }
+    if (renderedLast === lastArt) return;
+    renderedLast = lastArt;
+    paintAll($lastCtx, $lastCanvas.width, $lastCanvas.height, lastArt.strokes);
+    $lastWord.textContent = lastArt.word ? `答案：${lastArt.word}` : '答案：—';
   }
 
   // ------------------------------------------------------------------ 更新入口
@@ -531,18 +621,24 @@ export function createDrawGuess(stage, ctx) {
     view = g;
     const roundChanged = prevPhase !== g.phase || prevDrawer !== g.drawer || prevRound !== g.round;
     if (roundChanged) {
-      // 新一轮 / 阶段切换：本地未上行的笔画作废，采用服务端快照
+      stopReplay();
       if (g.phase !== 'drawing') {
         cur = null;
         paletteOpen = false;
       }
+      // 新开一局（第 1 轮选词）或回到大厅：清掉上一局的留存画作
+      if ((g.phase === 'choosing' && g.round <= 1) || g.phase === 'lobby') lastArt = null;
+    }
+    // 服务端仅在需要时下发完整笔画（加入 / 重连 / 换轮清空 / 回滚校准 / 主动 Sync）：
+    // strokes_complete=true 时以快照为准；否则保留本地经 draw 增量同步过的画布。
+    if (g.strokes_complete) {
+      cur = null;
       strokes = (g.strokes || []).map(fromServer);
-      resize();
       redraw();
-    } else if (!(g.you_are_drawer && g.phase === 'drawing')) {
-      adoptServerStrokes(g);
-    } else if (strokes.length === 0 && (g.strokes || []).length > 0) {
-      adoptServerStrokes(g);
+    }
+    if (g.phase === 'reveal' && prevPhase !== 'reveal' && strokes.length > 0) {
+      // 进入公布阶段时留存画作快照：供「重播画作」与下一轮「上一轮画作」缩略图使用
+      lastArt = { strokes: strokes.map((s) => ({ ...s, points: s.points })), word: g.word || '' };
     }
     $wrap.classList.toggle('reveal', g.phase === 'reveal');
     renderBanner(g);
@@ -550,6 +646,7 @@ export function createDrawGuess(stage, ctx) {
     renderWordPanel(g);
     renderScores(g);
     renderFeed(g);
+    renderLastArt(g);
   }
 
   flushTimer = setInterval(() => {
@@ -560,6 +657,7 @@ export function createDrawGuess(stage, ctx) {
   function destroy() {
     clearInterval(flushTimer);
     clearInterval(tickTimer);
+    stopReplay();
     ro.disconnect();
     stage.innerHTML = '';
   }

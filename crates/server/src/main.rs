@@ -6,6 +6,10 @@ mod ws;
 
 use std::time::{Duration, Instant};
 
+use axum::extract::Request;
+use axum::http::{header, HeaderValue};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use tower_http::services::{ServeDir, ServeFile};
@@ -34,6 +38,7 @@ async fn main() {
         .route("/ws", get(ws::ws_handler))
         .route("/healthz", get(|| async { "ok" }))
         .fallback_service(static_files)
+        .layer(middleware::from_fn(no_cache))
         .with_state(state);
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
@@ -48,6 +53,15 @@ async fn main() {
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("server error: {e}");
     }
+}
+
+/// 所有响应（尤其静态资源）带 `Cache-Control: no-cache`：浏览器每次复用前都会向服务端校验，
+/// 发版后普通刷新即可拿到新的 JS/CSS，不需要手动强刷或加版本号。
+async fn no_cache(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, must-revalidate"));
+    res
 }
 
 /// 每 500ms 推进需要计时的游戏（你画我猜的选词 / 作画 / 揭晓阶段）。

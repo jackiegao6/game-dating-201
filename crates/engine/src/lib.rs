@@ -93,6 +93,18 @@ pub trait Game: Send {
         "playing"
     }
 
+    /// 画布笔画版本号：每次笔画变化（落笔 / 撤销 / 清空 / 换轮 / 开新局）递增；
+    /// 没有画布的游戏恒为 0。
+    fn strokes_rev(&self) -> u64 {
+        0
+    }
+
+    /// 不给画布笔画的轻量视图，用于常规快照（避免每次聊天/猜词都重发整幅画）。
+    /// 默认直接复用 `view_for`（无画布的游戏两者等价）。
+    fn view_for_light(&self, seats: &[PlayerId], host: &PlayerId, actor: &PlayerId) -> GameView {
+        self.view_for(seats, host, actor)
+    }
+
     /// 你画我猜的画手增量。返回是否接受。
     fn draw(&mut self, actor: &PlayerId, event: DrawEvent) -> bool {
         let _ = (actor, event);

@@ -282,3 +282,21 @@ pub trait Game: Send {
 2. **调色盘**：`COLORS` 8 个快捷色旁新增调色盘按钮（conic 渐变圆点 + 右下角当前色圆点，`--cur` 变量）。点击展开面板：`PALETTE` 49 个预设色（7×7：灰阶、红橙、黄、绿、青蓝、蓝紫、粉棕）+ 原生 `<input type="color">` 自定义取色器。选色后自动切回画笔并收起面板；`input` 事件只更新色块不重绘工具栏（避免原生取色器被关掉），`change` 再收起。离开作画阶段/阶段切换时收起面板。颜色仍经服务端 hex 白名单校验，任意 6 位 hex 合法。
 3. **两字词不提示**：引擎新增 `HINT_MIN_CHARS = 3` 与 `hint_eligible()`（答案字数 ≥3）；`reveal_hint`、`tick` 过半触发、猜错 6 次触发都要求 eligible，两字词既不揭示也不写日志。视图新增 `hint_enabled: bool`；`hint_first_char` 在两字词恒为 None。前端猜者面板按 `hint_enabled` 显示「两字词不提供首字提示」或「作画过半或猜错多次后会揭示第一个字」。
 4. **测试**：engine 47（新增 `two_char_answer_never_gets_hint_by_time_or_wrong_guesses`，并把原有两条提示用例固定为 4 字词「生日蛋糕」）；`smoke.mjs` 119 项（首字提示断言按答案字数分支：≥3 字第 6 次猜错触发、2 字永不提示；新增橡皮擦白色宽笔画转发/进快照断言 3 项）；`ui-e2e.mjs` 69 项（新增调色盘 49 色、选色/自定义色像素同步、橡皮擦覆盖与撤销恢复、提示文案匹配字数）。本地 8080 与公网链接均通过（公网 cpolar 免费隧道偶发握手慢，重试即过）；8080 已换新 release。
+
+## 17. 追加变更（2026-12-24 午）：宽松单字漏洞 / 笔画剥离 / 轮数可设 / no-cache / 公布阶段增强
+
+1. **宽松规则单字漏洞**：`DrawGuess::guess` 的包含匹配增加 `LOOSE_MIN_GUESS_CHARS = 2`：猜词归一化后至少 2 个字才允许 `guess.contains(target) || target.contains(guess)`，单字不再可能蒙中；精确（同词/别名）不受影响。
+2. **笔画剥离出常规快照**（协议 + 引擎 + 服务端 + 前端）：
+   - 协议：`DrawGuessView` 增加 `strokes_rev: u64`、`strokes_complete: bool`、`rounds_setting: u8`；`ClientMsg::Sync`（只给请求者回一份完整快照）。
+   - 引擎：`DrawGuess` 维护 `strokes_rev`（落笔成功 / 撤销成功 / 清空 / 换轮 / 开新局递增，`clear_strokes()` + `bump_strokes()`）；新增 `view_for_light()`（`strokes=[]`、`strokes_complete=false`），`view_for()` 仍是完整视图（`strokes_complete=true`）。`Game` trait 增加默认 `strokes_rev()` / `view_for_light()`。`build_view(seats, host, actor, include_strokes)` 统一实现。
+   - 服务端：`Conn` 存 `synced_strokes_rev: Option<u64>`。`Room::broadcast` 只为 `synced != rev` 的连接生成完整视图并把其标记为已同步；其余发轻量视图。`Draw` 被接受时：`mark_strokes_synced(画手)`、`send_others`（增量送达即标记对方同步）；被拒时 `send_full_state(画手)` 只给本人回滚。`send_full_state` 也响应 `ClientMsg::Sync`。新连接 / 重连 `synced_strokes_rev=None` → 首份快照必带完整笔画。
+   - 前端：`update` 仅在 `g.strokes_complete === true` 时用快照替换 `strokes`（并清 `cur`），其余保留本地经 `draw` 增量同步的画布；换轮清空由服务端 rev 变化触发 `strokes_complete=true`。
+   - 测试：engine `strokes_rev_tracks_changes_and_light_view_omits_strokes`；server `broadcast_sends_full_strokes_only_to_stale_conns`（首次全员完整 → 后续轻量 → 落笔增量 mark/send_others 后仍轻量 → 新连接完整 → Sync 只回本人 → 撤销后新连接拿到完整空画布）；smoke 用 `syncState()` 验证完整笔画，并断言常规快照 `strokes_complete=false` 且 `strokes.length===0`。
+3. **每局轮数可设**：`GameAction::SetRounds { rounds }`（0 = 每人画一次，1–5 固定轮数，超出钳制到 5；仅房主、仅 Lobby/Finished，否则 `not_host`/`wrong_phase`）。`DrawGuess` 新增 `rounds_setting`（默认 3）；`planned_max_rounds(seats)`（0 → `seats.len().clamp(3,8)`）；`Start` 时锁定 `max_rounds`。Lobby 视图 `max_rounds` 显示按当前设置与人数估算值。前端大厅/结算页房主出现 `#dg-rounds` 下拉（每人画一次 / 1–5 轮），非房主只见「每局轮数：N 轮」文案。首页卡片文案改为「3–8 人，每轮 90 秒，轮数可设」。
+   - 测试：engine `rounds_setting_is_host_only_and_controls_total_rounds`（默认 3、权限、钳制、固定 2 轮两轮后结算、4 人每人画一次 = 4 轮）；smoke `testDrawRounds`（4 人房：非房主拒绝、每人画一次=4 轮、固定 2 轮两轮即 Finished、对局中拒绝）；ui-e2e 大厅改 2 轮并验证第 2 轮出现、最终按 2 轮节奏推进。
+4. **静态资源 no-cache**：`main.rs` 加 `middleware::from_fn(no_cache)` 统一给响应加 `Cache-Control: no-cache, must-revalidate`；smoke `testStaticHeaders` 验证 JS/CSS/首页响应头，公网隧道亦保留该头。
+5. **公布阶段增强**：
+   - 猜词记录猜中的行：引擎在 Reveal/Finished 的视图里本就给 `guesses[].text` 填答案词（作画阶段非本人/非猜中者仍为 null），前端 `renderFeed` 增加回退 `view.word`；补 ui-e2e 断言（画手公布阶段 `#dg-feed` 含答案词）。
+   - 「重播画作」：公布阶段 `#dg-replay` 按钮，前端 `replayOnCanvas` 按时间比例逐笔重画（时长 `clamp(笔画数*28ms, 900, 4000)`，30ms 步进），播完保留完整画作。e2e 先把画手页 `Page.bringToFront`（后台标签页定时器被 Chrome 节流），采样像素验证由少到多。
+   - 上一轮画作：前端在进入 Reveal 时把当前 `strokes` 与 `word` 存为 `lastArt` 快照（新一局/回大厅清空），在下一轮 Choosing/Drawing 与 Finished 的右栏 `#dg-last-panel` 渲染 480×360 缩略图 + 答案。纯前端能力，无需协议字段（重连/新加入者没有历史画作）。
+6. **验证**：engine 50、server 3；smoke 129（直连）/127（隧道跳过 2 项超大消息）；ui-e2e 78。本地 8080 与公网均通过（公网 cpolar 重试若干次）。期间 cpolar 免费隧道重连后随机子域从 `4d6d6e32` 变为 `13966b7.r55.cpolar.top`（旧地址返回 404），文档与记忆已更新。
