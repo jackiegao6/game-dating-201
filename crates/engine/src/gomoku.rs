@@ -571,6 +571,7 @@ impl Game for Gomoku {
             black: self.black.clone(),
             white: self.white.clone(),
             can_place,
+            manual_start: !self.auto_start,
             result_text: self.result_text.clone(),
             undo_request: self.undo_request.clone(),
             total_secs: self.total_secs,

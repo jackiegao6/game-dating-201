@@ -198,6 +198,7 @@ const conn = new Connection({
     state.status = st;
     updateConnBadge();
     if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = st !== 'open';
+    if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell);
   },
   onKicked: handleKicked,
   onOpen: () => {
@@ -966,6 +967,12 @@ function buildRoomShell() {
         <button id="ready-toggle" class="btn primary" type="button" aria-pressed="false" hidden></button>
         <div id="ready-roster" class="ready-roster" aria-label="&#x53C2;&#x6218;&#x73A9;&#x5BB6;&#x51C6;&#x5907;&#x72B6;&#x6001;"></div>
       </div>
+      <form id="switch-game-form" class="switch-game-strip" hidden>
+        <label for="switch-game"><strong>换个游戏</strong><small>同一房间、同一群朋友</small></label>
+        <select id="switch-game" aria-label="选择下一款游戏"></select>
+        <button id="switch-game-btn" class="btn small" type="submit" disabled>切换游戏</button>
+        <small id="switch-game-hint" class="muted" aria-live="polite"></small>
+      </form>
       <div class="room-main">
         <section class="stage" id="stage"></section>
         <aside class="side" aria-label="&#x623F;&#x95F4;&#x4EA4;&#x6D41;">
@@ -997,6 +1004,11 @@ function buildRoomShell() {
     readyHint: document.getElementById('ready-hint'),
     readyToggle: document.getElementById('ready-toggle'),
     readyRoster: document.getElementById('ready-roster'),
+    switchForm: document.getElementById('switch-game-form'),
+    switchSelect: document.getElementById('switch-game'),
+    switchButton: document.getElementById('switch-game-btn'),
+    switchHint: document.getElementById('switch-game-hint'),
+    switchKey: '',
     log: document.getElementById('log'),
     form: document.getElementById('chat-form'),
     input: document.getElementById('chat-input'),
@@ -1020,6 +1032,15 @@ function buildRoomShell() {
     const mine = v?.players?.find(p => p.id === v.you);
     if (!v?.readiness?.open || !mine?.online || typeof mine.ready !== 'boolean') return;
     ctx.send({ type: 'ready', ready: !mine.ready });
+  });
+  shell.switchSelect.addEventListener('change', () => updateSwitchButton(shell));
+  shell.switchForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = state.view;
+    const game = shell.switchSelect.value;
+    const option = v?.switch_games?.find(x => x.game_kind === game);
+    if (!option || v.players.length > option.max_players || shell.switchButton.disabled) return;
+    ctx.send({ type: 'switch_game', from: v.game_kind, game });
   });
   shell.form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1198,6 +1219,39 @@ function renderReadiness(shell, v) {
   }).join('');
 }
 
+function updateSwitchButton(shell) {
+  const v = state.view;
+  const selected = v?.switch_games?.find(x => x.game_kind === shell.switchSelect.value);
+  const count = v?.players?.length || 0;
+  shell.switchSelect.disabled = state.status !== 'open';
+  shell.switchButton.disabled = !selected || state.status !== 'open' || count > selected.max_players;
+  shell.switchHint.textContent = !selected ? '仅等待与结算时可切换，原房间链接不变。'
+    : count < selected.min_players ? '可先切换，再邀请朋友；至少 ' + selected.min_players + ' 人开局。'
+      : selected.game_kind === 'gomoku' && count > 2 ? '前两位玩家对弈，其余好友可观战。'
+        : '切换后按新游戏规则重新准备，不会移除任何玩家。';
+}
+
+function renderSwitchGame(shell, v) {
+  const choices = v.switch_games || [];
+  shell.switchForm.hidden = choices.length === 0;
+  if (!choices.length) {
+    shell.switchKey = '';
+    return;
+  }
+  const key = v.game_kind + ':' + v.players.length + ':' + JSON.stringify(choices);
+  if (key !== shell.switchKey) {
+    const selected = shell.switchKey.startsWith(v.game_kind + ':') ? shell.switchSelect.value : '';
+    shell.switchKey = key;
+    shell.switchSelect.innerHTML = '<option value="">选择下一款游戏</option>' + choices.map(g => {
+      const full = v.players.length > g.max_players;
+      return '<option value="' + esc(g.game_kind) + '"' + (full ? ' disabled' : '') + '>'
+        + esc(gameTitle(g.game_kind)) + ' · ' + (g.game_kind === 'gomoku' ? '2 人对弈 / 可观战' : g.min_players + '–' + g.max_players + ' 人') + (full ? '（人数超限）' : '') + '</option>';
+    }).join('');
+    if (choices.some(g => g.game_kind === selected && v.players.length <= g.max_players)) shell.switchSelect.value = selected;
+  }
+  updateSwitchButton(shell);
+}
+
 function renderRoom() {
   if (!state.roomShell) buildRoomShell();
   const shell = state.roomShell;
@@ -1214,6 +1268,7 @@ function renderRoom() {
   shell.code.textContent = v.room;
   shell.players.innerHTML = buildPlayersHtml(v);
   renderReadiness(shell, v);
+  renderSwitchGame(shell, v);
   updatePointsBadge(v);
   updateLog(shell, v);
 
@@ -1224,6 +1279,8 @@ function renderRoom() {
 
   if (state.gameKey !== v.game_kind) {
     if (state.game) {
+      shell.input.value = '';
+      toast('房主已切换为' + gameTitle(v.game_kind));
       try { state.game.destroy(); } catch { /* ignore */ }
     }
     state.game = createGame(v.game_kind, shell.stage, ctx);

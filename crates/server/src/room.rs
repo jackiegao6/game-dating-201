@@ -121,6 +121,58 @@ impl Room {
         }
     }
 
+    fn can_switch_game(&self, actor: &str) -> bool {
+        actor == self.host && matches!(self.game.phase_label(), "waiting" | "ended")
+    }
+
+    fn switch_options(&self, actor: &str) -> Vec<SwitchGameOption> {
+        if !self.can_switch_game(actor) {
+            return Vec::new();
+        }
+        GameKind::ALL.iter().copied().filter(|g| *g != self.kind()).map(|game_kind| SwitchGameOption {
+            game_kind,
+            min_players: game_kind.min_players(),
+            max_players: game_kind.max_players(),
+        }).collect()
+    }
+
+    /// 仅替换游戏状态机；保留房间码、密码、房主、座位、连接凭证、聊天及积分。
+    pub fn switch_game(&mut self, actor: &str, from: GameKind, replacement: Box<dyn Game>, now: u64) -> Result<(), GameError> {
+        if actor != self.host {
+            return Err(GameError::new("not_host", "只有房主可以切换游戏"));
+        }
+        if !self.can_switch_game(actor) {
+            return Err(GameError::new("wrong_phase", "请等本局结束后再切换游戏"));
+        }
+        let old = self.kind();
+        let next = replacement.kind();
+        if from != old {
+            return Err(GameError::new("stale_game", "房间游戏已变更，请重新选择"));
+        }
+        if next == old {
+            return Err(GameError::new("same_game", "当前已经是这个游戏"));
+        }
+        if self.players.len() > next.max_players() {
+            return Err(GameError::new("switch_capacity", format!("{} 最多 {} 人，当前有 {} 个座位", next.title(), next.max_players(), self.players.len())));
+        }
+        // 旧局若有待结算结果，先按旧游戏落账，不能丢弃或记到新游戏。
+        self.settle_if_needed(now);
+        self.game = replacement;
+        self.recent_removed.clear();
+        self.clear_ready();
+        for p in &mut self.players {
+            if let Some(conn) = &mut p.conn {
+                conn.synced_strokes_rev = None;
+            }
+        }
+        self.push_log(format!("房主将游戏从 {} 切换为 {}，准备状态已重置", old.title(), next.title()), now);
+        let seats = self.seats();
+        let logs = self.game.on_seats_changed(&seats, now);
+        self.push_logs(logs, now);
+        self.last_active = Instant::now();
+        Ok(())
+    }
+
     pub fn kind(&self) -> GameKind {
         self.game.kind()
     }
@@ -333,6 +385,7 @@ impl Room {
             you: pid.to_string(),
             players: self.player_views(),
             readiness: self.readiness(),
+            switch_games: self.switch_options(pid),
             game_kind: self.kind(),
             game,
             log: self.log.iter().cloned().collect(),
@@ -501,6 +554,68 @@ mod tests {
             offline_since: None,
         };
         (slot, tx, rx)
+    }
+
+    #[test]
+    fn switch_keeps_room_and_seats_and_resets_game_state() {
+        let mut room = Room::new("SWITCH".into(), Box::new(engine::undercover::Undercover::new(5)));
+        room.host = "p1".into();
+        room.password = Some("secret".into());
+        room.wait_ready = true;
+        let mut receivers = Vec::new();
+        for i in 1..=5 {
+            let (mut p, _, rx) = seat(&format!("p{i}"), 8);
+            p.points = i as i64;
+            p.ready = true;
+            p.conn.as_mut().unwrap().synced_strokes_rev = Some(0);
+            room.players.push(p);
+            receivers.push(rx);
+        }
+        room.push_log("hello table", 0);
+        let before = room.seats();
+        assert_eq!(room.switch_options("p1").len(), 3);
+        assert!(room.switch_options("p2").is_empty());
+        let tank = Box::new(engine::tank::TankGame::new(5));
+        assert_eq!(room.switch_game("p1", GameKind::Undercover, tank, 1).unwrap_err().code, "switch_capacity");
+        let new_dg = || Box::new(engine::draw_guess::DrawGuess::new(5));
+        assert_eq!(room.switch_game("p2", GameKind::Undercover, new_dg(), 2).unwrap_err().code, "not_host");
+        assert_eq!(room.switch_game("p1", GameKind::Tank, new_dg(), 3).unwrap_err().code, "stale_game");
+        room.switch_game("p1", GameKind::Undercover, new_dg(), 4).unwrap();
+        assert_eq!(room.kind(), GameKind::DrawGuess);
+        assert_eq!(room.id, "SWITCH");
+        assert_eq!(room.host, "p1");
+        assert_eq!(room.password.as_deref(), Some("secret"));
+        assert!(room.wait_ready);
+        assert_eq!(room.seats(), before);
+        assert_eq!(room.players[1].token, "tok-p2");
+        assert_eq!(room.players[1].points, 2);
+        assert_eq!(room.readiness().ready_count, 0);
+        assert!(room.players.iter().all(|p| p.conn.as_ref().unwrap().synced_strokes_rev.is_none()));
+        assert!(room.log.iter().any(|l| l.text == "hello table"));
+        assert!(room.log.iter().any(|l| l.text.contains("切换")));
+        assert_eq!(room.switch_game("p1", GameKind::DrawGuess, new_dg(), 5).unwrap_err().code, "same_game");
+        let seats = room.seats();
+        room.game.handle(&seats, &"p1".into(), &"p1".into(), GameAction::Start, 6).unwrap();
+        assert!(room.switch_options("p1").is_empty());
+        assert_eq!(room.switch_game("p1", GameKind::DrawGuess, Box::new(Gomoku::new()), 7).unwrap_err().code, "wrong_phase");
+    }
+
+    #[test]
+    fn switch_settles_finished_game_before_replacing_it() {
+        let mut room = Room::new("SWITCH".into(), Box::new(Gomoku::new()));
+        let (a, _, _rx1) = seat("p1", 8);
+        let (b, _, _rx2) = seat("p2", 8);
+        room.players.extend([a, b]);
+        room.host = "p1".into();
+        let seats = room.seats();
+        room.game.on_seats_changed(&seats, 0);
+        room.game.handle(&seats, &"p1".into(), &"p1".into(), GameAction::Resign, 1).unwrap();
+        assert_eq!(room.game.phase_label(), "ended");
+        room.switch_game("p1", GameKind::Gomoku, Box::new(engine::draw_guess::DrawGuess::new(5)), 2).unwrap();
+        assert_eq!(room.players[0].points, engine::POINTS_LOSE);
+        assert_eq!(room.players[1].points, engine::POINTS_WIN);
+        room.settle_if_needed(3);
+        assert_eq!(room.players[1].points, engine::POINTS_WIN);
     }
 
     #[test]

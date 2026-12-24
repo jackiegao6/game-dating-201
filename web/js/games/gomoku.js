@@ -251,6 +251,9 @@ export function createGomoku(stage, ctx) {
     if (v.phase === 'waiting' && ctx.view()?.readiness?.enforced && (ctx.view()?.players?.length || 0) >= 2) {
       html = `<span class="turn-pill">等待双方准备，准备完成自动开局</span>`
         + `<span class="turn-pill muted">总限时 ${limitLabel(v.total_secs)} / 每步 ${limitLabel(v.move_secs)}</span>`;
+    } else if (v.phase === 'waiting' && v.manual_start && (ctx.view()?.players?.length || 0) >= 2) {
+      html = '<span class="turn-pill">等待房主开始游戏</span>'
+        + '<span class="turn-pill muted">总限时 ' + limitLabel(v.total_secs) + ' · 每步 ' + limitLabel(v.move_secs) + '</span>';
     } else if (v.phase === 'waiting') {
       html = `<span class="turn-pill">等待另一位玩家加入（把链接发给朋友）</span>`
         + `<span class="turn-pill muted">总限时 ${limitLabel(v.total_secs)} · 每步 ${limitLabel(v.move_secs)}</span>`;
@@ -358,6 +361,9 @@ export function createGomoku(stage, ctx) {
         const canUndo = v.turn === v.your_stone && stones >= 2;
         actionsEl.innerHTML = `<button class="btn small" data-act="resign" type="button">认输</button><button class="btn small" data-act="undo_request" type="button" ${canUndo ? '' : 'disabled'} title="撤回最近两手，需要对手同意；只能在自己的回合申请">悔棋</button>`;
       }
+    } else if (v.phase === 'waiting' && v.manual_start && !ctx.view()?.readiness?.enforced
+        && ctx.view()?.host === ctx.me() && (ctx.view()?.players?.length || 0) >= 2) {
+      actionsEl.innerHTML = '<button class="btn primary" data-act="start" type="button">开始游戏</button>';
     } else if (ended && v.your_stone !== 0) {
       const asked = (v.rematch || []).includes(ctx.me());
       actionsEl.innerHTML = asked

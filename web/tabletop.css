@@ -385,3 +385,25 @@ body {
   .room .input-row .btn { min-height: 42px; }
   .toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
 }
+
+/* Room-level game switch: a new board, not a new room. */
+.room .switch-game-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  width: min(100%, 1450px); align-self: center; padding: 10px 14px;
+  background: var(--paper-light); border: 1.5px dashed var(--rule);
+  border-radius: 12px 15px 10px 13px;
+}
+.room .switch-game-strip[hidden] { display: none; }
+.switch-game-strip label { display: grid; gap: 2px; min-width: 0; }
+.switch-game-strip label strong { color: var(--ink); font-size: 14px; }
+.switch-game-strip label small { color: var(--ink-muted); font-size: 11px; }
+.switch-game-strip select { min-width: 0; max-width: 100%; min-height: 38px; flex: 1; }
+.switch-game-strip button { min-height: 38px; flex: none; }
+.switch-game-strip > small { flex: 1 1 230px; font-size: 12px; }
+@media (max-width: 520px) {
+  .room .switch-game-strip { padding: 9px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
+  .room .switch-game-strip[hidden] { display: none; }
+  .switch-game-strip label, .switch-game-strip > small { grid-column: 1 / -1; }
+  .switch-game-strip label { display: flex; align-items: baseline; gap: 8px; }
+  .switch-game-strip select { width: 100%; }
+}

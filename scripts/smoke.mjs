@@ -1460,10 +1460,11 @@ async function testUndercover() {
   ok(blindA.game.votes.length === 1 && blindA.game.votes[0].target === b.playerId && blindA.game.voted_count === 1, '盲投：自己能看到自己的票与已投人数');
   const blindB = (await b.waitState((s) => s.game.voted_count === 1, '乙同步已投人数')).state;
   ok(blindB.game.votes.length === 0 && blindB.game.voted_count === 1, '盲投：别人看不到甲投给了谁，只知道已投 1 人');
+  const bMark = b.msgs.length;
   a.action({ type: 'vote', target: c.playerId });
   const blindChg = (await a.waitState((s) => s.game.votes.length === 1 && s.game.votes[0].target === c.playerId, '甲盲投改票')).state;
   ok(JSON.stringify(blindChg.log) === JSON.stringify(blindA.log), '盲投改票不写公开日志');
-  const afterChange = await b.waitState((s) => s.now_ms >= blindChg.now_ms && s.game.voted_count === 1, '乙同步盲投改票后的快照');
+  const afterChange = await b.waitFor(m => m.type === 'room_state' && b.msgs.indexOf(m) >= bMark && m.state.game.voted_count === 1, '乙同步盲投改票后的快照');
   ok(afterChange.state.game.votes.length === 0 && JSON.stringify(afterChange.state.log) === JSON.stringify(blindB.log), '其他玩家的快照和日志都不泄露改票');
   // 其余 5 人投甲（甲已投丙）→ 甲 5 票被淘汰，计票后公开全部 6 票
   for (const cl of sixClients) {
@@ -1586,7 +1587,89 @@ async function testPlayerReadiness() {
   }
 }
 
+async function testSwitchGame() {
+  console.log('\n== Switch game in the same room ==');
+  const stamp = Date.now().toString(36).slice(-5);
+  const clients = Array.from({length: 5}, (_, i) => new Client('switch-' + i));
+  const [host, guest, third, fourth, fifth] = clients;
+  const sendSwitch = (c, from, game) => c.send({type:'switch_game',from,game});
+  const expectError = async (c, code) => {
+    await c.waitFor(m => m.type === 'error' && m.code === code, code);
+    ok(true, 'switch rejects ' + code);
+  };
+  try {
+    await Promise.all(clients.map(c => c.opened));
+    const welcome = await host.create('undercover', 'SwitchH' + stamp, true);
+    for (let i = 1; i < clients.length; i++) await clients[i].join(welcome.room, 'Switch' + i + stamp);
+    await until(() => host.state()?.players.length === 5, 'five members');
+    const ids = host.state().players.map(p => p.id).join(',');
+    ok(host.state().switch_games.length === 3 && guest.state().switch_games.length === 0, 'only host sees switching choices');
+    sendSwitch(guest, 'undercover', 'gomoku'); await expectError(guest, 'not_host');
+    sendSwitch(host, 'undercover', 'tank'); await expectError(host, 'switch_capacity');
+    ok(host.state().game_kind === 'undercover' && host.state().players.length === 5, 'capacity rejection never removes seats');
+    host.send({type:'guess', text:'Same table'});
+    await host.waitState(s => s.log.some(x => x.text.includes('Same table')), 'room log before switch');
+    host.send({type:'ready',ready:true});
+    await host.waitState(s => s.readiness.ready_count === 1, 'host ready before switch');
+    sendSwitch(host, 'undercover', 'draw_guess');
+    const dg = (await host.waitState(s => s.game_kind === 'draw_guess', 'draw guess selected')).state;
+    await guest.waitState(s => s.game_kind === 'draw_guess', 'guest switched');
+    ok(dg.room === welcome.room && dg.players.map(p => p.id).join(',') === ids && dg.host === host.playerId, 'room, host and all seats retained');
+    ok(dg.readiness.enforced && dg.readiness.ready_count === 0 && dg.log.some(x => x.text.includes('Same table')), 'switch resets readiness but preserves gate and chat');
+    ok(dg.game.strokes_complete === true, 'switch invalidates canvas sync revision');
+    sendSwitch(host, 'undercover', 'gomoku'); await expectError(host, 'stale_game');
+    sendSwitch(host, 'draw_guess', 'gomoku');
+    await host.waitState(s => s.game_kind === 'gomoku' && s.game.phase === 'waiting', 'gomoku waits');
+    ok(host.state().readiness.required === 2, 'gomoku switching respects spectator seats');
+    host.send({type:'ready',ready:true}); guest.send({type:'ready',ready:true});
+    await host.waitState(s => s.game.phase === 'playing', 'both ready starts gomoku');
+    ok(host.state().switch_games.length === 0, 'active game has no switch choices');
+    sendSwitch(host, 'gomoku', 'draw_guess'); await expectError(host, 'wrong_phase');
+    host.action({type:'resign'});
+    const ended = (await host.waitState(s => s.game_kind === 'gomoku' && typeof s.game.phase === 'object', 'gomoku settled')).state;
+    const score = ended.players.find(p => p.id === guest.playerId).points;
+    ok(score >= 30, 'finished gomoku settled before switching');
+    fifth.send({type:'leave'});
+    await host.waitState(s => s.players.length === 4, 'fifth leaves');
+    sendSwitch(host,'gomoku','tank');
+    const tank = (await host.waitState(s => s.game_kind === 'tank', 'switch after settlement')).state;
+    ok(tank.players.length === 4 && tank.players.find(p => p.id === guest.playerId).points === score, 'switch after settlement preserves points and seats');
+    guest.close(); await guest.closed;
+    await host.waitState(s => s.players.some(p => p.id === guest.playerId && !p.online), 'guest disconnected');
+    const resumed = new Client('switch-resumed'); clients[1] = resumed;
+    await resumed.opened;
+    const w = await resumed.join(welcome.room, 'Switch1' + stamp, guest.token);
+    ok(w.resumed && w.player_id === guest.playerId, 'same reconnect token works after game switch');
+    const rv = (await resumed.waitState(s => s.game_kind === 'tank', 'resumed tank')).state;
+    ok(rv.players.find(p => p.id === guest.playerId).points === score, 'reconnect keeps points');
+    host.send({type:'list_rooms'});
+    const list = await host.waitFor(m => m.type === 'room_list', 'room list');
+    ok(list.rooms.some(r => r.room === welcome.room && r.game_kind === 'tank' && r.players === 4), 'hall lists the new game');
+  } finally { for (const c of clients) c.close(); }
+
+  const a = new Client('switch-manual-a'), b = new Client('switch-manual-b');
+  try {
+    await Promise.all([a.opened, b.opened]);
+    await a.create('tank', 'SwitchMA' + stamp);
+    await b.join(a.room, 'SwitchMB' + stamp);
+    await a.waitState(s => s.players.length === 2, 'manual room joined');
+    sendSwitch(a, 'tank', 'gomoku');
+    const g = (await a.waitState(s => s.game_kind === 'gomoku', 'manual gomoku')).state;
+    await b.waitState(s => s.game_kind === 'gomoku', 'guest manual gomoku');
+    ok(g.game.phase === 'waiting' && g.game.manual_start && !g.readiness.enforced, 'ordinary room waits for host after switching to gomoku');
+    b.action({type:'start'}); await expectError(b,'not_host');
+    a.action({type:'start'});
+    await a.waitState(s => s.game.phase === 'playing', 'manual gomoku starts');
+    ok(true, 'host explicitly starts switched gomoku');
+  } finally { a.close(); b.close(); }
+}
+
 try {
+  await testSwitchGame();
+  if (process.env.SWITCH_ONLY === '1') {
+    console.log('Switch checks passed: ' + passed);
+    process.exit(0);
+  }
   await testPlayerReadiness();
   if (process.env.READY_ONLY === '1') {
     console.log(`\nReadiness checks passed: ${passed}`);

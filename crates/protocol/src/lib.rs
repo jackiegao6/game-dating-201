@@ -31,6 +31,8 @@ pub enum GameKind {
 }
 
 impl GameKind {
+    pub const ALL: [Self; 4] = [Self::Gomoku, Self::DrawGuess, Self::Tank, Self::Undercover];
+
     pub fn title(&self) -> &'static str {
         match self {
             GameKind::Gomoku => "五子棋",
@@ -131,6 +133,8 @@ pub enum ClientMsg {
     Action { action: GameAction },
     /// Set the caller's own preparation state (idempotent).
     Ready { ready: bool },
+    /// 房主在等待或结算期间切换游戏；from 防止过时的操作误切当前游戏。
+    SwitchGame { from: GameKind, game: GameKind },
     /// 你画我猜：画手的高频绘制增量（不进全量快照广播）。
     Draw(DrawEvent),
     /// 房间聊天 / 你画我猜猜词。
@@ -350,6 +354,13 @@ pub struct ReadinessView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SwitchGameOption {
+    pub game_kind: GameKind,
+    pub min_players: usize,
+    pub max_players: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomView {
     pub room: String,
     pub host: PlayerId,
@@ -357,6 +368,9 @@ pub struct RoomView {
     pub players: Vec<PlayerView>,
     #[serde(default)]
     pub readiness: ReadinessView,
+    /// 非房主、对局进行中为空。人数超限的选项由客户端禁用，服务端仍检查。
+    #[serde(default)]
+    pub switch_games: Vec<SwitchGameOption>,
     pub game_kind: GameKind,
     pub game: GameView,
     /// 最近的事件日志（服务端截断到 40 条）。
@@ -405,6 +419,9 @@ pub struct GomokuView {
     pub black: Option<PlayerId>,
     pub white: Option<PlayerId>,
     pub can_place: bool,
+    /// 是否等待明确开局（全员准备或同房间切换后的手动开局）。
+    #[serde(default)]
+    pub manual_start: bool,
     /// 对局结束后的说明文字（如 "黑方五连"）。
     pub result_text: Option<String>,
     /// 待回应的悔棋请求发起人；没有请求时为 None。

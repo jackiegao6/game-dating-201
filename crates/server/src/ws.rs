@@ -327,6 +327,20 @@ async fn handle_text(
             join_room(state, conn_id, out, session, code, name, None, None, user_token).await;
         }
 
+        ClientMsg::SwitchGame { from, game } => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let now = now_ms();
+            let mut r = arc.lock().await;
+            if !is_current_conn(&r, &pid, conn_id) { return; }
+            // 切换到五子棋时也先等待，避免同桌两人即刻开局而不能再换游戏。
+            let replacement = new_game(game, None, r.wait_ready || game == GameKind::Gomoku);
+            match r.switch_game(&pid, from, replacement, now) {
+                Ok(()) => r.broadcast(now),
+                Err(e) => out.send(err(e.code, &e.message)),
+            }
+        }
+
         ClientMsg::Ready { ready } => {
             let Some(arc) = current_room(state, session, out).await else { return };
             let pid = session.as_ref().unwrap().player.clone();
@@ -352,6 +366,10 @@ async fn handle_text(
             let seats = r.seats();
             let host = r.host.clone();
             let readiness = r.readiness();
+            if matches!(&action, GameAction::Start) && pid != host {
+                out.send(err("not_host", "只有房主可以开始游戏"));
+                return;
+            }
             if matches!(&action, GameAction::Start) && readiness.enforced && readiness.open && !readiness.all_ready {
                 out.send(err("players_not_ready", "请等全部参与玩家在线且准备后再开始"));
                 return;

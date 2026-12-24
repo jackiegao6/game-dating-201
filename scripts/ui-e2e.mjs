@@ -1656,7 +1656,73 @@ async function testPlayerReadyUi() {
   } finally { host.close(); guest?.close(); }
 }
 
+async function testSwitchGameUi() {
+  console.log('\n== Browser switch game ==');
+  const host = await Page.open(APP);
+  let guest;
+  const suffix = Date.now().toString(36).slice(-5);
+  try {
+    await host.wait("!!document.querySelector('#name-input')", 'switch home');
+    await resetToGuest(host, 'clean switch lobby');
+    await setInput(host, '#name-input', 'SwitchH' + suffix);
+    await host.eval("document.querySelector('[data-create=tank]').click()");
+    await host.wait("document.querySelector('#switch-game-form') && !document.querySelector('#switch-game-form').hidden", 'host switch form');
+    const code = await host.eval(txt('#room-code'));
+    guest = await Page.open(APP + '/r/' + code);
+    await guest.wait("!!document.querySelector('#join-name')", 'switch join');
+    await setInput(guest, '#join-name', 'SwitchG' + suffix);
+    await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('#players .chip').length === 2", 'switch two players');
+    await guest.wait("document.querySelector('#switch-game-form')?.hidden && !!document.querySelector('#tk-wrap')", 'guest cannot switch');
+    ok(true, 'only host sees game selector');
+    await setInput(host, '#chat-input', 'Same table');
+    await host.eval("document.querySelector('#chat-form').requestSubmit()");
+    await guest.wait("document.querySelector('#log').innerText.includes('Same table')", 'message received before switch');
+    await host.eval("document.querySelector('#ready-toggle').click()");
+    await host.wait("document.querySelectorAll('.ready-tag.ready').length === 1", 'ready before switching');
+    await host.send('Emulation.setDeviceMetricsOverride', {width:320,height:900,deviceScaleFactor:1,mobile:true});
+    ok(await host.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.querySelector('#switch-game-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"), 'switch form fits at 320px');
+    await setSelect(host, '#switch-game', 'draw_guess');
+    await host.wait("!document.querySelector('#switch-game-btn').disabled", 'choose draw guess');
+    if (process.env.UI_SWITCH_SCREENSHOT_DIR) {
+      const {writeFile} = await import('node:fs/promises');
+      const {join} = await import('node:path');
+      let timeout;
+      try {
+        const {data} = await Promise.race([
+          (async () => {
+            await host.send('Page.bringToFront');
+            return host.send('Page.captureScreenshot', {format:'png'});
+          })(),
+          new Promise((_, reject) => {timeout = setTimeout(() => reject(new Error('screenshot timeout')), 5000);}),
+        ]);
+        await writeFile(join(process.env.UI_SWITCH_SCREENSHOT_DIR, 'switch-mobile.png'), Buffer.from(data,'base64'));
+      } catch (e) { console.warn('Optional switch screenshot skipped: ' + e.message); }
+      finally {clearTimeout(timeout);}
+    }
+    await host.eval("document.querySelector('#switch-game-btn').click()");
+    await host.wait("document.querySelector('.room').dataset.gameKind === 'draw_guess'", 'host switches game');
+    await guest.wait("document.querySelector('.room').dataset.gameKind === 'draw_guess'", 'guest switches without leaving');
+    ok(await guest.eval("location.pathname.endsWith('/" + code + "') && document.querySelectorAll('#players .chip').length === 2 && document.querySelector('#log').innerText.includes('Same table')"), 'same room path, roster, and log retained');
+    ok(await host.eval("document.querySelectorAll('.ready-tag.ready').length === 0 && document.querySelector('#switch-game').value === ''"), 'ready and selection reset');
+    await setSelect(host, '#switch-game', 'gomoku');
+    await host.eval("document.querySelector('#switch-game-btn').click()");
+    await host.wait("document.querySelector('#gm-canvas') && document.querySelector('[data-act=start]')", 'gomoku waits for explicit host start');
+    await guest.wait("document.querySelector('#gm-canvas')", 'guest board switched');
+    ok(await guest.eval("!document.querySelector('[data-act=start]') && document.querySelector('#switch-game-form').hidden"), 'guest cannot start or switch');
+    await host.eval("document.querySelector('[data-act=start]').click()");
+    await host.wait("document.querySelector('#switch-game-form').hidden && document.querySelector('.room').dataset.phase === 'playing'", 'active match hides switch form');
+    ok(true, 'host start hides selector');
+    ok(host.errors.length === 0 && guest.errors.length === 0, 'switching frontends has no JS errors');
+  } finally { host.close(); guest?.close(); }
+}
+
 try {
+  await testSwitchGameUi();
+  if (process.env.UI_SWITCH_ONLY === '1') {
+    console.log('Switch UI checks passed: ' + passed);
+    process.exit(0);
+  }
   await testPlayerReadyUi();
   if (process.env.UI_READY_ONLY === '1') {
     console.log(`\nPlayer ready UI checks passed: ${passed}`);
