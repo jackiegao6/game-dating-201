@@ -717,85 +717,105 @@ function roomsListHtml(rooms) {
 
 function renderHome() {
   app.innerHTML = `
-    <div class="home">
-      <div class="home-card">
-        <h1>联机小游戏厅</h1>
-        <p class="sub">建房，把链接丢进群里，点开就能一起玩。</p>
-        <div class="field">
-          <label for="name-input">你的昵称</label>
-          <input id="name-input" class="input" maxlength="16" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
-          ${userBarHtml()}
-        </div>
-        <div class="field">
-          <label>创建房间</label>
-          <div class="game-pick">
-            <button class="pick-btn" data-create="gomoku" type="button">
-              <strong>五子棋</strong>
-              <span>2 人对弈，支持观战，15×15</span>
-            </button>
-            <button class="pick-btn" data-create="draw_guess" type="button">
-              <strong>你画我猜</strong>
-              <span>3–8 人，每轮 90 秒，轮数可设</span>
-            </button>
-            <button class="pick-btn" data-create="tank" type="button">
-              <strong>坦克大战</strong>
-              <span>2–4 人实时对战，每人 3 条命</span>
-            </button>
+    <div class="home lobby">
+      <div class="home-card lobby-card">
+        <header class="lobby-hero">
+          <div class="lobby-brand">
+            <div class="lobby-eyebrow"><span class="lobby-status-dot"></span> &#x684C;&#x6E38;&#x4E4B;&#x591C; <span class="lobby-eyebrow-divider">/</span> GAME NIGHT</div>
+            <h1>联机小游戏厅</h1>
+            <p class="sub">建房，把链接丢进群里，点开就能一起玩。</p>
           </div>
-          <div class="time-opts">
-            <span class="time-opts-title">五子棋限时</span>
-            <select id="home-total" aria-label="总限时">
-              <option value="0">总限时不限</option>
-              <option value="300">总限时 5 分钟</option>
-              <option value="600" selected>总限时 10 分钟</option>
-              <option value="900">总限时 15 分钟</option>
-              <option value="1800">总限时 30 分钟</option>
-            </select>
-            <select id="home-move" aria-label="每步限时">
-              <option value="0">每步不限</option>
-              <option value="15">每步 15 秒</option>
-              <option value="30" selected>每步 30 秒</option>
-              <option value="60">每步 60 秒</option>
-            </select>
+          <div class="lobby-hero-art" aria-hidden="true">
+            <svg viewBox="0 0 220 142" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#2e3b35" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(44 10) rotate(-12 46 55)"><path d="M9 3 86 3 90 110 5 112 3 8Z" fill="#e8baaa"/><path d="M14 12 77 11 80 101 15 103Z" stroke-dasharray="3 5"/><path d="m24 33 8-11 9 11-9 12Z" fill="#f7e1a4"/><path d="m63 75 8-11 9 11-9 12Z" fill="#f7e1a4"/></g><g transform="translate(85 12) rotate(11 48 54)"><path d="M6 3 88 3 91 107 8 111 3 8Z" fill="#c5ddc4"/><path d="M16 16 77 15 78 97 18 99Z" stroke-dasharray="3 5"/><path d="M23 42h47M23 65l47-1M38 29l-1 48M58 29l-1 48" stroke-width="1.7"/><circle cx="38" cy="42" r="10" fill="#2e3b35"/><circle cx="58" cy="64" r="10" fill="#fff7e7"/></g><g transform="translate(146 82) rotate(13 24 24)"><path d="M6 2 43 3Q48 4 48 10l-1 34Q46 49 39 48L5 47Q1 46 1 40L2 9Q2 4 6 2Z" fill="#f4cb73"/><circle cx="13" cy="14" r="3" fill="#2e3b35"/><circle cx="35" cy="14" r="3" fill="#2e3b35"/><circle cx="24" cy="25" r="3" fill="#2e3b35"/><circle cx="13" cy="36" r="3" fill="#2e3b35"/><circle cx="35" cy="36" r="3" fill="#2e3b35"/></g><g transform="translate(22 96) rotate(-28)"><path d="M0 0h64v13H0l-17-6Z" fill="#f0ce79"/><path d="M51 0v13M4 0v13M-12 4l-5 3 5 2" stroke-width="2"/><path d="M64 0h8q6 6 0 13h-8Z" fill="#da8b77"/></g><path d="M15 18l4 8 9 1-7 5 1 9-7-5-8 5 3-9-7-6 9-1Z" fill="#f4cb73" stroke-width="1.9"/><path d="M195 24v15m-8-7h16M15 57l4-4m-4-3 4 4m186 15-8 5" stroke="#b46d42"/></g></svg>
           </div>
-          <div class="password-row">
-            <input id="home-password" class="input" type="password" maxlength="32" placeholder="房间密码（可选，留空为公开房间）" autocomplete="new-password">
-          </div>
-        </div>
-        <div class="or">或加入朋友的房间</div>
-        <div class="join-row">
-          <input id="code-input" class="input" maxlength="6" placeholder="6 位房间码" autocomplete="off" autocapitalize="characters" spellcheck="false">
-          <button id="join-btn" class="btn" type="button">加入</button>
-        </div>
-        <div class="error-text" id="home-err">${esc(state.homeError || '')}</div>
+        </header>
+        <div class="lobby-layout">
+          <section class="lobby-play" aria-label="&#x5F00;&#x59CB;&#x6E38;&#x620F;">
+            <div class="lobby-section-kicker"><span class="lobby-section-number">01</span> &#x5F00;&#x59CB;&#x6E38;&#x620F;</div>
 
-        <div class="rooms-block">
-          <div class="rooms-head">
-            <span class="rooms-title">公开房间</span>
-            <span class="grow"></span>
-            <button id="rooms-refresh" class="btn small ghost" type="button">刷新</button>
-            <button id="quick-join" class="btn small" type="button">快速加入</button>
-          </div>
-          <div id="rooms-list" class="rooms-list">${roomsListHtml(state.roomList || [])}</div>
-        </div>
+            <div class="field">
+              <label for="name-input">你的昵称</label>
+              <input id="name-input" class="input" maxlength="16" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
+              ${userBarHtml()}
+            </div>
+            <div class="field">
+              <label>创建房间</label>
+              <div class="game-pick">
+                <button class="pick-btn" data-create="gomoku" type="button">
+                  <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m11 10 61-4 11 48-65 7Z" fill="#e9c78c"/><path d="m21 19 49-3m-46 14 48-4m-45 15 48-4m-44 16 47-5M27 12l10 43M44 11l10 43M61 9l10 44" stroke-width="1.6"/><circle cx="32" cy="28" r="7" fill="#39433a"/><circle cx="53" cy="26" r="7.4" fill="#fff9ed"/><circle cx="55" cy="46" r="7.3" fill="#39433a"/><circle cx="73" cy="36" r="6.7" fill="#fff9ed"/><path d="m5 7 1-4m1 9 4-3m80 3-6 6m8-1-5 3" stroke="#7b915c" stroke-width="2"/></g></svg></span>
+                  <strong>五子棋</strong>
+                  <span>2 人对弈，支持观战，15×15</span>
+                </button>
+                <button class="pick-btn" data-create="draw_guess" type="button">
+                  <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 8 62 5-6 45-62-4Z" fill="#fff8df"/><path d="M23 40c8-15 13-3 19-10s15-12 22 4M22 46c10-3 23 8 31 0" stroke="#bd735b" stroke-width="2.7"/><path d="m63 45 19-28 7 5-19 28-10 5Z" fill="#f1cb72"/><path d="m77 24 7 5m-21 17 7 4m-6-4-4 9" stroke-width="1.9"/><path d="m83 16 2-4 7 5-3 5Z" fill="#d9947d"/><path d="M4 22l6-4m-5 15 4-1m76 27 5-4" stroke="#ad6348"/></g></svg></span>
+                  <strong>你画我猜</strong>
+                  <span>3–8 人，每轮 90 秒，轮数可设</span>
+                </button>
+                <button class="pick-btn" data-create="tank" type="button">
+                  <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-9 47 36)"><path d="M25 15h12v43H24q-5 0-5-5V21q0-6 6-6ZM62 15h12q5 0 5 5v32q0 6-5 6H62" fill="#a0b7a5"/><path d="M24 24h8m-8 9h8m-8 9h8m37-18h8m-8 9h8m-8 9h8" stroke-width="1.5"/><rect x="33" y="17" width="33" height="38" rx="7" fill="#ccd8a8"/><circle cx="49.5" cy="36" r="11" fill="#8a9f74"/><path d="M46 36 45 5h9l-1 31Z" fill="#a0b77e"/></g><path d="m12 9 6 5m-8 5 7 2m67 37 6-2m-4-4 5 1" stroke="#b08851" stroke-width="2"/></g></svg></span>
+                  <strong>坦克大战</strong>
+                  <span>2–4 人实时对战，每人 3 条命</span>
+                </button>
+              </div>
+              <div class="time-opts">
+                <span class="time-opts-title">五子棋限时</span>
+                <select id="home-total" aria-label="总限时">
+                  <option value="0">总限时不限</option>
+                  <option value="300">总限时 5 分钟</option>
+                  <option value="600" selected>总限时 10 分钟</option>
+                  <option value="900">总限时 15 分钟</option>
+                  <option value="1800">总限时 30 分钟</option>
+                </select>
+                <select id="home-move" aria-label="每步限时">
+                  <option value="0">每步不限</option>
+                  <option value="15">每步 15 秒</option>
+                  <option value="30" selected>每步 30 秒</option>
+                  <option value="60">每步 60 秒</option>
+                </select>
+              </div>
+              <div class="password-row">
+                <input id="home-password" class="input" type="password" maxlength="32" placeholder="房间密码（可选，留空为公开房间）" autocomplete="new-password">
+              </div>
+            </div>
+            <div class="or">或加入朋友的房间</div>
+            <div class="join-row">
+              <input id="code-input" class="input" maxlength="6" placeholder="6 位房间码" autocomplete="off" autocapitalize="characters" spellcheck="false">
+              <button id="join-btn" class="btn" type="button">加入</button>
+            </div>
+            <div class="error-text" id="home-err">${esc(state.homeError || '')}</div>
 
-        <div class="rooms-block leaderboard-block">
-          <div class="rooms-head">
-            <span class="rooms-title">积分榜</span>
-            <span class="grow"></span>
-            <button id="leaderboard-refresh" class="btn small ghost" type="button">刷新</button>
-          </div>
-          <div id="leaderboard-list" class="leaderboard-list">${leaderboardHtml(state.leaderboard)}</div>
-        </div>
+          </section>
+          <section class="lobby-activity" aria-label="&#x623F;&#x95F4;&#x4E0E;&#x6218;&#x7EE9;">
+            <div class="lobby-section-kicker"><span class="lobby-section-number">02</span> &#x4ECA;&#x65E5;&#x5927;&#x5385;</div>
+            <div class="rooms-block">
+              <div class="rooms-head">
+                <span class="rooms-title">公开房间</span>
+                <span class="grow"></span>
+                <button id="rooms-refresh" class="btn small ghost" type="button">刷新</button>
+                <button id="quick-join" class="btn small" type="button">快速加入</button>
+              </div>
+              <div id="rooms-list" class="rooms-list">${roomsListHtml(state.roomList || [])}</div>
+            </div>
 
-        <div class="rooms-block matches-block">
-          <div class="rooms-head">
-            <span class="rooms-title">最近战绩</span>
-            <span class="grow"></span>
-            <button id="matches-refresh" class="btn small ghost" type="button">刷新</button>
-          </div>
-          <div id="matches-list" class="matches-list">${matchesListHtml(state.matches)}</div>
-          <div id="player-panel-slot">${playerPanelHtml()}</div>
+            <div class="rooms-block leaderboard-block">
+              <div class="rooms-head">
+                <span class="rooms-title">积分榜</span>
+                <span class="grow"></span>
+                <button id="leaderboard-refresh" class="btn small ghost" type="button">刷新</button>
+              </div>
+              <div id="leaderboard-list" class="leaderboard-list">${leaderboardHtml(state.leaderboard)}</div>
+            </div>
+
+            <div class="rooms-block matches-block">
+              <div class="rooms-head">
+                <span class="rooms-title">最近战绩</span>
+                <span class="grow"></span>
+                <button id="matches-refresh" class="btn small ghost" type="button">刷新</button>
+              </div>
+              <div id="matches-list" class="matches-list">${matchesListHtml(state.matches)}</div>
+              <div id="player-panel-slot">${playerPanelHtml()}</div>
+            </div>
+          </section>
         </div>
       </div>
       <div class="home-foot">规则由服务端判定 · 掉线自动重连回原座位 · 无需密码，昵称自动记住</div>
