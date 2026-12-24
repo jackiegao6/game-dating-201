@@ -82,15 +82,24 @@ PORT=8080 bash scripts/start.sh  # 在项目根目录运行，WEB_DIR 默认 web
 
 ### 公网链接
 
-本机 cpolar 常驻服务已有一条 `website` 隧道（本地 `8080` → `https://13966b7.r55.cpolar.top`，http/wss 都通）。注意 cpolar 免费版重连后随机子域名会变，当前地址以 `~/.cpolar/logs/cpolar_service.log` 里最新的 `*.cpolar.top` 为准。把服务跑在 8080 即可：
+本机 cpolar 常驻服务有一条 `website` 隧道（本地 `8080` → cpolar 分配的 `https://<随机子域>.r55.cpolar.top`，http/wss 都通）。**免费版子域不固定**：每次隧道重新建立由服务端随机分配（今天已出现过 `4d6d6e32` → `13966b7` 的变化）；隧道存续期间不变，只重启 `party-server` 不会影响它。把服务跑在 8080 即可：
 
 ```bash
 PORT=8080 bash scripts/start.sh
+# 启动时会在控制台打印：
+#   本机访问：http://127.0.0.1:8080/
+#   公网访问：https://xxxxxx.r55.cpolar.top   ← 取自 cpolar 当前隧道
 ```
 
-分享格式：`https://13966b7.r55.cpolar.top/`（首页建房）或 `https://13966b7.r55.cpolar.top/r/<房间码>`（直接入房）。房间页右上「复制链接」会生成后者。
+启动后忘了地址或怀疑变了，随时查：
 
-> 机器需要保持开机、服务进程与 cpolar 服务需在运行；隧道域名是 cpolar 分配的固定子域。换网络/换机器部署时只要让 `party-server` 监听在隧道指向的端口，或换用任意反向代理（Caddy/Nginx 需转发 WebSocket Upgrade）。
+```bash
+bash scripts/public-url.sh   # 只打印 cpolar 当前公网地址；日志 5 分钟未更新会提示隧道可能没运行
+```
+
+分享格式：`https://<当前子域>/`（首页建房）或 `https://<当前子域>/r/<房间码>`（直接入房）。房间页右上「复制链接」会生成后者。
+
+> 机器需要保持开机、服务进程与 cpolar 服务需在运行；换网络/换机器部署时只要让 `party-server` 监听在隧道指向的端口，或换用任意反向代理（Caddy/Nginx 需转发 WebSocket Upgrade）。
 
 ## 怎么玩
 
