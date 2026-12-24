@@ -1,17 +1,11 @@
 
-/* Original paper-tabletop theme, scoped to the lobby. */
+/* Lobby-specific styles; shared paper palette lives in tabletop.css. */
 .lobby {
-  --paper: #fbf7eb;
-  --paper-muted: #efe8d8;
-  --ink: #2e3b35;
-  --ink-muted: #56635a;
-  --rule: #7e8978;
-  --moss: #486a52;
   justify-content: flex-start;
   min-height: 100svh;
   padding: clamp(22px, 4.5vw, 56px) 20px 24px;
-  background-color: #e7dfcc;
-  background-image: radial-gradient(#9f927223 .75px, transparent .75px);
+  background-color: var(--desk);
+  background-image: var(--paper-grain);
   background-size: 8px 8px;
   color: var(--ink);
   font-family: ui-rounded, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;

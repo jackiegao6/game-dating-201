@@ -891,8 +891,9 @@ function renderHome() {
 
 function renderJoin() {
   app.innerHTML = `
-    <div class="home">
-      <div class="home-card">
+    <div class="home join-screen">
+      <div class="home-card join-card">
+        <div class="join-kicker"><span aria-hidden="true"></span> &#x684C;&#x6E38;&#x4E4B;&#x591C; / GAME NIGHT</div>
         <h1>加入房间</h1>
         <p class="sub">房间码 <strong style="letter-spacing:3px">${esc(state.code)}</strong></p>
         <div class="field">
@@ -944,7 +945,7 @@ function buildRoomShell() {
   app.innerHTML = `
     <div class="room">
       <div class="topbar">
-        <div class="title"><span id="game-title">房间</span></div>
+        <div class="title"><span class="room-title-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><rect x="4" y="4" width="20" height="20" rx="5" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="9" r="1.7" fill="currentColor"/><circle cx="19" cy="19" r="1.7" fill="currentColor"/><circle cx="14" cy="14" r="1.7" fill="currentColor"/></svg></span><span id="game-title">房间</span></div>
         <div class="roomcode"><span id="room-code">------</span><button id="copy-btn" class="btn small ghost" type="button">复制链接</button></div>
         <div class="spacer"></div>
         <span id="points-chip" class="points-badge" title="我的累计积分（三个游戏通用）"></span>
@@ -953,9 +954,11 @@ function buildRoomShell() {
       </div>
       <div class="room-main">
         <section class="stage" id="stage"></section>
-        <aside class="side">
+        <aside class="side" aria-label="&#x623F;&#x95F4;&#x4EA4;&#x6D41;">
+          <div class="side-heading player-heading"><span class="side-heading-mark" aria-hidden="true"></span><h2>&#x73A9;&#x5BB6;&#x5E2D;</h2><span id="room-player-count" class="side-count"></span></div>
           <div class="players" id="players"></div>
-          <div class="log" id="log"></div>
+          <div class="side-heading chat-heading"><span class="side-heading-mark" aria-hidden="true"></span><h2>&#x684C;&#x8FB9;&#x4EA4;&#x6D41;</h2></div>
+          <div class="log" id="log" role="region" aria-label="&#x623F;&#x95F4;&#x804A;&#x5929;&#x4E0E;&#x5BF9;&#x5C40;&#x8BB0;&#x5F55;"></div>
           <form class="input-row" id="chat-form" autocomplete="off">
             <input id="chat-input" class="input" maxlength="120" placeholder="说点什么…">
             <button class="btn primary" type="submit">发送</button>
@@ -973,6 +976,8 @@ function buildRoomShell() {
     leave: document.getElementById('leave-btn'),
     stage: document.getElementById('stage'),
     players: document.getElementById('players'),
+    playerCount: document.getElementById('room-player-count'),
+    room: app.querySelector('.room'),
     log: document.getElementById('log'),
     form: document.getElementById('chat-form'),
     input: document.getElementById('chat-input'),
@@ -1091,6 +1096,9 @@ function renderRoom() {
     return;
   }
   shell.title.textContent = gameTitle(v.game_kind);
+  shell.room.dataset.gameKind = v.game_kind;
+  shell.room.dataset.phase = typeof v.game.phase === 'object' ? 'finished' : v.game.phase;
+  shell.playerCount.textContent = String(v.players.length);
   shell.code.textContent = v.room;
   shell.players.innerHTML = buildPlayersHtml(v);
   updatePointsBadge(v);

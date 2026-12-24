@@ -103,6 +103,18 @@ class Page {
   }
 }
 
+// Validate the rendered theme, not just a game's state transition.
+async function checkThemeResult(page, selector, expectedColor, label) {
+  const actual = await page.eval(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).backgroundColor`);
+  ok(actual === expectedColor, `${label} uses tabletop color (${actual})`);
+  if (process.env.UI_SCREENSHOT_DIR) {
+    const { writeFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(process.env.UI_SCREENSHOT_DIR, `result-${label}.png`), Buffer.from(data, 'base64'));
+  }
+}
+
 const txt = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent || '').trim()`;
 
 async function setInput(page, sel, value) {
@@ -217,6 +229,7 @@ async function testGomokuUi() {
   await clickCell(p1, 7, 11);
   await p1.wait(`${txt('#gm-status')}.includes('你赢了')`, '甲看到获胜');
   await p2.wait(`${txt('#gm-status')}.includes('你输了')`, '乙看到失败');
+  await checkThemeResult(p1, '.result-banner', 'rgb(245, 230, 186)', 'gomoku');
 
   // 刷新页面自动凭 token 重连回原座位
   await p2.eval(`window.__beforeReload = true; 1`);
@@ -869,6 +882,7 @@ async function testTankUi() {
   ok((await p1.eval(`document.querySelector('#tk-timer').textContent.trim() === ''`)) === true, '结束后倒计时清空');
   ok((await p1.eval(`document.querySelector('#log').innerText.includes('获胜')`)) === true, '日志记录获胜');
   const seqA = await p1.eval(`document.querySelector('#tk-wrap').dataset.seq`);
+  await checkThemeResult(p1, '.tk-ov-card', 'rgb(251, 247, 235)', 'tank');
   await sleep(420);
   const seqB = await p1.eval(`document.querySelector('#tk-wrap').dataset.seq`);
   ok(seqA === seqB, `结束后不再收到实时帧（seq 停在 ${seqB}）`);
@@ -973,6 +987,7 @@ async function testUserPointsUi() {
 
   // 积分榜：按积分降序、只列有积分的用户；点击榜单上的玩家查看其个人战绩
   await p1.wait(`document.querySelectorAll('#leaderboard-list .lb-row').length > 0`, '首页出现积分榜');
+  await checkThemeResult(p1, '#leaderboard-list .lb-rank.r1', 'rgb(245, 210, 123)', 'leaderboard');
   const lbRows = await p1.eval(
     `[...document.querySelectorAll('#leaderboard-list .lb-row')].map((r) => ({ name: r.querySelector('.player-link')?.textContent.trim() || '', pts: Number(r.querySelector('.pb-num')?.textContent || 0) }))`
   );
@@ -1259,6 +1274,7 @@ async function testDrawGuessSaveUi() {
 
   // 1 轮 → 公布 5 秒后结算；结算页仍能保存（此时答案来自留存的上一轮画作）
   await p2.wait(`!!document.querySelector('#dg-word .rank-row')`, '进入结算页', 9000);
+  await checkThemeResult(p2, '#dg-word .rank-row', 'rgb(244, 232, 198)', 'draw-guess');
   ok((await p2.eval(`!!document.querySelector('#dg-save')`)) === true, '结算页仍有「保存画作」按钮');
   const saved2 = await p2.eval(`(() => {
     window.__origAClick = HTMLAnchorElement.prototype.click;
@@ -1455,6 +1471,7 @@ async function testUndercoverUi() {
     ok(await ucVote(pl.page, targetName), `${pl.name} 第 2 轮投票给 ${targetName}`);
   }
   await host.wait(`!!document.querySelector('.uc-winner') && document.querySelector('.uc-winner').innerText.includes('平民阵营获胜')`, '结算显示平民阵营获胜');
+  await checkThemeResult(host, '.uc-winner', 'rgb(220, 232, 205)', 'undercover');
   await p2.wait(`document.querySelector('.uc-winner')?.innerText.includes('平民阵营获胜')`, '非房主页也看到结算');
   ok((await host.eval(`document.querySelector('#uc-play').innerText.includes('身份揭晓')`)) === true, '结算页有身份揭晓');
   ok((await host.eval(`document.querySelectorAll('.uc-role-row').length`)) === 4, '身份揭晓列出全部 4 人');
@@ -1486,12 +1503,94 @@ async function testUndercoverUi() {
   for (const pl of players) pl.page.close();
 }
 
+
+async function testTabletopRooms() {
+  console.log('\n== Tabletop room theme / responsive layout ==');
+  const games = [
+    ['gomoku', '#gm-canvas'],
+    ['draw_guess', '#dg-canvas'],
+    ['tank', '.tk-wrap'],
+    ['undercover', '#uc-root'],
+  ];
+  const sfx = Date.now().toString(36).slice(-5);
+  for (const [kind, gameSelector] of games) {
+    const page = await Page.open(APP + '/');
+    try {
+      await page.wait("!!document.querySelector('#name-input')", 'lobby ready');
+      await page.eval("localStorage.clear(); sessionStorage.clear(); 1");
+      await page.send('Page.reload');
+      await page.wait("!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')", 'guest ready');
+      await setInput(page, '#name-input', `Theme-${kind.slice(0,3)}-${sfx}`);
+      await page.eval(`document.querySelector('[data-create="${kind}"]').click()`);
+      await page.wait(`!!document.querySelector(${JSON.stringify(gameSelector)}) && document.querySelector('.room')?.dataset.gameKind === ${JSON.stringify(kind)}`, `${kind} room ready`);
+      const code = await page.eval(txt('#room-code'));
+      for (const width of [1280, 820, 390, 320]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 500 });
+        await sleep(100);
+        const info = await page.eval(`(() => {
+          const room = document.querySelector('.room');
+          const stage = document.querySelector('#stage').getBoundingClientRect();
+          const side = document.querySelector('.side').getBoundingClientRect();
+          const viewport = document.documentElement.clientWidth;
+          const shell = getComputedStyle(document.querySelector('#stage'));
+          const chat = getComputedStyle(document.querySelector('#log'));
+          const title = document.querySelector('.topbar .title').getBoundingClientRect();
+          const code = document.querySelector('.topbar .roomcode').getBoundingClientRect();
+          const leave = document.querySelector('#leave-btn').getBoundingClientRect();
+          return {
+            viewport, scrollWidth: document.documentElement.scrollWidth,
+            paper: shell.backgroundColor === 'rgb(251, 247, 235)',
+            chatPaper: chat.backgroundColor === 'rgb(247, 243, 232)',
+            tint: getComputedStyle(room).getPropertyValue('--game-tint').trim() !== '',
+            mobileTopbar: Math.abs(title.top + title.height/2 - leave.top - leave.height/2) < 8 && code.top >= title.bottom - 1,
+            twoColumns: Math.abs(stage.top-side.top) < 2,
+            stacked: side.top >= stage.bottom - 1,
+            fits: document.documentElement.scrollWidth <= viewport+1 && stage.left >= -1 && stage.right <= viewport+1 && side.right <= viewport+1,
+            controls: !!document.querySelector('#room-player-count') && !!document.querySelector('#chat-form') && !!document.querySelector('#points-chip') && !!document.querySelector('#leave-btn')
+          };
+        })()`);
+        ok(info.fits, `${kind} room has no horizontal overflow (${width}px: ${info.scrollWidth}/${info.viewport})`);
+        ok(width > 900 ? info.twoColumns : info.stacked, `${kind} room is responsive at ${width}px`);
+        ok(info.paper && info.chatPaper && info.tint && info.controls, `${kind} tabletop theme and controls at ${width}px`);
+      if (width <= 520) ok(info.mobileTopbar, `${kind} compact mobile header at ${width}px`);
+        if (process.env.UI_SCREENSHOT_DIR && (width === 1280 || width === 390)) {
+          const { writeFile } = await import('node:fs/promises');
+          const { join } = await import('node:path');
+          const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+          await writeFile(join(process.env.UI_SCREENSHOT_DIR, `room-${kind}-${width}.png`), Buffer.from(data, 'base64'));
+        }
+      }
+      if (kind === 'gomoku') {
+        const guest = await Page.open(APP + '/r/' + code);
+        try {
+          await guest.wait("!!document.querySelector('#join-name')", 'join form ready');
+          await guest.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+          ok(await guest.eval(`getComputedStyle(document.querySelector('.join-card')).backgroundColor === 'rgb(251, 247, 235)' && document.documentElement.scrollWidth <= document.documentElement.clientWidth+1`), 'join screen uses paper theme on mobile');
+          if (process.env.UI_SCREENSHOT_DIR) {
+            const { writeFile } = await import('node:fs/promises');
+            const { join } = await import('node:path');
+            const { data } = await guest.send('Page.captureScreenshot', { format: 'png' });
+            await writeFile(join(process.env.UI_SCREENSHOT_DIR, 'join-390.png'), Buffer.from(data, 'base64'));
+          }
+        } finally { guest.close(); }
+      }
+      ok(page.errors.length === 0, `${kind} theme page has no JavaScript errors`);
+    } finally { page.close(); }
+  }
+}
+
 try {
   await testLobbyResponsive();
+  if (process.env.UI_ROOM_THEME_ONLY === '1') {
+    await testTabletopRooms();
+    console.log(`\nRoom theme checks passed: ${passed}`);
+    process.exit(0);
+  }
   if (process.env.UI_LOBBY_ONLY === '1') {
     console.log(`\nLobby checks passed: ${passed}`);
     process.exit(0);
   }
+  await testTabletopRooms();
   await testGomokuUi();
   await testDrawGuessUi();
   await testRoomsUi();
