@@ -104,6 +104,7 @@ impl Gomoku {
         }
         self.pending_outcome = Some(MatchOutcome {
             winner: winner.cloned(),
+            winner_label: None,
             awards,
             detail: self.result_text.clone(),
         });
@@ -583,6 +584,7 @@ fn action_name(a: &GameAction) -> &'static str {
         GameAction::SkipRound => "skip_round",
         GameAction::SetWordLevel { .. } => "set_word_level",
         GameAction::SetTankRules { .. } => "set_tank_rules",
+        GameAction::Vote { .. } => "vote",
     }
 }
 

@@ -16,6 +16,7 @@ use crate::store::UserRow;
 use engine::draw_guess::DrawGuess;
 use engine::gomoku::Gomoku;
 use engine::tank::TankGame;
+use engine::undercover::Undercover;
 use engine::Game;
 
 /// 单条 WS 消息上限（默认 64MiB 太大）。出站最大的是你画我猜全量快照：
@@ -142,6 +143,7 @@ fn new_game(kind: GameKind, time: Option<TimeControl>) -> Box<dyn Game> {
         }
         GameKind::DrawGuess => Box::new(DrawGuess::new(random_u64())),
         GameKind::Tank => Box::new(TankGame::new(random_u64())),
+        GameKind::Undercover => Box::new(Undercover::new(random_u64())),
     }
 }
 
@@ -397,7 +399,8 @@ async fn handle_text(
                 return;
             }
             match r.game.kind() {
-                GameKind::DrawGuess => match r.game.guess(&pid, &text, now) {
+                // 你画我猜（猜词）与谁是卧底（描述发言/讨论聊天）都交给引擎处理
+                GameKind::DrawGuess | GameKind::Undercover => match r.game.guess(&pid, &text, now) {
                     Ok(logs) => {
                         r.push_logs(logs, now);
                         r.broadcast(now);

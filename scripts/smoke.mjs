@@ -5,6 +5,7 @@
 //   你画我猜：词库档位（简单=两字词）+ "/" 开头纯聊天不记入猜词
 //   用户/积分/战绩：昵称唯一登录与 token 登录、对局积分结算与跨游戏累计、战绩与积分榜/个人战绩
 //   同账号多标签页：新连接接管座位，旧连接收到 4001 关闭码（不再自动重连）
+//   谁是卧底：4 人开局发词 → 轮流描述 → 投票校验/改票/聊天 → 淘汰平民与卧底 → 平民胜 + 积分 + 战绩 → 6 人再来一局（2 卧底）
 //   错误路径：不存在的房间码
 // 用法：先启动服务端（默认 http://127.0.0.1:3000），再 `node scripts/smoke.mjs`
 // 环境变量：BASE_URL 覆盖服务地址（默认 http://127.0.0.1:3000）
@@ -1191,6 +1192,238 @@ async function testDrawGuessLevelChat() {
   b.close();
 }
 
+async function testUndercover() {
+  console.log('\n== 谁是卧底：发词 / 轮流描述 / 投票淘汰 / 积分与战绩 ==');
+  const sfx = Date.now().toString(36).slice(-4);
+  const names = ['卧底甲', '卧底乙', '卧底丙', '卧底丁'].map((n) => n + sfx);
+  const a = new Client('UC-A');
+  const b = new Client('UC-B');
+  const c = new Client('UC-C');
+  const d = new Client('UC-D');
+  const e = new Client('UC-E');
+  const f = new Client('UC-F');
+  await Promise.all([a.opened, b.opened, c.opened, d.opened, e.opened, f.opened]);
+
+  const wa = await a.create('undercover', names[0]);
+  const room = wa.room;
+  ok(wa.user && wa.user.points === 0 && typeof wa.user_token === 'string', '建房欢迎信息带用户资料与凭证（0 积分）');
+  const st0 = (await a.waitState((s) => s.game_kind === 'undercover' && s.game.phase === 'lobby', '卧底大厅')).state;
+  ok(st0.game.participants.length === 0 && st0.game.alive.length === 0 && st0.game.your_word === null, '大厅未开局：没有参赛者也没有词');
+  ok(st0.game.can_start === false, '不足 4 人房主不能开始');
+  ok(st0.game.undercover_count === 1 && st0.game.speaker === null && st0.game.roles.length === 0, '大厅按人数预估卧底数，无发言者与身份');
+
+  await b.join(room, names[1]);
+  await c.join(room, names[2]);
+  await d.join(room, names[3]);
+  const ready = (await a.waitState((s) => s.players.length === 4 && s.game.can_start === true, '四人到齐可开始')).state;
+  ok(ready.players.every((p) => p.points === 0), '四名玩家初始积分为 0');
+  const dv = (await d.waitState((s) => s.players.length === 4, '丁看到四人')).state;
+  ok(dv.game.can_start === false, '非房主不能开始');
+  b.action({ type: 'start' });
+  const toy = await b.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主开局被拒');
+  ok(toy.code === 'not_host', '非房主开始被拒（not_host）');
+
+  // 房主开局：4 人轮流描述
+  a.action({ type: 'start' });
+  const stA = (await a.waitState((s) => s.game.phase === 'describe', '甲看到描述阶段')).state;
+  const gA = stA.game;
+  ok(gA.round === 1 && gA.participants.length === 4 && gA.alive.length === 4, '开局：第 1 轮，4 人全部参战');
+  ok(gA.speaker === a.playerId, '按座位顺序房主先描述');
+  ok(gA.you_are_player === true && gA.you_alive === true && gA.your_role === null, '开局只知道自己是否参战，不公开身份');
+  ok(gA.roles.length === 0 && gA.last_vote === null, '进行中不公开任何身份，也没有历史投票');
+
+  // 收集四人的词：3 个平民词 + 1 个卧底词
+  const plist = [[a, names[0]], [b, names[1]], [c, names[2]], [d, names[3]]];
+  const words = {};
+  const nameByPid = {};
+  const clientByPid = {};
+  for (const [cl, name] of plist) {
+    const v = (await cl.waitState((s) => s.game.phase === 'describe', `${name} 拿到词`)).state.game;
+    words[cl.playerId] = v.your_word;
+    nameByPid[cl.playerId] = name;
+    clientByPid[cl.playerId] = cl;
+    ok(typeof v.your_word === 'string' && [...v.your_word].length >= 2, `${name} 拿到自己的词（${v.your_word}）`);
+    ok(v.your_role === null && v.roles.length === 0, `${name} 看不到自己或他人的身份`);
+  }
+  const wcounts = {};
+  for (const w of Object.values(words)) wcounts[w] = (wcounts[w] || 0) + 1;
+  const wdistinct = Object.keys(wcounts);
+  ok(wdistinct.length === 2, `4 人局出现两个不同的词（${wdistinct.join(' / ')}）`);
+  ok(wdistinct.some((w) => wcounts[w] === 3) && wdistinct.some((w) => wcounts[w] === 1), '3 人拿平民词、1 人拿卧底词');
+  const ucWord = wdistinct.find((w) => wcounts[w] === 1);
+  const civWord = wdistinct.find((w) => w !== ucWord);
+  const ucPid = Object.keys(words).find((pid) => words[pid] === ucWord);
+  ok(gA.undercover_count === 1, '4 人局卧底人数为 1');
+  // 隐私：每个人收到的原始快照里只有自己的词，绝不出现另一个词
+  for (const [cl] of plist) {
+    const raw = JSON.stringify(cl.state());
+    if (cl.playerId === ucPid) {
+      ok(raw.includes(ucWord) && !raw.includes(civWord), '卧底视图只含卧底词、不含平民词');
+    } else {
+      ok(raw.includes(civWord) && !raw.includes(ucWord), '平民视图只含平民词、不含卧底词');
+    }
+  }
+
+  // 中途加入者观战：拿不到词、不能发言/投票
+  await e.join(room, `观战${sfx}`);
+  const ev = (await e.waitState((s) => s.game.phase === 'describe' && s.players.length === 5, '观战者视图')).state;
+  ok(ev.game.you_are_player === false && ev.game.you_alive === false && ev.game.your_word === null && ev.game.your_role === null, '中途加入者观战：拿不到词、不公开身份');
+  ok(ev.game.participants.length === 4 && !ev.game.participants.includes(e.playerId), '观战者不在本局参赛名单里');
+  e.send({ type: 'guess', text: '我也来一句' });
+  const eErr = await e.waitFor((m) => m.type === 'error' && m.code === 'not_alive', '观战者不能发言');
+  ok(eErr.code === 'not_alive', '观战者发言被拒（not_alive）');
+
+  // 描述顺序：非当前发言者、旁观者都被拒
+  b.send({ type: 'guess', text: '抢答' });
+  const bErr = await b.waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', '非发言者不能描述');
+  ok(bErr.code === 'not_your_turn', '非当前发言者不能描述（not_your_turn）');
+
+  a.send({ type: 'guess', text: '是一种常见的东西' });
+  const afterA = (await b.waitState((s) => s.game.speaker === b.playerId, '轮到乙')).state;
+  ok(afterA.game.phase === 'describe', '描述完仍处于描述阶段');
+  ok(afterA.log.some((l) => l.text.includes(`${names[0]} 描述：是一种常见的东西`)), '描述进入房间日志（显示昵称）');
+  ok(afterA.log.some((l) => l.text.includes(`轮到 ${names[1]} 描述`)), '日志提示下一位发言者');
+  await sleep(300);
+  a.send({ type: 'guess', text: '补一句' });
+  const aErr = await a.waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', '描述过不能再发言');
+  ok(aErr.code === 'not_your_turn', '已描述过的人不能重复发言');
+
+  b.send({ type: 'guess', text: '我也是' });
+  await c.waitState((s) => s.game.speaker === c.playerId, '轮到丙');
+  c.send({ type: 'guess', text: '我也有一个' });
+  await d.waitState((s) => s.game.speaker === d.playerId, '轮到丁');
+  d.send({ type: 'guess', text: '大家都有' });
+  const voting = (await a.waitState((s) => s.game.phase === 'voting', '进入投票阶段')).state;
+  ok(voting.game.speaker === null && voting.game.deadline_ms > voting.now_ms, '全员描述完进入投票阶段并开始倒计时');
+  ok(voting.log.some((l) => l.text.includes('进入投票阶段')), '日志宣布进入投票阶段');
+  ok(voting.game.votes.length === 0, '投票阶段初始没有票');
+
+  // 投票校验：不能投自己 / 目标非法 / 观战者不能投
+  a.action({ type: 'vote', target: a.playerId });
+  const selfErr = await a.waitFor((m) => m.type === 'error' && m.code === 'self_vote', '不能投自己');
+  ok(selfErr.code === 'self_vote', '不能投自己（self_vote）');
+  a.action({ type: 'vote', target: 'p99' });
+  const badT = await a.waitFor((m) => m.type === 'error' && m.code === 'bad_target', '目标非法');
+  ok(badT.code === 'bad_target', '只能投给在场玩家（bad_target）');
+  e.action({ type: 'vote', target: a.playerId });
+  const spErr = await e.waitFor((m) => m.type === 'error' && m.code === 'not_alive', '观战不能投');
+  ok(spErr.code === 'not_alive', '观战者不能投票（not_alive）');
+
+  // 改票：甲先投乙，再改投丙；只保留最新一票
+  a.action({ type: 'vote', target: b.playerId });
+  await c.waitState((s) => s.game.votes.some((v) => v.voter === a.playerId && v.target === b.playerId), '甲投乙');
+  ok(true, '投票写入公开票型（甲→乙）');
+  a.action({ type: 'vote', target: c.playerId });
+  const chg = (await a.waitState((s) => s.game.votes.length === 1 && s.game.votes[0].target === c.playerId, '甲改投丙')).state;
+  ok(chg.log.some((l) => l.text.includes('改投')), '改票写入日志');
+
+  // 投票阶段可以普通聊天（进日志，不影响票型）
+  await sleep(300);
+  a.send({ type: 'guess', text: '我怀疑丙' });
+  const chatV = await b.waitFor(
+    (m) => m.type === 'room_state' && m.state.log.some((l) => l.text.includes(`${names[0]}：我怀疑丙`)),
+    '投票阶段聊天进日志'
+  );
+  ok(chatV.state.game.votes.length === 1, '投票阶段聊天不改变票型');
+
+  // 第一轮：全员投一名平民 → 淘汰平民并公开身份，进入第 2 轮
+  const pids = Object.keys(words);
+  const civs = pids.filter((pid) => pid !== ucPid);
+  const civ1 = civs[0];
+  const civOther = pids.find((pid) => pid !== civ1);
+  for (const pid of pids) {
+    clientByPid[pid].action({ type: 'vote', target: pid === civ1 ? civOther : civ1 });
+  }
+  const r2 = (await a.waitState((s) => s.game.phase === 'describe' && s.game.round === 2, '淘汰平民后进入第 2 轮')).state;
+  ok(r2.game.alive.length === 3 && !r2.game.alive.includes(civ1), '平民被淘汰，剩 3 人进入第 2 轮');
+  const lv1 = r2.game.last_vote;
+  ok(lv1 && lv1.round === 1 && lv1.eliminated === civ1 && lv1.role === 'civilian' && lv1.tie === false, '最近投票公开淘汰者及身份（平民）');
+  ok(lv1.votes.length === 4 && lv1.votes.every((v) => v.voter !== v.target), '记录全部 4 票且无自投票');
+  ok(r2.log.some((l) => l.text.includes('被淘汰') && l.text.includes('身份是平民')), '日志写明淘汰与身份');
+  ok(r2.log.some((l) => l.text.includes(`第 1 轮描述开始`)), '日志保留各轮开始记录');
+  const deadView = (await clientByPid[civ1].waitState((s) => s.game.round === 2 && s.game.you_alive === false, '被淘汰者视图')).state.game;
+  ok(deadView.you_alive === false && deadView.your_role === 'civilian', '被淘汰者看到自己已出局及身份');
+  ok(deadView.your_word === civWord, '被淘汰者仍保留自己的词');
+  await sleep(300);
+  clientByPid[civ1].send({ type: 'guess', text: '我还能说话吗' });
+  const deadGuess = await clientByPid[civ1].waitFor((m) => m.type === 'error' && m.code === 'not_alive', '出局者再次发言被拒');
+  ok(deadGuess.code === 'not_alive', '出局者不能再描述（not_alive）');
+
+  // 第 2 轮：存活 3 人轮流描述 → 投票淘汰卧底 → 平民阵营获胜
+  const alive2 = r2.game.alive;
+  for (const pid of alive2) {
+    await clientByPid[pid].waitState((s) => s.game.phase === 'describe' && s.game.speaker === pid, `第 2 轮轮到 ${nameByPid[pid]}`);
+    await sleep(300);
+    clientByPid[pid].send({ type: 'guess', text: `${nameByPid[pid]} 第二轮描述` });
+  }
+  const voting2 = (await a.waitState((s) => s.game.phase === 'voting' && s.game.round === 2, '第 2 轮进入投票')).state;
+  ok(voting2.game.alive.length === 3 && voting2.game.votes.length === 0, '第 2 轮投票只有 3 名存活玩家');
+  const otherAlive = alive2.find((pid) => pid !== ucPid);
+  for (const pid of alive2) {
+    clientByPid[pid].action({ type: 'vote', target: pid === ucPid ? otherAlive : ucPid });
+  }
+  const fin = (await a.waitState((s) => s.game.phase === 'finished', '卧底被淘汰后结算')).state;
+  const fg = fin.game;
+  ok(fg.winner === 'civilians', '卧底被淘汰 → 平民阵营获胜');
+  ok(fg.result_text.includes('平民阵营获胜'), '结算文案写明平民阵营获胜');
+  ok(fg.roles.length === 4, '结算公开全部 4 人的身份');
+  const ucRole = fg.roles.find((r) => r.player === ucPid);
+  ok(ucRole && ucRole.role === 'undercover' && ucRole.alive === false, '卧底身份公开且已出局');
+  ok(fg.roles.filter((r) => r.role === 'undercover').length === 1, '全员身份里恰有 1 名卧底');
+  ok(fg.alive.length === 2 && fg.roles.filter((r) => r.role === 'civilian' && r.alive).length === 2, '幸存 2 名平民');
+  const ucName = nameByPid[ucPid];
+  ok(fin.log.some((l) => l.text.includes('游戏结束') && l.text.includes('平民阵营获胜') && l.text.includes(ucName)), '日志写明胜方与卧底昵称');
+  const lv2 = fg.last_vote;
+  ok(lv2 && lv2.round === 2 && lv2.eliminated === ucPid && lv2.role === 'undercover' && lv2.votes.length === 3, '第 2 轮投票公开淘汰卧底');
+
+  // 积分：平民 +30 / 卧底 +10；写入用户账户
+  const ptsOf = (pid) => fin.players.find((p) => p.id === pid)?.points;
+  ok(pids.every((pid) => ptsOf(pid) === (pid === ucPid ? 10 : 30)), '房间快照积分：平民 +30、卧底 +10');
+  ok(fin.players.find((p) => p.id === e.playerId).points === 0, '观战者不参与积分结算');
+  await sleep(300);
+  a.send({ type: 'login', token: wa.user_token });
+  const ownPts = await a.waitFor((m) => m.type === 'logged_in', '房主账户积分回读');
+  ok(ownPts.user.points === (a.playerId === ucPid ? 10 : 30), `房主账户积分持久化（${ownPts.user.points}）`);
+
+  // 战绩：阵营胜方记 winner_label，个人 winner 为 null；只记参赛者
+  a.send({ type: 'list_matches' });
+  const ml = await a.waitFor(
+    (m) => m.type === 'match_list' && m.matches.some((x) => x.room === room && x.game === 'undercover'),
+    '战绩包含谁是卧底'
+  );
+  const rec = ml.matches.find((x) => x.room === room && x.game === 'undercover');
+  ok(rec.players.length === 4 && !rec.players.includes(`观战${sfx}`), '战绩只记 4 名参赛者，不含观战者');
+  ok(rec.winner === null && rec.winner_label === '平民阵营', '战绩记录阵营胜方（winner_label=平民阵营）');
+  ok(rec.points.length === 4 && rec.points.find((x) => x.name === ucName)?.points === 10 && rec.points.filter((x) => x.points === 30).length === 3, '战绩记录每人本局积分（3×30 + 1×10）');
+  ok(typeof rec.detail === 'string' && rec.detail.includes('平民阵营获胜'), '战绩带结果说明');
+
+  // 再来一局：新加入的观战者参战；6 人局 2 名卧底（4 平民词 / 2 卧底词）
+  await f.join(room, `观战二${sfx}`);
+  const six = (await a.waitState((s) => s.players.length === 6 && s.game.phase === 'finished', '六人到齐（结算阶段）')).state;
+  ok(six.game.can_start === true, '结算后房主可以再来一局（含中途加入者）');
+  const fView = (await f.waitState((s) => s.game.phase === 'finished', '新加入者结算视图')).state.game;
+  ok(fView.you_are_player === false && fView.your_word === null, '结算阶段加入者仍是观战视角');
+  a.action({ type: 'start' });
+  const g2 = (await a.waitState((s) => s.game.phase === 'describe' && s.game.round === 1, '再来一局')).state;
+  ok(g2.game.participants.length === 6 && g2.game.alive.length === 6, '再来一局 6 人全部参战（含原观战者）');
+  ok(g2.game.undercover_count === 2, '6 人局卧底人数为 2');
+  ok(g2.game.last_vote === null && g2.game.roles.length === 0, '新一局清空上局投票与身份');
+  const sixClients = [a, b, c, d, e, f];
+  const g2Words = {};
+  for (const cl of sixClients) {
+    const v = (await cl.waitState((s) => s.game.phase === 'describe' && s.game.round === 1 && s.game.you_are_player === true, '6 人局词')).state.game;
+    g2Words[cl.playerId] = v.your_word;
+    ok(typeof v.your_word === 'string', `6 人局每人都有词（${v.your_word}）`);
+  }
+  const c2 = {};
+  for (const w of Object.values(g2Words)) c2[w] = (c2[w] || 0) + 1;
+  const dist2 = Object.keys(c2);
+  ok(dist2.length === 2 && dist2.some((w) => c2[w] === 4) && dist2.some((w) => c2[w] === 2), '6 人局词分布 4 平民 + 2 卧底');
+  ok(g2.game.speaker === a.playerId, '新一局从房主开始描述');
+
+  for (const cl of sixClients) cl.close();
+}
+
 async function testErrors() {
   console.log('\n== 错误路径 ==');
   const c = new Client('E');
@@ -1242,6 +1475,7 @@ try {
   await testDrawGuessLevelChat();
   await testUsersMatches();
   await testKickOtherTab();
+  await testUndercover();
   await testErrors();
   console.log(`\n全部通过（${passed} 项断言）`);
   process.exit(0);

@@ -5,6 +5,7 @@ import { Connection } from './net.js';
 import { createGomoku } from './games/gomoku.js';
 import { createDrawGuess } from './games/draw_guess.js';
 import { createTank } from './games/tank.js';
+import { createUndercover } from './games/undercover.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -96,7 +97,7 @@ function fmtTs(ts) {
 }
 
 function gameTitle(kind) {
-  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : kind === 'tank' ? '坦克大战' : '游戏';
+  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : kind === 'tank' ? '坦克大战' : kind === 'undercover' ? '谁是卧底' : '游戏';
 }
 
 /** 昵称输入框的默认值：优先已记住的用户，其次上次输入的昵称。 */
@@ -168,6 +169,7 @@ function createGame(kind, stage, ctx) {
   if (kind === 'gomoku') return createGomoku(stage, ctx);
   if (kind === 'draw_guess') return createDrawGuess(stage, ctx);
   if (kind === 'tank') return createTank(stage, ctx);
+  if (kind === 'undercover') return createUndercover(stage, ctx);
   return createDrawGuess(stage, ctx);
 }
 
@@ -621,14 +623,14 @@ function playerLink(name) {
 
 function matchRowHtml(m) {
   const players = (m.players || []).map(playerLink).join('<span class="muted vs">vs</span>');
-  const win = m.winner ? `胜者 ${playerLink(m.winner)}` : '平局';
+  const win = m.winner ? `胜者 ${playerLink(m.winner)}` : m.winner_label ? `${esc(m.winner_label)}获胜` : '平局';
   const pts = (m.points || []).map((x) => `${esc(x.name)} ${x.points >= 0 ? '+' : ''}${x.points}`).join(' · ');
   return `<div class="match-row" data-game="${esc(m.game)}">
     <span class="mono mr-time">${fmtMatchTime(m.ts)}</span>
     <strong class="mr-game">${esc(gameTitle(m.game))}</strong>
     <span class="mono muted mr-room">${esc(m.room)}</span>
     <span class="mr-players">${players}</span>
-    <span class="mr-winner${m.winner ? '' : ' draw'}">${win}</span>
+    <span class="mr-winner${m.winner || m.winner_label ? '' : ' draw'}">${win}</span>
     ${pts ? `<span class="muted mr-pts">本局积分：${pts}</span>` : ''}
   </div>`;
 }
@@ -755,6 +757,11 @@ function renderHome() {
                   <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-9 47 36)"><path d="M25 15h12v43H24q-5 0-5-5V21q0-6 6-6ZM62 15h12q5 0 5 5v32q0 6-5 6H62" fill="#a0b7a5"/><path d="M24 24h8m-8 9h8m-8 9h8m37-18h8m-8 9h8m-8 9h8" stroke-width="1.5"/><rect x="33" y="17" width="33" height="38" rx="7" fill="#ccd8a8"/><circle cx="49.5" cy="36" r="11" fill="#8a9f74"/><path d="M46 36 45 5h9l-1 31Z" fill="#a0b77e"/></g><path d="m12 9 6 5m-8 5 7 2m67 37 6-2m-4-4 5 1" stroke="#b08851" stroke-width="2"/></g></svg></span>
                   <strong>坦克大战</strong>
                   <span>2–4 人实时对战，每人 3 条命</span>
+                </button>
+                <button class="pick-btn" data-create="undercover" type="button">
+                  <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12h42q6 0 6 6v19q0 6-6 6H34l-11 9v-9h-9q-6 0-6-6V18q0-6 6-6Z" fill="#e6d3e8"/><path d="M42 27h40q6 0 6 6v17q0 6-6 6H72v9l-11-9H48q-6 0-6-6V33q0-6 6-6Z" fill="#f5e2b8"/><path d="M27 23a5 5 0 1 1 7 4c-2 2-3 3-3 5" stroke-width="2.6"/><circle cx="31" cy="37" r="1.8" fill="#39433a" stroke="none"/><path d="M58 38h20M58 45h12" stroke-width="2"/><path d="m8 8 2-4m2 7 4-2M88 8l-3 4m5 1 4 2" stroke="#8f6f4a" stroke-width="2"/></g></svg></span>
+                  <strong>谁是卧底</strong>
+                  <span>4–8 人，轮流描述 + 投票</span>
                 </button>
               </div>
               <div class="time-opts">
@@ -1024,6 +1031,18 @@ function updatePointsBadge(v) {
 
 function chatMode(v) {
   if (v.game_kind === 'gomoku' || v.game_kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
+  if (v.game_kind === 'undercover') {
+    const g = v.game;
+    if (g.phase === 'describe') {
+      if (g.speaker && g.speaker === v.you) {
+        return { enabled: true, placeholder: '轮到你描述：发一句话，别直接说出自己的词（25 秒）' };
+      }
+      return { enabled: false, placeholder: `等待 ${g.speaker ? ctx.nameOf(g.speaker) : '下一位'} 描述…` };
+    }
+    if (g.phase === 'voting') return { enabled: true, placeholder: '讨论一下，投票请点左侧按钮' };
+    if (g.phase === 'lobby') return { enabled: true, placeholder: '说点什么…' };
+    return { enabled: true, placeholder: '本局结束，聊聊吧' };
+  }
   const g = v.game;
   if (g.phase === 'drawing') {
     if (g.you_are_drawer) return { enabled: true, placeholder: '你在作画；/ 开头可发聊天' };

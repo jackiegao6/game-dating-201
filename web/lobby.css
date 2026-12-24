@@ -66,7 +66,7 @@
 .lobby .input:focus, .lobby .time-opts select:focus { border-color: var(--moss); box-shadow: 0 0 0 3px #5b815b30; }
 .lobby .time-opts select { min-height: 36px; }
 .lobby .muted, .lobby .user-bar, .lobby .time-opts, .lobby .time-opts-title { color: var(--ink-muted); }
-.lobby .game-pick { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+.lobby .game-pick { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .lobby .game-pick .pick-btn:last-child:nth-child(odd) { grid-column: auto; }
 .lobby .pick-btn {
   --card-fill: #dee5c8;
@@ -81,6 +81,7 @@
 }
 .lobby .pick-btn[data-create="draw_guess"] { --card-fill: #f1d7c9; border-radius: 10px 15px 11px 15px / 15px 10px 14px 9px; }
 .lobby .pick-btn[data-create="tank"] { --card-fill: #d8e4e4; border-radius: 15px 11px 12px 10px / 10px 15px 9px 14px; }
+.lobby .pick-btn[data-create="undercover"] { --card-fill: #e7d9ea; border-radius: 12px 14px 10px 15px / 15px 10px 14px 9px; }
 .lobby .pick-btn:hover { background: var(--card-fill); border-color: var(--ink); box-shadow: 5px 5px 0 #3c4e3a80; transform: translate(-1px, -3px) rotate(-.7deg); }
 .lobby .pick-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #3c4e3a60; }
 .lobby .pick-btn .game-card-icon { align-self: center; display: grid; place-items: center; width: min(100%, 96px); height: 66px; margin-bottom: 1px; }

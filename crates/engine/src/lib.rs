@@ -7,6 +7,7 @@ pub mod draw_guess;
 pub mod gomoku;
 pub mod rng;
 pub mod tank;
+pub mod undercover;
 pub mod words;
 
 use protocol::*;
@@ -38,8 +39,10 @@ pub struct PlayerAward {
 /// 一局结束时的结算结果：引擎在分出胜负的那一刻生成一次，server 层取走后累加积分并写战绩。
 #[derive(Debug, Clone, Default)]
 pub struct MatchOutcome {
-    /// 胜者 / 第一名；None 表示平局（或没有胜者）。
+    /// 胜者 / 第一名；None 表示平局、没有胜者或阵营赛（见 `winner_label`）。
     pub winner: Option<PlayerId>,
+    /// 阵营赛的获胜方标签（如「平民阵营」「卧底阵营」）；个人赛为 None。
+    pub winner_label: Option<String>,
     /// 每位参战者本局获得的积分（顺序即参战顺序）。
     pub awards: Vec<PlayerAward>,
     /// 结果说明（写进战绩，如「黑方五连获胜」）。

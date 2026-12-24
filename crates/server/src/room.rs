@@ -218,6 +218,7 @@ impl Room {
             room: self.id.clone(),
             players: names,
             winner: winner_name,
+            winner_label: outcome.winner_label.clone(),
             points: point_rows,
             detail: outcome.detail.clone(),
         };

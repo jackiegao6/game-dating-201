@@ -331,6 +331,7 @@ mod tests {
             room: "ABC234".to_string(),
             players: players.iter().map(|s| s.to_string()).collect(),
             winner: Some(winner.to_string()),
+            winner_label: None,
             points: players.iter().map(|p| MatchPoint { name: p.to_string(), points: 10 }).collect(),
             detail: Some("测试".to_string()),
         }

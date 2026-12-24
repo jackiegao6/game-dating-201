@@ -598,3 +598,77 @@ a { color: var(--accent); }
   .topbar { padding: 8px 12px; gap: 8px; }
   .topbar .title { font-size: 15px; }
 }
+
+/* ---------- 谁是卧底 ---------- */
+.uc { display: flex; flex-direction: column; gap: 10px; }
+.uc-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 14px; min-height: 54px;
+}
+.uc-round { font-size: 13px; color: var(--muted); }
+.uc-phase { font-size: 14px; font-weight: 600; }
+.uc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 14px; align-items: start; }
+.uc-left, .uc-right { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.uc-rule { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.75; }
+.uc-rules { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); line-height: 1.75; }
+.uc-word-box { text-align: center; padding: 8px 6px 4px; }
+.uc-word-box .uc-big { font-size: 30px; font-weight: 800; letter-spacing: 6px; color: var(--accent-2); line-height: 1.35; }
+.uc-word-box.spectator .uc-big { font-size: 20px; letter-spacing: 2px; color: var(--muted); }
+.uc-note { font-size: 12px; margin: 6px 0 0; }
+.uc-role { font-size: 11px; padding: 1px 7px; border-radius: 999px; margin-left: 4px; vertical-align: 2px; font-weight: 600; }
+.uc-role.undercover { background: #3a2330; color: #ff9db4; border: 1px solid #70374c; }
+.uc-role.civilian { background: #1f3327; color: #7ee2a0; border: 1px solid #356047; }
+.uc-out { color: var(--bad); font-size: 12px; margin: 8px 0 0; }
+.uc-turn { padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--line); font-size: 14px; color: var(--muted); text-align: center; line-height: 1.6; }
+.uc-turn.mine { border-style: solid; border-color: var(--accent-2); background: #2a2314; color: var(--accent-2); font-weight: 600; }
+.uc-progress { font-size: 12px; margin-top: 8px; text-align: right; }
+.uc-votes { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.uc-vote {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); text-align: left;
+}
+.uc-vote:hover:not(:disabled) { border-color: var(--accent); background: #1f2839; }
+.uc-vote:disabled { opacity: .55; cursor: not-allowed; }
+.uc-vote.picked { border-color: var(--accent-2); background: #2a2314; }
+.uc-vote-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uc-vote-cnt { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.uc-vote-mark { font-size: 11px; color: var(--accent-2); }
+.uc-winner {
+  text-align: center; font-size: 22px; font-weight: 800; letter-spacing: 2px;
+  padding: 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line);
+}
+.uc-winner.civilians { color: var(--good); border-color: #2e5a3f; }
+.uc-winner.undercover { color: #ff8fa8; border-color: #6a2f43; }
+.uc-reason { text-align: center; font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+.uc-roles { display: flex; flex-direction: column; }
+.uc-role-row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 5px 0; border-bottom: 1px dashed var(--line); }
+.uc-role-row:last-child { border-bottom: 0; }
+.uc-role-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uc-role-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; }
+.uc-role-row.undercover .uc-role-tag { background: #3a2330; color: #ff9db4; }
+.uc-role-row.civilian .uc-role-tag { background: #1f3327; color: #7ee2a0; }
+.uc-role-state { font-size: 11px; color: var(--muted); }
+.uc-prow { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 4px 0; font-size: 13px; border-bottom: 1px dashed var(--line); }
+.uc-prow:last-child { border-bottom: 0; }
+.uc-prow.dead .uc-pname { text-decoration: line-through; color: #5d6779; }
+.uc-prow.speaking .uc-pname { color: var(--accent-2); font-weight: 700; }
+.uc-pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uc-mini { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; white-space: nowrap; }
+.uc-mini.turn { color: var(--accent-2); border-color: #7a5a25; }
+.uc-mini.done { color: var(--good); border-color: #2f5c40; }
+.uc-mini.out { color: #8b95a8; }
+.uc-mini.me { color: var(--accent); border-color: #33507f; }
+.uc-mini.host { color: var(--accent-2); border-color: #7a5a25; }
+.uc-mini.role.undercover { color: #ff9db4; background: #3a2330; border-color: #70374c; }
+.uc-mini.role.civilian { color: #7ee2a0; background: #1f3327; border-color: #356047; }
+.uc-spec { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.uc-last-head { font-size: 13px; font-weight: 600; margin-bottom: 6px; line-height: 1.5; }
+.uc-last-head.good { color: var(--good); }
+.uc-last-head.bad { color: var(--accent-2); }
+.uc-last-head.tie { color: var(--muted); }
+.uc-vrow { font-size: 12px; color: var(--muted); padding: 1px 0; word-break: break-word; }
+@media (max-width: 900px) {
+  .uc-grid { grid-template-columns: 1fr; }
+  .uc-word-box .uc-big { font-size: 26px; }
+}

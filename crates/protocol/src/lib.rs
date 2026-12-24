@@ -27,6 +27,7 @@ pub enum GameKind {
     Gomoku,
     DrawGuess,
     Tank,
+    Undercover,
 }
 
 impl GameKind {
@@ -35,6 +36,7 @@ impl GameKind {
             GameKind::Gomoku => "五子棋",
             GameKind::DrawGuess => "你画我猜",
             GameKind::Tank => "坦克大战",
+            GameKind::Undercover => "谁是卧底",
         }
     }
     /// 该游戏房间允许的最大人数（观战不算，五子棋允许观战所以放宽）。
@@ -43,6 +45,7 @@ impl GameKind {
             GameKind::Gomoku => 8,
             GameKind::DrawGuess => 8,
             GameKind::Tank => TANK_MAX_PLAYERS,
+            GameKind::Undercover => UNDERCOVER_MAX_PLAYERS,
         }
     }
     pub fn min_players(&self) -> usize {
@@ -50,6 +53,7 @@ impl GameKind {
             GameKind::Gomoku => 2,
             GameKind::DrawGuess => 3,
             GameKind::Tank => 2,
+            GameKind::Undercover => UNDERCOVER_MIN_PLAYERS,
         }
     }
 }
@@ -203,6 +207,8 @@ pub enum GameAction {
     /// 坦克大战：房主设置规则（模式 / 击杀目标 / 地图）。仅等待开局或一局结束后可改，下一局生效。
     /// `kill_target` 钳制到 1–20（仅 `kills` 模式生效）；`map` 0 = 随机，1–3 = 固定地图，越界视为随机。
     SetTankRules { mode: TankMode, kill_target: u8, map: u8 },
+    /// 谁是卧底：投给一名仍在场的玩家（不能投自己；投票阶段内可改票，所有人投完立即结算）。
+    Vote { target: PlayerId },
 }
 
 // ---------------------------------------------------------------------------
@@ -290,8 +296,11 @@ pub struct MatchRecord {
     pub room: String,
     /// 参战玩家昵称（按参战顺序）。
     pub players: Vec<String>,
-    /// 胜者昵称；平局为 None。
+    /// 胜者昵称；平局或阵营赛（谁是卧底）为 None。
     pub winner: Option<String>,
+    /// 阵营赛的获胜方说明（如「平民阵营」「卧底阵营」）；个人赛 / 平局为 None。
+    #[serde(default)]
+    pub winner_label: Option<String>,
     /// 每位参战者本局获得的积分。
     #[serde(default)]
     pub points: Vec<MatchPoint>,
@@ -339,6 +348,7 @@ pub enum GameView {
     Gomoku(GomokuView),
     DrawGuess(DrawGuessView),
     Tank(TankView),
+    Undercover(UndercoverView),
 }
 
 // ------------------------------- 五子棋 -------------------------------------
@@ -589,6 +599,129 @@ pub struct TankView {
     pub can_config: bool,
     /// 当前帧序号。
     pub seq: u32,
+}
+
+// ------------------------------- 谁是卧底 -----------------------------------
+
+/// 谁是卧底房间人数上下限（全部为参战者；中途加入者本局观战，下一局参与）。
+pub const UNDERCOVER_MIN_PLAYERS: usize = 4;
+pub const UNDERCOVER_MAX_PLAYERS: usize = 8;
+/// 描述阶段每名玩家轮流发言的时限（毫秒）。
+pub const UNDERCOVER_DESCRIBE_MS: u64 = 25_000;
+/// 投票阶段时限（毫秒）。
+pub const UNDERCOVER_VOTE_MS: u64 = 25_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndercoverPhase {
+    /// 等人、等待房主开始。
+    Lobby,
+    /// 描述阶段：存活玩家按顺序轮流用一句话描述自己的词。
+    Describe,
+    /// 投票阶段：存活玩家各投一票，全部投完或超时后结算。
+    Voting,
+    /// 本局结束（阵营已分胜负）。
+    Finished,
+}
+
+/// 玩家身份：平民拿到同一个词，卧底拿到相近的另一个词。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndercoverRole {
+    Civilian,
+    Undercover,
+}
+
+impl UndercoverRole {
+    pub fn label(&self) -> &'static str {
+        match self {
+            UndercoverRole::Civilian => "平民",
+            UndercoverRole::Undercover => "卧底",
+        }
+    }
+}
+
+/// 获胜阵营。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndercoverTeam {
+    Civilians,
+    Undercover,
+}
+
+impl UndercoverTeam {
+    pub fn label(&self) -> &'static str {
+        match self {
+            UndercoverTeam::Civilians => "平民阵营",
+            UndercoverTeam::Undercover => "卧底阵营",
+        }
+    }
+}
+
+/// 一张投票（当前阶段为已投记录，结算后存于 `last_vote.votes`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnderVote {
+    pub voter: PlayerId,
+    pub target: PlayerId,
+}
+
+/// 最近一次投票的结果（下一轮投票开始时被新的结果替换）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnderVoteResult {
+    pub round: u32,
+    /// 被淘汰的玩家；平票 / 无人投票时为 None。
+    pub eliminated: Option<PlayerId>,
+    /// 被淘汰者的身份（淘汰时公开）；未淘汰为 None。
+    pub role: Option<UndercoverRole>,
+    /// 是否平票（含无人投票）导致本轮无人淘汰。
+    pub tie: bool,
+    /// 本次计票用到的全部投票（超时未投者不在其中）。
+    pub votes: Vec<UnderVote>,
+}
+
+/// 结算阶段公开的一名玩家身份。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnderRoleView {
+    pub player: PlayerId,
+    pub role: UndercoverRole,
+    /// 结束时是否仍存活（被淘汰或中途离开为 false）。
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndercoverView {
+    pub phase: UndercoverPhase,
+    /// 当前轮次（从 1 开始；Lobby 为 0）。
+    pub round: u32,
+    /// 本局参赛者（按加入房间顺序；Lobby 阶段为空）。
+    pub participants: Vec<PlayerId>,
+    /// 仍在场的参赛者（按参赛顺序）。
+    pub alive: Vec<PlayerId>,
+    /// 描述阶段当前该发言的人。
+    pub speaker: Option<PlayerId>,
+    /// 当前阶段（或当前发言者）的截止时间（服务端毫秒时间戳；0 = 未开始/已结束）。
+    pub deadline_ms: u64,
+    /// 你拿到的词（仅本局参赛者，观战者与大厅为 None）。
+    pub your_word: Option<String>,
+    /// 你的身份：仅在你被淘汰后或本局结束后公开；进行中存活时为 None。
+    pub your_role: Option<UndercoverRole>,
+    /// 你是否本局参赛者（中途加入的观战者为 false）。
+    pub you_are_player: bool,
+    /// 你是否仍在场（未出局）。
+    pub you_alive: bool,
+    /// 投票阶段已投的票（公开；结算后清空，最终票型见 `last_vote.votes`）。
+    pub votes: Vec<UnderVote>,
+    /// 最近一次投票结果。
+    pub last_vote: Option<UnderVoteResult>,
+    /// 当前玩家是否可以开始新一局（房主 + 等待/结算阶段 + 至少 4 人）。
+    pub can_start: bool,
+    /// 本局卧底人数（进行中为实际人数；大厅里按当前人数预估：4–5 人 1 名，6–8 人 2 名）。
+    pub undercover_count: u8,
+    /// 获胜阵营（Finished 阶段）。
+    pub winner: Option<UndercoverTeam>,
+    pub result_text: Option<String>,
+    /// 全部玩家身份（仅 Finished 阶段公开；其余阶段为空）。
+    pub roles: Vec<UnderRoleView>,
 }
 
 // ---------------------------------------------------------------------------

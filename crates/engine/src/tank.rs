@@ -359,6 +359,7 @@ impl TankGame {
             .collect();
         self.pending_outcome = Some(MatchOutcome {
             winner: winner.clone(),
+            winner_label: None,
             awards,
             detail: Some(result_text.clone()),
         });

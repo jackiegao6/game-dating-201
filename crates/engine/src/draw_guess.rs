@@ -254,6 +254,7 @@ impl DrawGuess {
                 .collect();
             self.pending_outcome = Some(MatchOutcome {
                 winner: rank.first().map(|(p, _)| p.clone()),
+                winner_label: None,
                 awards,
                 detail: rank.first().map(|(_, s)| format!("最高分 {s} 分")),
             });
