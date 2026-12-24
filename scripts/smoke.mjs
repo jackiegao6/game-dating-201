@@ -1,8 +1,10 @@
 // 端到端冒烟测试：对真实运行中的 party-server 跑一遍
 //   五子棋：建房 → 加入 → 落子 → 断线 → 凭 token 重连恢复 → 五连判胜 → 再来一局换色
 //   你画我猜：3 人开局 → 选词 → 画笔同步 → 猜错/猜中计分 → 公布答案
-//   坦克大战：2 人开局 → 约 30Hz 实时帧 → 移动/停住/开火 → 中途加入观战 → 离开判胜停帧
-//   用户/积分/战绩：昵称唯一登录与 token 登录、对局积分结算与跨游戏累计、战绩列表
+//   坦克大战：2 人开局 → 规则设置（模式/击杀目标/地图）→ 约 30Hz 实时帧 → 移动/停住/开火 → 观战 → 离开判胜停帧
+//   你画我猜：词库档位（简单=两字词）+ "/" 开头纯聊天不记入猜词
+//   用户/积分/战绩：昵称唯一登录与 token 登录、对局积分结算与跨游戏累计、战绩与积分榜/个人战绩
+//   同账号多标签页：新连接接管座位，旧连接收到 4001 关闭码（不再自动重连）
 //   错误路径：不存在的房间码
 // 用法：先启动服务端（默认 http://127.0.0.1:3000），再 `node scripts/smoke.mjs`
 // 环境变量：BASE_URL 覆盖服务地址（默认 http://127.0.0.1:3000）
@@ -37,7 +39,12 @@ class Client {
       this.msgs.push(m);
       this.pump();
     });
-    this.closed = new Promise((resolve) => this.ws.addEventListener('close', () => resolve()));
+    this.closed = new Promise((resolve) =>
+      this.ws.addEventListener('close', (ev) => {
+        this.closeInfo = { code: ev.code, reason: ev.reason };
+        resolve(ev);
+      })
+    );
   }
 
   pump() {
@@ -55,7 +62,7 @@ class Client {
     }
   }
 
-  waitFor(pred, label = '', timeout = 8000) {
+  waitFor(pred, label = '', timeout = 12000) {
     return new Promise((resolve, reject) => {
       const w = { pred, resolve, reject, label };
       const last = this.msgs[this.msgs.length - 1];
@@ -766,6 +773,21 @@ async function testTank() {
   const p2Lobby = (await p2.waitState((s) => s.game.kind === 'tank' && s.players.length === 2, '乙进入大厅')).state;
   ok(p2Lobby.game.can_start === false, '非房主不能开始');
 
+  // 规则设置：默认 3 条命淘汰 / 目标 5 杀 / 随机地图；非房主被拒，房主修改同步双方并写日志
+  ok(ready.game.mode === 'elimination' && ready.game.kill_target === 5 && ready.game.map_setting === 0, '默认规则：3 条命淘汰 · 目标 5 杀 · 随机地图');
+  ok(ready.game.can_config === true && p2Lobby.game.can_config === false, '只有房主能改规则（can_config）');
+  p2.action({ type: 'set_tank_rules', mode: 'kills', kill_target: 3, map: 2 });
+  await p2.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主改规则被拒');
+  host.action({ type: 'set_tank_rules', mode: 'kills', kill_target: 3, map: 2 });
+  const ruled = (await host.waitState((s) => s.game.mode === 'kills' && s.game.kill_target === 3 && s.game.map_setting === 2, '房主设置规则生效')).state;
+  ok(ruled.log.some((l) => l.text.includes('先到 3 杀') && l.text.includes('地图 2')), '日志记录坦克规则变更');
+  await p2.waitState((s) => s.game.mode === 'kills' && s.game.kill_target === 3 && s.game.map_setting === 2, '对手也看到规则变更');
+  ok(true, '非房主被拒、房主修改规则同步双方');
+  // 改回默认淘汰模式（后续断言按 3 条命淘汰验证）
+  host.action({ type: 'set_tank_rules', mode: 'elimination', kill_target: 5, map: 0 });
+  const ruledBack = (await host.waitState((s) => s.game.mode === 'elimination' && s.game.kill_target === 5 && s.game.map_setting === 0, '规则改回默认')).state;
+  ok(ruledBack.log.some((l) => l.text.includes('每人 3 条命淘汰') && l.text.includes('随机地图')), '日志记录改回淘汰模式');
+
   // 非房主开局被拒、房主开局成功
   p2.action({ type: 'start' });
   await p2.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主开局被拒');
@@ -774,12 +796,20 @@ async function testTank() {
   const g = started.game;
   ok(g.tanks.length === 2 && g.tanks.every((t) => t.lives === 3 && t.alive), '开局 2 辆坦克，各 3 条命');
   ok(g.tanks.every((t) => t.invulnerable === true), '开局处于出生保护');
+  ok(g.mode === 'elimination' && g.kill_target === 5 && g.map_setting === 0, '对局视图带当前规则');
   const span = g.deadline_ms - started.now_ms;
   ok(span > 170_000 && span <= 180_000, `总限时 3 分钟（剩余 ${Math.round(span / 1000)}s）`);
   ok(g.you_are_player === true && g.can_start === false, '房主视角：参战中且不可重复开始');
   ok(new Set(g.tanks.map((t) => t.player)).size === 2 && g.tanks.some((t) => t.player === host.playerId), '两辆坦克分属两人');
   const st2 = (await p2.waitState((s) => s.game.phase === 'playing' && s.game.tanks.length === 2, '乙看到开局')).state;
   ok(st2.game.you_are_player === true, '乙也是参战者');
+  // 对局中房主也不能改规则（用轮询查历史消息，避免被 30Hz 实时帧挤掉最新消息）
+  host.action({ type: 'set_tank_rules', mode: 'kills', kill_target: 3, map: 0 });
+  await until(
+    () => host.msgs.some((m) => m.type === 'error' && m.code === 'wrong_phase'),
+    '对局中改规则被拒'
+  );
+  ok(true, '对局中改规则被拒（wrong_phase）');
 
   // 实时帧：约 30Hz、seq 严格递增、帧里有双方坦克
   let frames = [];
@@ -1009,7 +1039,28 @@ async function testUsersMatches() {
   ok(ml2.matches[0].game === 'tank' && ml2.matches[0].winner === nameA, '最新战绩为坦克局（甲胜）');
   ok(ml2.matches[0].points.some((x) => x.name === nameA && x.points === 30), '坦克局战绩带积分 +30');
 
-  // 8) 不带 user_token 的旧路径：服务端按昵称隐式注册并在 welcome 回带凭证
+  // 8) 积分榜与个人战绩
+  a.send({ type: 'list_leaderboard' });
+  const board = await a.waitFor((m) => m.type === 'leaderboard', '积分榜');
+  ok(Array.isArray(board.entries) && board.entries.length > 0, '积分榜返回条目');
+  ok(board.entries.every((e, i) => i === 0 || board.entries[i - 1].points >= e.points), '积分榜按积分从高到低');
+  ok(board.entries.some((e) => e.nickname === nameA && e.points === 40), '积分榜包含甲（40 分）');
+  ok(board.entries.some((e) => e.nickname === nameB && e.points === 30), '积分榜包含乙（30 分）');
+  ok(!board.entries.some((e) => e.nickname === nameC), '0 分用户（丙）不上榜');
+  ok(board.entries.length <= 20, '积分榜最多 20 条');
+
+  a.send({ type: 'list_player_matches', nickname: nameA });
+  const pmA = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === nameA, '甲的个人战绩');
+  ok(pmA.matches.length === 2 && pmA.matches.every((x) => x.players.includes(nameA)), '甲的个人战绩为 2 局且都包含甲');
+  ok(pmA.matches[0].game === 'tank' && pmA.matches[1].game === 'gomoku', '个人战绩最新在前（坦克局 → 五子棋局）');
+  a.send({ type: 'list_player_matches', nickname: nameB });
+  const pmB = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === nameB, '乙的个人战绩');
+  ok(pmB.matches.length === 1 && pmB.matches[0].winner === nameB, '乙只有五子棋一局（胜者乙）');
+  a.send({ type: 'list_player_matches', nickname: '不存在的人' });
+  const pmNone = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === '不存在的人', '查无此人');
+  ok(pmNone.matches.length === 0, '不存在的玩家返回空战绩');
+
+  // 9) 不带 user_token 的旧路径：服务端按昵称隐式注册并在 welcome 回带凭证
   const d = new Client('U-D');
   await d.opened;
   const implicitName = `隐式${sfx}`;
@@ -1028,6 +1079,116 @@ async function testUsersMatches() {
   b.close();
   c.close();
   d.close();
+}
+
+async function testKickOtherTab() {
+  console.log('\n== 同账号多标签页：顶号（关闭码 4001） ==');
+  const sfx = Date.now().toString(36).slice(-4);
+  const name = `顶号${sfx}`;
+  const a = new Client('K-A');
+  await a.opened;
+  a.send({ type: 'login', nickname: name });
+  const la = await a.waitFor((m) => m.type === 'logged_in', '登录');
+  a.send({ type: 'create', game: 'gomoku', name, user_token: la.token });
+  const wa = await a.waitFor((m) => m.type === 'welcome', '第一个标签页建房');
+  a.room = wa.room;
+  a.playerId = wa.player_id;
+  a.token = wa.token;
+  await a.waitState((s) => s.players.length === 1, '房间就绪');
+
+  // 同一用户的新连接（另一个标签页）加入同一房间：复用原座位并顶掉旧连接
+  const b = new Client('K-B');
+  await b.opened;
+  b.send({ type: 'join', room: wa.room, name, token: null, user_token: la.token });
+  const wb = await b.waitFor((m) => m.type === 'welcome', '第二个标签页加入');
+  b.room = wa.room;
+  b.playerId = wb.player_id;
+  b.token = wb.token;
+  ok(
+    wb.resumed === true && wb.room === wa.room && wb.player_id === a.playerId,
+    '同账号新标签页接管原座位（resumed=true、同一 player_id）'
+  );
+  ok(wb.user && wb.user.id === la.user.id, 'welcome 带同一用户资料');
+  // 旧连接收到 4001 关闭帧（前端据此不再自动重连，避免两个标签页循环互踢）
+  await a.closed;
+  await until(() => a.closeInfo, '旧连接 close 事件', 3000);
+  ok(a.closeInfo.code === 4001, `被顶替的旧连接收到关闭码 4001（实际 ${a.closeInfo.code} / ${a.closeInfo.reason}）`);
+  const st = (await b.waitState((s) => s.players.length === 1 && s.you === b.playerId, '新连接座位')).state;
+  ok(st.players.length === 1 && st.players[0].id === b.playerId, '房间仍只有一个座位，新连接接管成功');
+  b.send({ type: 'ping' });
+  await b.waitFor((m) => m.type === 'pong', '新连接 ping/pong');
+  await sleep(400);
+  b.send({ type: 'ping' });
+  await b.waitFor((m) => m.type === 'pong' && b.msgs.filter((x) => x.type === 'pong').length >= 2, '新连接持续在线');
+  ok(true, '旧连接关闭后新连接稳定在线（无循环互踢）');
+
+  // 对照：凭房间 token 换连接（刷新页面）仍是 resumed 恢复，旧连接同样收到 4001
+  const c = new Client('K-C');
+  await c.opened;
+  c.send({ type: 'join', room: wa.room, name, token: b.token, user_token: la.token });
+  const wc = await c.waitFor((m) => m.type === 'welcome', '凭房间 token 恢复');
+  ok(wc.resumed === true && wc.player_id === b.playerId, '凭房间 token 恢复原座位');
+  await b.closed;
+  await until(() => b.closeInfo, '被顶替连接 close', 3000);
+  ok(b.closeInfo.code === 4001, '凭房间 token 接管时旧连接同样收到 4001');
+  c.close();
+}
+
+async function testDrawGuessLevelChat() {
+  console.log('\n== 你画我猜：词库档位 / 纯聊天 ==');
+  const h = new Client('WL-H');
+  const a = new Client('WL-A');
+  const b = new Client('WL-B');
+  await Promise.all([h.opened, a.opened, b.opened]);
+  await h.create('draw_guess', '词档主');
+  await a.join(h.room, '词档甲');
+  await b.join(h.room, '词档乙');
+  const lobby = (await h.waitState((s) => s.players.length === 3, '三人到齐')).state;
+  ok(lobby.game.word_level === 'mixed', '默认词库档位为标准（mixed）');
+
+  // 非房主不能改；房主切到简单档：日志 + 视图
+  a.action({ type: 'set_word_level', level: 'simple' });
+  await a.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主改词档被拒');
+  h.action({ type: 'set_word_level', level: 'simple' });
+  const lv = (await h.waitState((s) => s.game.word_level === 'simple', '房主切到简单档')).state;
+  ok(lv.log.some((l) => l.text.includes('简单（两字词）')), '日志记录词库档位变更');
+  await a.waitState((s) => s.game.word_level === 'simple', '猜者看到新词档');
+
+  // 开始：候选取自两字词
+  h.action({ type: 'start' });
+  const choosing = (await h.waitState((s) => s.game.phase === 'choosing', '进入选词')).state;
+  ok(Array.isArray(choosing.game.candidates) && choosing.game.candidates.length === 3, '给出 3 个候选词');
+  ok(choosing.game.candidates.every((w) => w.length === 2), `简单档候选全为两字词（${choosing.game.candidates.join(' / ')}）`);
+  // 对局中不能改词档
+  h.action({ type: 'set_word_level', level: 'hard' });
+  await h.waitFor((m) => m.type === 'error' && m.code === 'wrong_phase', '对局中改词档被拒');
+
+  // 选词进入作画
+  h.action({ type: 'pick_word', index: 0 });
+  const drawing = (await h.waitState((s) => s.game.phase === 'drawing', '开始作画')).state;
+  ok(drawing.game.word.length === 2, `简单档答案也是两字词（${drawing.game.word}）`);
+
+  // 纯聊天：/ 开头 → 进日志，不进猜词记录、不算猜错；画手也能发
+  const before = drawing.game.guesses.length;
+  a.send({ type: 'guess', text: '/画得真好' });
+  await h.waitState((s) => s.log.some((l) => l.text.includes('词档甲：画得真好')), '猜者聊天进入日志');
+  await sleep(300);
+  h.send({ type: 'guess', text: '/我慢慢画' });
+  const afterChat = (await a.waitState((s) => s.log.some((l) => l.text.includes('词档主：我慢慢画')), '画手聊天进入日志')).state;
+  ok(afterChat.game.guesses.length === before, '聊天不进入猜词记录');
+  ok(!afterChat.game.guesses.some((g) => (g.text || '').includes('画得真好')), '猜词记录不含聊天内容');
+  ok(afterChat.log.some((l) => l.text.includes('词档甲：画得真好')), '日志里有猜者与画手的聊天');
+  ok(afterChat.game.phase === 'drawing', '聊天不影响作画阶段');
+  // 对照：普通错误猜测仍进猜词记录
+  await sleep(300);
+  b.send({ type: 'guess', text: '肯定不对' });
+  const afterWrong = (await a.waitState((s) => s.game.guesses.length === before + 1, '错误猜测进入猜词记录', 4000)).state;
+  const lastGuess = afterWrong.game.guesses[afterWrong.game.guesses.length - 1];
+  ok(lastGuess.text === '肯定不对' && lastGuess.correct === false, '普通猜测仍按猜词记录');
+
+  h.close();
+  a.close();
+  b.close();
 }
 
 async function testErrors() {
@@ -1078,7 +1239,9 @@ try {
   await testWordBankNoRepeat();
   await testTimeControl();
   await testTank();
+  await testDrawGuessLevelChat();
   await testUsersMatches();
+  await testKickOtherTab();
   await testErrors();
   console.log(`\n全部通过（${passed} 项断言）`);
   process.exit(0);

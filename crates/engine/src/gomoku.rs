@@ -581,6 +581,8 @@ fn action_name(a: &GameAction) -> &'static str {
         GameAction::Rematch => "rematch",
         GameAction::PickWord { .. } => "pick_word",
         GameAction::SkipRound => "skip_round",
+        GameAction::SetWordLevel { .. } => "set_word_level",
+        GameAction::SetTankRules { .. } => "set_tank_rules",
     }
 }
 

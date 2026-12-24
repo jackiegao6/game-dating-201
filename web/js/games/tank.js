@@ -411,10 +411,11 @@ export function createTank(stage, ctx) {
     $overlay.hidden = false;
     if (g.phase === 'lobby') {
       const ready = host && (room?.players?.length || 0) >= 2;
+      const ruleLine = g.mode === 'kills' ? `先到 ${g.kill_target} 杀获胜 · 无限重生` : '每人 3 条命 · 最后存活获胜';
       $overlay.innerHTML = `
         <div class="tk-ov-card">
           <h2>坦克大战</h2>
-          <p>2–4 人实时对战 · 每人 3 条命 · 最后存活获胜</p>
+          <p>2–4 人实时对战 · ${esc(ruleLine)}</p>
           <p class="muted">${host ? (ready ? '人齐了，开始吧' : '至少 2 人才能开始（当前 ' + (room?.players?.length || 0) + ' 人）') : '等待房主开始对局…'}</p>
           <p class="muted tk-keys">方向键 / WASD 移动，空格 / J 开火；朝向即炮口方向</p>
           ${ready ? '<button class="btn primary tk-btn" data-tk-start type="button">开始对局</button>' : ''}
@@ -441,22 +442,78 @@ export function createTank(stage, ctx) {
     ctx.send({ type: 'action', action: { type: 'start' } });
   });
 
+  function ruleSummary(g) {
+    if (g.mode === 'kills') return `先到 ${g.kill_target} 杀获胜（被击毁后 1.5 秒重生，不扣命）`;
+    return '每人 3 条命，最后存活获胜';
+  }
+
+  function mapSettingLabel(v) {
+    return v === 1 ? '地图 1' : v === 2 ? '地图 2' : v === 3 ? '地图 3' : '随机地图';
+  }
+
+  /** 房主在大厅/结算阶段可改规则（模式 / 击杀目标 / 地图）；其他人只看到文字说明。 */
+  function rulesEditorHtml(g) {
+    if (!g.can_config) {
+      return `<p class="muted tk-hint">当前规则：${esc(ruleSummary(g))} · ${esc(mapSettingLabel(g.map_setting))}</p>`;
+    }
+    const targets = [3, 5, 7, 10, 15, 20];
+    if (!targets.includes(g.kill_target)) targets.push(g.kill_target);
+    targets.sort((a, b) => a - b);
+    const targetOpts = targets
+      .map((n) => `<option value="${n}"${n === g.kill_target ? ' selected' : ''}>先到 ${n} 杀</option>`)
+      .join('');
+    const mapOpts = [
+      [0, '随机地图'],
+      [1, '地图 1'],
+      [2, '地图 2'],
+      [3, '地图 3'],
+    ]
+      .map(([v, l]) => `<option value="${v}"${v === g.map_setting ? ' selected' : ''}>${l}</option>`)
+      .join('');
+    return `<div class="tk-rule-editor">
+      <div class="rule-row"><span class="muted">胜负模式</span>
+        <select id="tk-mode" aria-label="胜负模式">
+          <option value="elimination"${g.mode === 'elimination' ? ' selected' : ''}>每人 3 条命淘汰</option>
+          <option value="kills"${g.mode === 'kills' ? ' selected' : ''}>先到 N 杀（无限重生）</option>
+        </select>
+      </div>
+      ${g.mode === 'kills' ? `<div class="rule-row"><span class="muted">击杀目标</span><select id="tk-kills" aria-label="击杀目标">${targetOpts}</select></div>` : ''}
+      <div class="rule-row"><span class="muted">地图</span><select id="tk-map" aria-label="地图">${mapOpts}</select></div>
+      <p class="muted tk-hint" style="margin:4px 0 0">规则修改后下一局生效。</p>
+    </div>`;
+  }
+
+  // 房主改规则：三处控件任意一处变化都整组提交（未显示的击杀目标沿用当前值）
+  $panel.addEventListener('change', (ev) => {
+    const t = ev.target;
+    if (!t || !view || !['tk-mode', 'tk-kills', 'tk-map'].includes(t.id)) return;
+    const mode = $panel.querySelector('#tk-mode')?.value || view.mode;
+    const killTarget = Number($panel.querySelector('#tk-kills')?.value || view.kill_target);
+    const map = Number($panel.querySelector('#tk-map')?.value ?? view.map_setting);
+    ctx.send({ type: 'action', action: { type: 'set_tank_rules', mode, kill_target: killTarget, map } });
+  });
+
   function renderPanel(g) {
     if (g.phase === 'lobby') {
       $panel.innerHTML = `<h3>怎么玩</h3>
-        <p class="muted tk-hint">每人 3 条命，被炮弹击中就掉一条命，掉光就被淘汰；重生后有 2 秒无敌。最后还活着的坦克获胜。</p>
-        <p class="muted tk-hint">砖墙能被炮弹打碎，钢墙不能；场地限时 3 分钟，到点按剩余命数、再按击毁数判定。</p>
-        <p class="muted tk-hint">方向键 / WASD 移动（朝向即炮口），空格 / J 开火；手机用屏幕下方虚拟按键。</p>`;
+        <p class="muted tk-hint">${esc(ruleSummary(g))}。</p>
+        <p class="muted tk-hint">砖墙能被炮弹打碎，钢墙不能；场地限时 3 分钟，到点按规则判定。</p>
+        <p class="muted tk-hint">方向键 / WASD 移动（朝向即炮口），空格 / J 开火；手机用屏幕下方虚拟按键。</p>
+        ${rulesEditorHtml(g)}`;
       return;
     }
     if (g.phase === 'playing') {
+      const hint = g.mode === 'kills'
+        ? (g.you_are_player ? `你已参战：先完成 ${g.kill_target} 次击毁就赢了。` : '本局你是观战，下一局开始前加入即可参战。')
+        : (g.you_are_player ? '你已参战：打光对手的 3 条命就赢了。' : '本局你是观战，下一局开始前加入即可参战。');
       $panel.innerHTML = `<h3>对局中</h3>
-        <p class="muted tk-hint">${g.you_are_player ? '你已参战：打光对手的 3 条命就赢了。' : '本局你是观战，下一局开始前加入即可参战。'}</p>
+        <p class="muted tk-hint">${esc(hint)}</p>
         <p class="muted tk-hint">方向键 / WASD 移动，空格 / J 开火；回到本页按方向键即可操作。</p>`;
       return;
     }
     $panel.innerHTML = `<h3>本局结束</h3>
-      <p class="muted tk-hint">房主可以直接点「再来一局」重置地图、命数与击毁数重新开打。</p>`;
+      <p class="muted tk-hint">房主可以直接点「再来一局」重置地图、命数与击毁数重新开打。</p>
+      ${rulesEditorHtml(g)}`;
   }
 
   function tintOf(pid) {
@@ -466,6 +523,8 @@ export function createTank(stage, ctx) {
   function renderBoard(tanks) {
     if (!view) return;
     const list = view.tanks || [];
+    const killsMode = view.mode === 'kills';
+    const target = view.kill_target || 5;
     $board.innerHTML = list
       .map((vt) => {
         const t = (tanks || []).find((x) => x.player === vt.player) || vt;
@@ -487,8 +546,8 @@ export function createTank(stage, ctx) {
         return `<div class="tk-row ${cls}">
           <span class="tk-dot" style="background:${tintOf(t.player)}"></span>
           <span class="tk-name">${esc(ctx.nameOf(t.player))}</span>
-          <span class="tk-lives">${'♥'.repeat(Math.max(0, t.lives))}${'♡'.repeat(Math.max(0, 3 - t.lives))}</span>
-          <span class="tk-kills">击毁 ${t.kills}</span>
+          <span class="tk-lives">${killsMode ? '∞' : '♥'.repeat(Math.max(0, t.lives)) + '♡'.repeat(Math.max(0, 3 - t.lives))}</span>
+          <span class="tk-kills">${killsMode ? `击毁 ${t.kills} / ${target}` : `击毁 ${t.kills}`}</span>
           <span class="tk-state">${esc(state)}</span>
         </div>`;
       })
@@ -510,7 +569,11 @@ export function createTank(stage, ctx) {
     // 自己状态简报
     if (view && view.phase === 'playing') {
       const own = (tanks || []).find((t) => t.player === ctx.me());
-      const scoreText = own ? `你：${own.lives} 命 · 击毁 ${own.kills}` : '';
+      const scoreText = !own
+        ? ''
+        : view.mode === 'kills'
+          ? `你：击毁 ${own.kills} / ${view.kill_target}${own.alive ? '' : ' · 重生中'}`
+          : `你：${own.lives} 命 · 击毁 ${own.kills}`;
       if ($hudScore.textContent !== scoreText) $hudScore.textContent = scoreText;
     } else if ($hudScore.textContent) {
       $hudScore.textContent = '';

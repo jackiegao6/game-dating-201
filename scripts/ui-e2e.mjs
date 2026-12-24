@@ -3,7 +3,8 @@
 //       2) 启动无头 Chrome：chrome --headless=new --remote-debugging-port=9333 --user-data-dir=F:/tmp/chrome-e2e about:blank
 // 运行：node scripts/ui-e2e.mjs
 // 覆盖：首页创建 → 加入 → 五子棋点击落子/胜负/刷新重连/再来一局换色；你画我猜 3 人开局/选词/画板同步/猜词计分/公布答案；
-//       公开房间/密码/快速加入；坦克大战键盘移动/开火/画布渲染/离开结算；记住用户/积分组件/最近战绩。
+//       公开房间/密码/快速加入；坦克大战键盘移动/开火/画布渲染/离开结算；记住用户/积分组件/排行榜/个人战绩/最近战绩；
+//       同账号第二标签页接管（旧页退出不重连）；坦克规则设置（淘汰 ↔ 先到 N 杀、地图）；词库档位/纯聊天/保存画作 PNG。
 
 const CDP_HTTP = process.env.CDP_HTTP || 'http://127.0.0.1:9333';
 const APP = process.env.BASE_URL || 'http://127.0.0.1:3100';
@@ -954,6 +955,47 @@ async function testUserPointsUi() {
   ok(mr.includes('+10') && mr.includes('+30'), '最近战绩展示每人本局积分');
   ok(/\d{2}:\d{2}/.test(mr), '最近战绩带时间');
 
+  // 积分榜：按积分降序、只列有积分的用户；点击榜单上的玩家查看其个人战绩
+  await p1.wait(`document.querySelectorAll('#leaderboard-list .lb-row').length > 0`, '首页出现积分榜');
+  const lbRows = await p1.eval(
+    `[...document.querySelectorAll('#leaderboard-list .lb-row')].map((r) => ({ name: r.querySelector('.player-link')?.textContent.trim() || '', pts: Number(r.querySelector('.pb-num')?.textContent || 0) }))`
+  );
+  ok(
+    lbRows.length <= 20 && lbRows.every((r, i) => i === 0 || lbRows[i - 1].pts >= r.pts),
+    `积分榜按积分降序（${lbRows.slice(0, 3).map((r) => r.name + ' ' + r.pts).join(' / ')}…）`
+  );
+  ok(lbRows.length > 0, '积分榜非空');
+  ok(lbRows.every((r) => r.pts > 0), '积分榜不列 0 分用户');
+  // 若甲（10 分）与乙（30 分）都在榜，验证按积分降序（榜满 20 时低分可能不上榜，不作硬性要求）
+  const rankB = lbRows.findIndex((r) => r.name === nameB && r.pts === 30);
+  const rankA = lbRows.findIndex((r) => r.name === nameA && r.pts === 10);
+  if (rankB >= 0 && rankA >= 0) ok(rankB < rankA, '积分榜中乙（30）排在甲（10）前面');
+  // 点击积分榜第一名的玩家 → 弹出个人战绩面板
+  const topName = lbRows[0].name;
+  await p1.eval(`document.querySelector('#leaderboard-list .player-link')?.click()`);
+  await p1.wait(
+    `!!document.querySelector('#player-panel') && document.querySelector('#player-panel').innerText.includes(${JSON.stringify(topName)})`,
+    '点击积分榜玩家弹出个人战绩面板'
+  );
+  await p1.eval(`document.querySelector('#player-panel-close').click()`);
+  ok((await p1.eval(`!document.querySelector('#player-panel')`)) === true, '关闭个人战绩面板');
+  // 再从最近战绩里点乙的昵称 → 面板列出本局（含玩家与胜者）
+  await p1.eval(`(() => {
+    const rows = [...document.querySelectorAll('#matches-list .match-row')];
+    const hit = rows.find((r) => r.innerText.includes(${JSON.stringify(room)}));
+    const btn = hit && [...hit.querySelectorAll('.player-link')].find((b) => b.textContent.trim() === ${JSON.stringify(nameB)});
+    if (btn) btn.click();
+    return !!btn;
+  })()`);
+  await p1.wait(
+    `[...document.querySelectorAll('#player-matches .match-row')].some((r) => r.innerText.includes(${JSON.stringify(room)}))`,
+    '个人战绩面板列出该玩家参与的对局'
+  );
+  const pmTxt = await p1.eval(`document.querySelector('#player-matches').innerText.replace(/\\s+/g, ' ')`);
+  ok(pmTxt.includes(nameA) && pmTxt.includes(nameB) && pmTxt.includes('胜者'), `个人战绩行展示玩家与胜者：${pmTxt}`);
+  await p1.eval(`document.querySelector('#player-panel-close').click()`);
+  ok((await p1.eval(`!document.querySelector('#player-panel')`)) === true, '再次关闭个人战绩面板');
+
   // 切换账号：清掉记住的用户；再输入已存在的昵称 → 回到同一账户（积分 10 还在）
   await p1.eval(`document.querySelector('#switch-user').click()`);
   await p1.wait(
@@ -982,12 +1024,254 @@ async function testUserPointsUi() {
   p2.close();
 }
 
+async function testKickOtherTabUi() {
+  console.log('\n== 浏览器 · 同账号第二标签页接管房间（旧页退出） ==');
+  const sfx = Date.now().toString(36).slice(-3);
+  const name = `接管${sfx}`;
+  const p1 = await Page.open(APP + '/');
+  await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（接管用例）');
+  await p1.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
+  await p1.send('Page.reload');
+  await p1.wait(
+    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
+    '清缓存后未登录'
+  );
+  await setInput(p1, '#name-input', name);
+  await p1.eval(`document.querySelector('[data-create="gomoku"]').click()`);
+  const room = await p1.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '旧标签页建房'
+  );
+  await p1.wait(`!!document.querySelector('#gm-canvas') && ${txt('#gm-status')}.includes('等待另一位玩家')`, '旧标签页进入等待');
+
+  // 第二个标签页：同一浏览器（共享 localStorage 的同一用户）打开房间链接，以同一账号加入 → 接管原座位
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '第二标签页加入页');
+  ok((await p2.eval(`document.querySelector('#join-name').value`)) === name, '第二标签页自动带出同一昵称');
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('#gm-canvas') && ${txt('#room-code')} === ${JSON.stringify(room)}`, '第二标签页接管并进入房间');
+  await p2.wait(`${txt('#gm-status')}.includes('等待另一位玩家') && document.querySelectorAll('#players .chip').length === 1`, '第二标签页是原座位（仍只有 1 名玩家）');
+
+  // 旧标签页：连接被顶替（关闭码 4001）→ 回到首页并提示，不自动重连
+  await p1.wait(`!!document.querySelector('#name-input') && !document.querySelector('#gm-canvas')`, '旧标签页退出房间回到首页');
+  const toastTxt = await p1.eval(`${txt('#toast')}`);
+  ok(toastTxt.includes('另一个标签页'), `旧标签页提示已被另一标签页接管：${toastTxt}`);
+  await sleep(900);
+  ok(
+    (await p1.eval(`!!document.querySelector('#name-input') && !document.querySelector('#gm-canvas') && location.pathname === '/'`)) === true,
+    '旧标签页停在首页不自动重连（无循环互踢）'
+  );
+  await sleep(500);
+  ok(
+    (await p2.eval(`!!document.querySelector('#gm-canvas') && ${txt('#room-code')} === ${JSON.stringify(room)}`)) === true,
+    '新标签页稳定留在房间'
+  );
+  ok(p1.errors.length === 0, `旧标签页无 JS 异常${p1.errors.length ? ': ' + p1.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `新标签页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  p1.close();
+  p2.close();
+}
+
+async function testTankRulesUi() {
+  console.log('\n== 浏览器 · 坦克大战规则设置（模式 / 击杀目标 / 地图） ==');
+  const sfx = Date.now().toString(36).slice(-3);
+  const p1 = await Page.open(APP + '/');
+  await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（坦克规则）');
+  await p1.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
+  await p1.send('Page.reload');
+  await p1.wait(
+    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
+    '清缓存后未登录（坦克规则）'
+  );
+  await setInput(p1, '#name-input', `规则主${sfx}`);
+  await p1.eval(`document.querySelector('[data-create="tank"]').click()`);
+  const room = await p1.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '创建坦克房'
+  );
+  await p1.wait(`!!document.querySelector('#tk-mode') && document.querySelector('#tk-mode').value === 'elimination'`, '房主大厅看到规则控件（默认淘汰模式）');
+  ok((await p1.eval(`document.querySelector('#tk-kills') === null`)) === true, '淘汰模式不显示击杀目标选择器');
+
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '加入页（坦克规则）');
+  await setInput(p2, '#join-name', `规则客${sfx}`);
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('#tk-canvas') && document.querySelector('#tk-wrap').dataset.phase === 'lobby'`, '乙进入坦克房大厅');
+  ok((await p2.eval(`!!document.querySelector('#tk-mode')`)) === false, '非房主看不到规则控件');
+  ok(
+    (await p2.eval(`document.querySelector('#tk-panel').innerText.includes('当前规则') && document.querySelector('#tk-panel').innerText.includes('每人 3 条命')`)) === true,
+    '非房主只看到当前规则说明'
+  );
+  await p1.wait(`!!document.querySelector('#tk-overlay [data-tk-start]')`, '房主可开始');
+
+  // 房主切到「先到 N 杀」→ 出现击杀目标选择器；目标 3、地图 2
+  await setSelect(p1, '#tk-mode', 'kills');
+  await p1.wait(`!!document.querySelector('#tk-kills')`, '切到击杀模式后出现击杀目标选择器');
+  await p1.wait(`document.querySelector('#tk-overlay').innerText.includes('先到 5 杀')`, '浮层文案显示先到 5 杀');
+  await setSelect(p1, '#tk-kills', '3');
+  await p1.wait(`document.querySelector('#tk-panel').innerText.includes('先到 3 杀')`, '击杀目标改为 3 杀');
+  await setSelect(p1, '#tk-map', '2');
+  await p1.wait(`document.querySelector('#tk-map').value === '2'`, '地图改为地图 2');
+  await p2.wait(`document.querySelector('#tk-panel').innerText.includes('先到 3 杀') && document.querySelector('#tk-panel').innerText.includes('地图 2')`, '乙看到新规则');
+  await p1.wait(`document.querySelector('#log').innerText.includes('先到 3 杀') && document.querySelector('#log').innerText.includes('地图 2')`, '日志记录规则变更');
+
+  // 开局：双方面板 / HUD / 名单显示击杀模式
+  await p1.send('Page.bringToFront');
+  await sleep(100);
+  await p1.eval(`document.querySelector('#tk-overlay [data-tk-start]').click()`);
+  await p1.wait(`document.querySelector('#tk-wrap').dataset.phase === 'playing'`, '甲进入对局');
+  await p2.wait(`document.querySelector('#tk-wrap').dataset.phase === 'playing'`, '乙进入对局');
+  await p1.wait(`document.querySelector('#tk-score')?.textContent.includes('击毁 0 / 3')`, 'HUD 显示击杀进度 0 / 3');
+  await p1.wait(`document.querySelector('#tk-board').innerText.includes('击毁 0 / 3')`, '名单显示击毁进度');
+  ok((await p1.eval(`document.querySelector('#tk-board').innerText.includes('∞')`)) === true, '击杀模式命数显示 ∞');
+  ok((await p1.eval(`document.querySelector('#tk-panel').innerText.includes('先完成 3 次击毁')`)) === true, '对局面板提示先完成 3 次击毁');
+  ok((await p1.eval(`!!document.querySelector('#tk-mode')`)) === false, '对局中房主也看不到规则控件');
+
+  // 乙离开 → 甲胜；结算后房主仍可改规则且保持击杀模式
+  await p2.eval(`document.querySelector('#leave-btn').click()`);
+  await p1.wait(`document.querySelector('#tk-wrap').dataset.phase === 'finished'`, '对局结束');
+  await p1.wait(`document.querySelector('#tk-overlay').hidden === false && ${txt('#tk-overlay')}.includes('你赢了')`, '结算浮层显示你赢了');
+  ok((await p1.eval(`${txt('#tk-overlay')}.includes('离场')`)) === true, '击杀模式结算文案');
+  await p1.wait(`!!document.querySelector('#tk-mode') && document.querySelector('#tk-mode').value === 'kills'`, '结算后房主仍可改规则且保持击杀模式');
+  ok((await p1.eval(`document.querySelector('#tk-kills')?.value`)) === '3', '击杀目标保持 3');
+  ok(p1.errors.length === 0, `坦克规则房主页无 JS 异常${p1.errors.length ? ': ' + p1.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `坦克规则客页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  p1.close();
+  p2.close();
+}
+
+async function testDrawGuessSaveUi() {
+  console.log('\n== 浏览器 · 你画我猜：词库档位 / 纯聊天 / 保存画作 ==');
+  const sfx = Date.now().toString(36).slice(-3);
+  const host = await Page.open(APP + '/');
+  await host.wait(`!!document.querySelector('#name-input')`, '首页加载（保存画作）');
+  await host.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
+  await host.send('Page.reload');
+  await host.wait(
+    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
+    '清缓存后未登录（保存画作）'
+  );
+  await setInput(host, '#name-input', `画档主${sfx}`);
+  await host.eval(`document.querySelector('[data-create="draw_guess"]').click()`);
+  const room = await host.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '创建你画我猜房'
+  );
+  await host.wait(`!!document.querySelector('.dg') && !!document.querySelector('#dg-level')`, '房主大厅有词库难度选择器');
+
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '加入页（猜者一）');
+  await setInput(p2, '#join-name', `画档甲${sfx}`);
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('.dg')`, '猜者一进入');
+
+  const p3 = await Page.open(`${APP}/r/${room}`);
+  await p3.wait(`!!document.querySelector('#join-name')`, '加入页（猜者二）');
+  await setInput(p3, '#join-name', `画档乙${sfx}`);
+  await p3.eval(`document.querySelector('#join-go').click()`);
+  await p3.wait(`!!document.querySelector('.dg')`, '猜者二进入');
+  await host.wait(`!!document.querySelector('#dg-word button[data-start]')`, '房主看到开始按钮');
+
+  // 词库档位：猜者无选择器只见文案；房主改简单档（两字词）；轮数设为 1 轮
+  ok((await p2.eval(`!!document.querySelector('#dg-level')`)) === false, '非房主看不到词库选择器');
+  ok((await p2.eval(`document.querySelector('#dg-word').innerText.includes('标准（全部词库）')`)) === true, '默认词库文案为标准');
+  await setSelect(host, '#dg-level', 'simple');
+  await host.wait(`document.querySelector('#log').innerText.includes('简单（两字词）')`, '日志记录词库档位变更');
+  await p2.wait(`document.querySelector('#dg-word').innerText.includes('词库难度：简单（两字词）')`, '猜者看到新词库档位');
+  await setSelect(host, '#dg-rounds', '1');
+  await host.wait(`document.querySelector('#log').innerText.includes('共 1 轮')`, '设为 1 轮');
+
+  await host.eval(`document.querySelector('#dg-word button[data-start]').click()`);
+  await host.wait(`document.querySelectorAll('.cand-btn').length === 3`, '画手看到 3 个候选词');
+  const cands = await host.eval(`[...document.querySelectorAll('.cand-btn')].map((b) => b.textContent.trim())`);
+  ok(cands.every((w) => w.length === 2), `简单档候选全为两字词（${cands.join(' / ')}）`);
+  await host.eval(`document.querySelector('.cand-btn').click()`);
+  await host.wait(`document.querySelector('#dg-word .w') && !document.querySelector('.cand-btn')`, '选词后显示题目');
+  const word = (await host.eval(`${txt('#dg-word .w')}`)).trim();
+  ok(word.length === 2, `简单档答案为两字词（${word}）`);
+  await host.wait(`getComputedStyle(document.querySelector('#dg-tools')).display !== 'none'`, '画手看到画图工具');
+
+  // 画手作画时也能用 "/" 发纯聊天：进日志、不进猜词记录
+  ok((await host.eval(`document.querySelector('#chat-input').disabled`)) === false, '画手作画时输入框可用（可发 / 聊天）');
+  ok(await submitGuess(host, '/大家加油'), '画手发送 / 聊天');
+  await p2.wait(`document.querySelector('#log').innerText.includes('大家加油')`, '聊天进入事件日志');
+  ok((await p2.eval(`document.querySelector('#dg-feed').innerText`)).includes('还没有人猜'), '聊天不进入猜词记录');
+  ok((await p2.eval(`document.querySelector('#chat-input').placeholder.includes('/')`)) === true, '猜者输入框提示 / 开头为聊天');
+
+  // 画出一笔
+  await host.eval(`(() => {
+    const cv = document.querySelector('#dg-canvas');
+    const rect = cv.getBoundingClientRect();
+    const mk = (type, fx, fy) => new PointerEvent(type, {
+      clientX: rect.left + fx * rect.width, clientY: rect.top + fy * rect.height,
+      bubbles: true, pointerId: 7, pointerType: 'mouse', isPrimary: true, button: 0,
+    });
+    cv.dispatchEvent(mk('pointerdown', 0.2, 0.3));
+    for (let i = 1; i <= 16; i++) cv.dispatchEvent(mk('pointermove', 0.2 + i * 0.03, 0.3 + Math.sin(i / 2.5) * 0.12));
+    cv.dispatchEvent(mk('pointerup', 0.68, 0.3));
+    return true;
+  })()`);
+  await sleep(350);
+
+  // 画手跳过本轮 → 公布阶段（1 轮，5 秒后结算）
+  await host.eval(`window.confirm = () => true; document.querySelector('#dg-tools [data-act="skip"]').click(); 1`);
+  await p2.wait(`!!document.querySelector('#dg-save')`, '公布阶段出现「保存画作」按钮');
+  await host.wait(`!!document.querySelector('#dg-save')`, '画手也有「保存画作」按钮');
+  await p2.wait(`document.querySelector('#dg-word .w')?.textContent.trim() === ${JSON.stringify(word)}`, '公布答案');
+
+  // 猜者页点击保存：阻止真实下载，检查导出的 PNG（文件名 / 尺寸 / 画作像素）
+  const saved = await p2.eval(`(async () => {
+    window.__origAClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {};
+    document.querySelector('#dg-save').click();
+    HTMLAnchorElement.prototype.click = window.__origAClick;
+    const s = window.__dgLastSave;
+    if (!s) return null;
+    const img = await new Promise((resolve, reject) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = reject; im.src = s.dataUrl; });
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let nonWhite = 0;
+    for (let i = 0; i < d.length; i += 4) { if (d[i] < 230 || d[i + 1] < 230 || d[i + 2] < 230) nonWhite++; }
+    return { filename: s.filename, width: s.width, height: s.height, prefix: s.dataUrl.slice(0, 22), nonWhite, word: s.word };
+  })()`);
+  ok(!!saved && saved.prefix === 'data:image/png;base64,', '导出的是 PNG dataURL');
+  ok(saved.filename.startsWith('你画我猜-') && saved.filename.includes(word) && saved.filename.endsWith('.png'), `导出文件名含答案：${saved.filename}`);
+  ok(saved.width === 960 && saved.height > 520, `导出尺寸 960 宽并含底部脚注（${saved.width}×${saved.height}）`);
+  ok(saved.nonWhite > 200, `导出图片包含画作与脚注像素（非白像素 ${saved.nonWhite}）`);
+  ok(saved.word === word, '导出记录带本轮答案');
+
+  // 1 轮 → 公布 5 秒后结算；结算页仍能保存（此时答案来自留存的上一轮画作）
+  await p2.wait(`!!document.querySelector('#dg-word .rank-row')`, '进入结算页', 9000);
+  ok((await p2.eval(`!!document.querySelector('#dg-save')`)) === true, '结算页仍有「保存画作」按钮');
+  const saved2 = await p2.eval(`(() => {
+    window.__origAClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {};
+    document.querySelector('#dg-save').click();
+    HTMLAnchorElement.prototype.click = window.__origAClick;
+    const s = window.__dgLastSave;
+    return { filename: s.filename, word: s.word, hasImage: s.dataUrl.length > 5000 };
+  })()`);
+  ok(saved2.filename.includes(word) && saved2.word === word, `结算页保存的画作用留存的答案命名（${saved2.filename}）`);
+  ok(saved2.hasImage, '结算页导出的 PNG 仍有内容');
+
+  ok(host.errors.length === 0, `画手页无 JS 异常${host.errors.length ? ': ' + host.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `猜者一页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  ok(p3.errors.length === 0, `猜者二页无 JS 异常${p3.errors.length ? ': ' + p3.errors.join(' | ') : ''}`);
+  host.close();
+  p2.close();
+  p3.close();
+}
+
 try {
   await testGomokuUi();
   await testDrawGuessUi();
   await testRoomsUi();
   await testTankUi();
   await testUserPointsUi();
+  await testKickOtherTabUi();
+  await testTankRulesUi();
+  await testDrawGuessSaveUi();
   console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

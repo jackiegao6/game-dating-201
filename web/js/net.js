@@ -7,10 +7,12 @@ const PONG_TIMEOUT_MS = 10000;
 const WATCHDOG_MS = 5000;
 
 export class Connection {
-  constructor({ onMessage, onStatus, onOpen }) {
+  constructor({ onMessage, onStatus, onOpen, onKicked }) {
     this.onMessage = onMessage;
     this.onStatus = onStatus;
     this.onOpen = onOpen;
+    // 关闭码 4001：被同一账号的另一个连接顶替（服务端不会再让本连接占座），不自动重连
+    this.onKicked = onKicked;
     this.ws = null;
     this.timer = null;
     this.attempt = 0;
@@ -65,10 +67,17 @@ export class Connection {
       }
       this.onMessage && this.onMessage(msg);
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      const code = ev && typeof ev.code === 'number' ? ev.code : 0;
       this.onStatus && this.onStatus('closed');
+      if (code === 4001) {
+        // 被同账号的另一个连接顶替：停止自动重连，交给上层退出房间并提示（避免两个标签页互相顶号循环）
+        this.intentional = true;
+        this.onKicked && this.onKicked();
+        return;
+      }
       if (!this.intentional) this.scheduleReconnect();
     };
     ws.onerror = () => {};

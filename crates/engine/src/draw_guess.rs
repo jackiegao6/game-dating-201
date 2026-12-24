@@ -39,6 +39,8 @@ pub struct DrawGuess {
     max_rounds: u32,
     /// 轮数设置：0 = 每人画一次，1–5 固定轮数（房主在等待/结束后可改，下一局生效）。
     rounds_setting: u8,
+    /// 词库难度：简单 = 两字词；标准 = 全部；进阶 = 三字 / 四字词（下一局生效）。
+    word_level: WordLevel,
     /// 本轮参与者（含画手），每轮开始时刷新为房间当前玩家。
     order: Vec<PlayerId>,
     drawer: Option<PlayerId>,
@@ -73,6 +75,7 @@ impl DrawGuess {
             round: 0,
             max_rounds: MAX_ROUNDS,
             rounds_setting: MAX_ROUNDS as u8,
+            word_level: WordLevel::Mixed,
             order: Vec::new(),
             drawer: None,
             next_drawer: None,
@@ -132,15 +135,17 @@ impl DrawGuess {
     }
 
     /// 从词库里挑 `n` 个本局还没出现过的词；候选一经展示就记为已用。
+    /// 只从当前词库档位允许的词里抽（两字词 / 全部 / 三字及以上）。
     /// 词库快被掏空（理论上仅有极小词库才会发生）时清空记录重新开始。
     fn pick_candidates(&mut self, n: usize) -> Vec<String> {
         let words: &[&'static str] = &WORDS;
+        let level = self.word_level;
         let mut avail: Vec<usize> = (0..words.len())
-            .filter(|&i| !self.used_words.get(i).copied().unwrap_or(false))
+            .filter(|&i| !self.used_words.get(i).copied().unwrap_or(false) && level_allows(level, words[i]))
             .collect();
         if avail.len() < n {
             self.used_words.clear();
-            avail = (0..words.len()).collect();
+            avail = (0..words.len()).filter(|&i| level_allows(level, words[i])).collect();
         }
         if self.used_words.len() < words.len() {
             self.used_words.resize(words.len(), false);
@@ -273,6 +278,25 @@ impl DrawGuess {
     }
 }
 
+/// 词库档位是否允许这个词（简单 = 两字；标准 = 全部；进阶 = 三字及以上）。
+fn level_allows(level: WordLevel, word: &str) -> bool {
+    let n = word.chars().count();
+    match level {
+        WordLevel::Simple => n == 2,
+        WordLevel::Mixed => true,
+        WordLevel::Hard => n >= 3,
+    }
+}
+
+/// 词库档位的中文说明（日志与前端文案一致）。
+pub fn word_level_label(level: WordLevel) -> &'static str {
+    match level {
+        WordLevel::Simple => "简单（两字词）",
+        WordLevel::Mixed => "标准（全部词库）",
+        WordLevel::Hard => "进阶（三字 / 四字词）",
+    }
+}
+
 /// 猜词归一化：只保留字母数字（含 CJK），转小写。
 pub fn normalize_guess(s: &str) -> String {
     s.chars()
@@ -373,6 +397,7 @@ impl DrawGuess {
                 self.max_rounds
             },
             rounds_setting: self.rounds_setting,
+            word_level: self.word_level,
             drawer: self.drawer.clone(),
             word,
             word_len,
@@ -491,6 +516,16 @@ impl Game for DrawGuess {
                     return Err(GameError::new("not_drawer", "只有当前画手可以跳过本轮"));
                 }
                 Ok(self.end_round(now_ms))
+            }
+            GameAction::SetWordLevel { level } => {
+                if actor != host {
+                    return Err(GameError::new("not_host", "只有房主可以设置词库难度"));
+                }
+                if !matches!(self.phase, DgPhase::Lobby | DgPhase::Finished) {
+                    return Err(GameError::new("wrong_phase", "对局进行中不能修改词库难度，下一局生效"));
+                }
+                self.word_level = level;
+                Ok(vec![format!("房主设置词库：{}", word_level_label(level))])
             }
             _ => Err(GameError::new("wrong_game", "你画我猜不支持该动作")),
         }
@@ -662,6 +697,15 @@ impl Game for DrawGuess {
     }
 
     fn guess(&mut self, actor: &PlayerId, text: &str, now_ms: u64) -> Result<Vec<String>, GameError> {
+        // 纯聊天：以 "/" 开头的内容不按猜词处理（不记入猜词记录、不计猜错、不触发首字提示），
+        // 画手 / 已猜中者 / 观战者也能发；任何阶段都允许。
+        if let Some(rest) = text.trim().strip_prefix('/') {
+            let clean: String = rest.trim().chars().filter(|c| !c.is_control()).take(MAX_CHAT_LEN).collect();
+            if clean.is_empty() {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![format!("@{actor}：{clean}")]);
+        }
         if self.phase != DgPhase::Drawing {
             return Err(GameError::new("wrong_phase", "现在不是猜词时间"));
         }
@@ -1387,5 +1431,82 @@ mod tests {
         assert_eq!(out.awards.len(), 3);
         assert!(out.detail.as_deref().unwrap_or("").contains("200"), "detail: {:?}", out.detail);
         assert!(g.take_outcome().is_none(), "只结算一次");
+    }
+
+    #[test]
+    fn word_level_filters_candidates_and_is_host_only() {
+        let seats = three();
+        let mut g = DrawGuess::new(77);
+        // 非房主不能设置
+        assert_eq!(
+            g.handle(&seats, &seats[0], &"p2".into(), GameAction::SetWordLevel { level: WordLevel::Simple }, T0).unwrap_err().code,
+            "not_host"
+        );
+        // 房主在 Lobby 设置简单档 → 日志 + 视图
+        let logs = g.handle(&seats, &seats[0], &seats[0], GameAction::SetWordLevel { level: WordLevel::Simple }, T0).unwrap();
+        assert!(logs[0].contains("简单（两字词）"), "logs: {logs:?}");
+        let GameView::DrawGuess(v) = g.view_for(&seats, &seats[0], &seats[0]) else { panic!() };
+        assert_eq!(v.word_level, WordLevel::Simple);
+        g.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        assert_eq!(g.phase(), DgPhase::Choosing);
+        assert!(!g.candidates.is_empty());
+        assert!(g.candidates.iter().all(|w| w.chars().count() == 2), "简单档只出两字词：{:?}", g.candidates);
+        // 选词进入作画后不能再改
+        g.handle(&seats, &seats[0], &"p1".into(), GameAction::PickWord { index: 0 }, T0 + 100).unwrap();
+        assert_eq!(
+            g.handle(&seats, &seats[0], &seats[0], GameAction::SetWordLevel { level: WordLevel::Hard }, T0 + 200).unwrap_err().code,
+            "wrong_phase"
+        );
+
+        // 进阶档：三字及以上
+        let mut g2 = DrawGuess::new(78);
+        g2.handle(&seats, &seats[0], &seats[0], GameAction::SetWordLevel { level: WordLevel::Hard }, T0).unwrap();
+        g2.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        assert!(g2.candidates.iter().all(|w| w.chars().count() >= 3), "进阶档只出三字及以上：{:?}", g2.candidates);
+
+        // 标准档：两字到四字都可能有
+        let mut g3 = DrawGuess::new(79);
+        g3.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        assert!(g3.candidates.iter().all(|w| (2..=4).contains(&w.chars().count())));
+
+        // 整局中途换轮也保持档位（下一轮仍是两字词）
+        let mut g4 = DrawGuess::new(80);
+        g4.handle(&seats, &seats[0], &seats[0], GameAction::SetWordLevel { level: WordLevel::Simple }, T0).unwrap();
+        g4.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        g4.handle(&seats, &seats[0], &"p1".into(), GameAction::PickWord { index: 0 }, T0 + 1_000).unwrap();
+        let dl = g4.deadline_ms;
+        g4.tick(&seats, dl + 1); // → Reveal
+        let dl = g4.deadline_ms;
+        g4.tick(&seats, dl + 1); // → 第 2 轮 Choosing
+        assert_eq!(g4.phase(), DgPhase::Choosing);
+        assert!(g4.candidates.iter().all(|w| w.chars().count() == 2), "第 2 轮候选仍是两字词：{:?}", g4.candidates);
+    }
+
+    #[test]
+    fn slash_chat_is_not_a_guess_and_never_triggers_hint() {
+        let (mut g, seats) = started();
+        choose_word(&mut g, &seats, "p1");
+        // 固定为四字答案，便于验证「猜错 6 次触发提示」不会被聊天触发
+        g.word = Some("生日蛋糕".to_string());
+        g.hint_revealed = false;
+        // 猜者与画手都能用 "/" 发纯聊天
+        let logs = g.guess(&"p2".into(), " /大家好呀 ", T0 + 1_000).unwrap();
+        assert_eq!(logs, vec!["@p2：大家好呀".to_string()]);
+        let logs_drawer = g.guess(&"p1".into(), "/我会画好的", T0 + 1_100).unwrap();
+        assert_eq!(logs_drawer, vec!["@p1：我会画好的".to_string()]);
+        for i in 0..7 {
+            g.guess(&"p3".into(), &format!("/闲聊 {i}"), T0 + 1_200 + i * 50).unwrap();
+        }
+        assert!(g.guesses.is_empty(), "聊天不进入猜词记录：{:?}", g.guesses);
+        assert!(!g.hint_revealed, "聊天不算猜错，不会触发首字提示");
+        assert!(g.guessed.is_empty());
+        assert!(g.scores.values().all(|v| *v == 0), "聊天不加分");
+        // 空聊天不产生日志也不报错
+        assert!(g.guess(&"p2".into(), "/   ", T0 + 2_000).unwrap().is_empty());
+        // 对照：普通错误猜测仍会进入记录并计数
+        g.guess(&"p2".into(), "肯定不是", T0 + 2_100).unwrap();
+        assert_eq!(g.guesses.len(), 1);
+        assert!(!g.guesses[0].correct);
+        assert_eq!(g.phase(), DgPhase::Drawing);
     }
 }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
@@ -73,7 +73,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             break;
                         }
                     }
-                    Some(OutMsg::Close) | None => {
+                    Some(OutMsg::Close(code)) => {
+                        // 带关闭码通知对端原因：4001 = 被同账号的另一个连接顶替，前端据此不再自动重连
+                        let frame = CloseFrame { code, reason: Utf8Bytes::from_static("replaced") };
+                        let _ = sink.send(Message::Close(Some(frame))).await;
+                        break;
+                    }
+                    None => {
                         let _ = sink.send(Message::Close(None)).await;
                         break;
                     }
@@ -248,6 +254,16 @@ async fn handle_text(
 
         ClientMsg::ListMatches => {
             out.send(ServerMsg::MatchList { matches: state.store.recent_matches(20) });
+        }
+
+        ClientMsg::ListLeaderboard => {
+            out.send(ServerMsg::Leaderboard { entries: state.store.leaderboard(20) });
+        }
+
+        ClientMsg::ListPlayerMatches { nickname } => {
+            let clean = sanitize_name(&nickname).unwrap_or_default();
+            let matches = if clean.is_empty() { Vec::new() } else { state.store.matches_for(&clean, 20) };
+            out.send(ServerMsg::PlayerMatches { nickname: clean, matches });
         }
 
         ClientMsg::ListRooms => {
@@ -496,7 +512,8 @@ fn resume_slot(
     let was_offline = r.players[idx].conn.is_none();
     if let Some(old) = r.players[idx].conn.take() {
         if old.id != conn_id {
-            old.out.close();
+            // 4001：座位被同一账号的新连接接管，旧连接不再自动重连
+            old.out.close(4001);
         }
     }
     r.players[idx].conn = Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None });

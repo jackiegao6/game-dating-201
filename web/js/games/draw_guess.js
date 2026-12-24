@@ -319,10 +319,14 @@ export function createDrawGuess(stage, ctx) {
   });
 
   $word.addEventListener('click', (ev) => {
-    const t = ev.target.closest('button[data-pick], button[data-start], #dg-replay');
+    const t = ev.target.closest('button[data-pick], button[data-start], #dg-replay, #dg-save');
     if (!t || !view) return;
     if (t.id === 'dg-replay') {
       replayOnCanvas(strokes);
+      return;
+    }
+    if (t.id === 'dg-save') {
+      saveArt();
       return;
     }
     if (t.dataset.pick !== undefined) {
@@ -338,8 +342,54 @@ export function createDrawGuess(stage, ctx) {
       ctx.send({ type: 'action', action: { type: 'set_guess_mode', loose: t.value === 'loose' } });
     } else if (t.id === 'dg-rounds') {
       ctx.send({ type: 'action', action: { type: 'set_rounds', rounds: Number(t.value) } });
+    } else if (t.id === 'dg-level') {
+      ctx.send({ type: 'action', action: { type: 'set_word_level', level: t.value } });
     }
   });
+
+  /** 把当前画布导出为 PNG（白底 + 画作 + 底部答案/画手脚注），触发浏览器下载。公布 / 结算阶段可用。 */
+  function saveArt() {
+    if (!view) return;
+    const src = $canvas;
+    if (!src.width || !src.height) return;
+    const word = view.word || lastArt?.word || '';
+    const drawerName = view.drawer ? ctx.nameOf(view.drawer) : '';
+    const outW = 960;
+    const outH = Math.round((outW * src.height) / src.width);
+    const footer = 52;
+    const c = document.createElement('canvas');
+    c.width = outW;
+    c.height = outH + footer;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(src, 0, 0, outW, outH);
+    g.fillStyle = '#e2e8f0';
+    g.fillRect(0, outH, outW, 1);
+    g.textBaseline = 'middle';
+    g.fillStyle = '#1e293b';
+    g.font = 'bold 24px system-ui, "Microsoft YaHei", sans-serif';
+    g.fillText(`答案：${word || '—'}  ·  画手：${drawerName || '—'}`, 24, outH + footer / 2 + 1);
+    g.textAlign = 'right';
+    g.fillStyle = '#94a3b8';
+    g.font = '16px system-ui, "Microsoft YaHei", sans-serif';
+    g.fillText('联机小游戏厅 · 你画我猜', outW - 24, outH + footer / 2 + 2);
+    const dataUrl = c.toDataURL('image/png');
+    const safeWord = (word || '画作').replace(/[\\/:*?"<>|\s]+/g, '_');
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+    const filename = `你画我猜-${safeWord}-${stamp}.png`;
+    // 记录最近一次导出（测试 / 调试用）
+    window.__dgLastSave = { filename, dataUrl, width: c.width, height: c.height, word };
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    ctx.toast('画作已保存为 PNG');
+  }
 
   // ------------------------------------------------------------------ 外部 draw 增量
   function onDraw(event) {
@@ -466,6 +516,21 @@ export function createDrawGuess(stage, ctx) {
     return `<p class="rule-text muted">每局轮数：${label}</p>`;
   }
 
+  function levelRow(g, editable) {
+    const cur = g.word_level || 'mixed';
+    if (editable) {
+      return `<div class="rule-row"><span class="muted">词库难度</span>
+        <select id="dg-level" aria-label="词库难度">
+          <option value="simple"${cur === 'simple' ? ' selected' : ''}>简单（两字词）</option>
+          <option value="mixed"${cur === 'mixed' ? ' selected' : ''}>标准（全部词库）</option>
+          <option value="hard"${cur === 'hard' ? ' selected' : ''}>进阶（三字 / 四字）</option>
+        </select>
+      </div>`;
+    }
+    const label = cur === 'simple' ? '简单（两字词）' : cur === 'hard' ? '进阶（三字 / 四字）' : '标准（全部词库）';
+    return `<p class="rule-text muted">词库难度：${label}</p>`;
+  }
+
   function isHostNow() {
     const room = ctx.view();
     return !!room && room.host === ctx.me();
@@ -483,6 +548,7 @@ export function createDrawGuess(stage, ctx) {
           <p class="muted" style="font-size:13px;margin:0 0 8px">人齐了（至少 3 人），你是房主，可以开始了。</p>
           ${ruleRow(g, true)}
           ${roundsRow(g, true)}
+          ${levelRow(g, true)}
           <button class="btn primary" data-start type="button" style="width:100%;margin-top:8px">开始你画我猜</button>`;
       } else {
         const onlineCount = (ctx.view()?.players || []).filter((p) => p.online).length;
@@ -490,7 +556,8 @@ export function createDrawGuess(stage, ctx) {
         $word.innerHTML = `<h3>等待开始</h3>
           <p class="muted" style="font-size:13px;margin:0 0 8px">等待房主 ${esc(hostName)} 开始游戏。当前 ${onlineCount} 人在线，至少 3 人；把房间链接发给朋友吧。</p>
           ${host ? ruleRow(g, true) : ruleRow(g, false)}
-          ${host ? roundsRow(g, true) : roundsRow(g, false)}`;
+          ${host ? roundsRow(g, true) : roundsRow(g, false)}
+          ${host ? levelRow(g, true) : levelRow(g, false)}`;
       }
       return;
     }
@@ -551,7 +618,10 @@ export function createDrawGuess(stage, ctx) {
         <div class="word-reveal"><div class="w">${esc(g.word || '')}</div></div>
         <h3 style="margin-top:10px">本轮得分明细</h3>
         <div class="round-detail">${rows || '<p class="muted">暂无</p>'}</div>
-        <button class="btn small" id="dg-replay" type="button" style="margin-top:8px">重播画作</button>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn small" id="dg-replay" type="button">重播画作</button>
+          <button class="btn small" id="dg-save" type="button">保存画作</button>
+        </div>
         <p class="muted" style="font-size:12px;margin:8px 0 0">马上进入下一轮…</p>`;
       return;
     }
@@ -563,7 +633,9 @@ export function createDrawGuess(stage, ctx) {
     const btn = g.can_start ? `<button class="btn primary" data-start type="button" style="width:100%;margin-top:10px">再来一局</button>` : '';
     $word.innerHTML = `<h3>最终排名</h3>${rows || '<p class="muted">暂无数据</p>'}
       ${host ? ruleRow(g, true) : ruleRow(g, false)}
-      ${host ? roundsRow(g, true) : roundsRow(g, false)}${btn}
+      ${host ? roundsRow(g, true) : roundsRow(g, false)}
+      ${host ? levelRow(g, true) : levelRow(g, false)}
+      <button class="btn small" id="dg-save" type="button" style="margin-top:8px;width:100%">保存画作</button>${btn}
       ${host ? '' : '<p class="muted" style="font-size:12px;margin:8px 0 0">等待房主开始新一局</p>'}`;
   }
 

@@ -14,7 +14,8 @@ use crate::store::Store;
 #[derive(Debug, Clone)]
 pub enum OutMsg {
     Msg(ServerMsg),
-    Close,
+    /// 服务端主动关闭连接，附带 WebSocket 关闭码（4001 = 同一账号在另一个标签页打开了该房间，被顶替）。
+    Close(u16),
 }
 
 #[derive(Debug, Clone)]
@@ -24,8 +25,8 @@ impl Outbox {
     pub fn send(&self, msg: ServerMsg) {
         let _ = self.0.try_send(OutMsg::Msg(msg));
     }
-    pub fn close(&self) {
-        let _ = self.0.try_send(OutMsg::Close);
+    pub fn close(&self, code: u16) {
+        let _ = self.0.try_send(OutMsg::Close(code));
     }
 }
 
@@ -158,31 +159,51 @@ impl Room {
     }
 
     fn settle_outcome(&mut self, outcome: MatchOutcome, now_ms: u64) {
-        let mut names: Vec<String> = Vec::new();
-        let mut point_rows: Vec<MatchPoint> = Vec::new();
-        let mut log_parts: Vec<String> = Vec::new();
+        struct Pending {
+            player: PlayerId,
+            name: String,
+            user_id: String,
+            /// 本局结束时已离开房间（积分仍记到用户账户，但不回填房间座位）
+            left: bool,
+            delta: i64,
+        }
+        let mut pending: Vec<Pending> = Vec::new();
         for award in &outcome.awards {
             // 玩家可能已在本局结束时离开房间（如五子棋中途离开判负）：从 recent_removed 里取昵称与用户
             let (name, user_id, left) = if let Some(p) = self.players.iter().find(|p| p.id == award.player) {
-                (p.name.clone(), Some(p.user_id.clone()), false)
+                (p.name.clone(), p.user_id.clone(), false)
             } else if let Some(r) = self.recent_removed.iter().find(|r| r.id == award.player) {
-                (r.name.clone(), Some(r.user_id.clone()), true)
+                (r.name.clone(), r.user_id.clone(), true)
             } else {
-                (award.player.clone(), None, false)
+                (award.player.clone(), String::new(), false)
             };
-            let total = match (&self.store, user_id.as_deref()) {
-                (Some(store), Some(uid)) if !uid.is_empty() => store.add_points(uid, award.points).unwrap_or(-1),
-                _ => -1,
-            };
-            if !left {
-                if let Some(p) = self.players.iter_mut().find(|p| p.id == award.player) {
-                    let base = p.points.saturating_add(award.points);
-                    p.points = if total >= 0 { total } else { base };
+            pending.push(Pending { player: award.player.clone(), name, user_id, left, delta: award.points });
+        }
+        // 一次事务批量加积分（避免每个玩家一次提交/刷盘），再按返回值回填座位积分
+        let updates: Vec<(String, i64)> = pending
+            .iter()
+            .filter(|p| !p.user_id.is_empty() && p.delta != 0)
+            .map(|p| (p.user_id.clone(), p.delta))
+            .collect();
+        let totals = match &self.store {
+            Some(store) if !updates.is_empty() => store.add_points_batch(&updates),
+            _ => std::collections::HashMap::new(),
+        };
+        let mut names: Vec<String> = Vec::new();
+        let mut point_rows: Vec<MatchPoint> = Vec::new();
+        let mut log_parts: Vec<String> = Vec::new();
+        for p in &pending {
+            if !p.left {
+                if let Some(slot) = self.players.iter_mut().find(|s| s.id == p.player) {
+                    slot.points = totals
+                        .get(&p.user_id)
+                        .copied()
+                        .unwrap_or_else(|| slot.points.saturating_add(p.delta));
                 }
             }
-            names.push(name.clone());
-            point_rows.push(MatchPoint { name: name.clone(), points: award.points });
-            log_parts.push(format!("{name} {:+}", award.points));
+            names.push(p.name.clone());
+            point_rows.push(MatchPoint { name: p.name.clone(), points: p.delta });
+            log_parts.push(format!("{} {:+}", p.name, p.delta));
         }
         let winner_name = outcome.winner.as_ref().and_then(|w| {
             self.players
@@ -419,7 +440,7 @@ mod tests {
     async fn draw_increment_kicks_full_client_and_still_delivers_to_fast_client() {
         let mut room = Room::new("TEST01".to_string(), Box::new(Gomoku::new()));
         let (slow, slow_tx, _slow_rx) = seat("p1", 1);
-        slow_tx.try_send(OutMsg::Close).unwrap(); // 队列容量 1，已满
+        slow_tx.try_send(OutMsg::Close(1000)).unwrap(); // 队列容量 1，已满
         let (fast, _fast_tx, mut fast_rx) = seat("p2", 8);
         let (drawer, _drawer_tx, mut drawer_rx) = seat("p3", 8);
         room.players.push(slow);
@@ -448,7 +469,7 @@ mod tests {
     async fn broadcast_kicks_slow_client_without_blocking_others() {
         let mut room = Room::new("TEST02".to_string(), Box::new(Gomoku::new()));
         let (slow, slow_tx, _slow_rx) = seat("p1", 1);
-        slow_tx.try_send(OutMsg::Close).unwrap();
+        slow_tx.try_send(OutMsg::Close(1000)).unwrap();
         let (fast, _fast_tx, mut fast_rx) = seat("p2", 4);
         room.players.push(slow);
         room.players.push(fast);

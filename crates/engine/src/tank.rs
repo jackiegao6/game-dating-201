@@ -171,6 +171,12 @@ pub struct TankGame {
     deadline_ms: u64,
     winner: Option<PlayerId>,
     result_text: Option<String>,
+    /// 对局模式（默认每人 3 条命淘汰；可切「先到 N 杀」）。
+    mode: TankMode,
+    /// 「先到 N 杀」模式的目标击杀数（1..=TANK_KILL_TARGET_MAX）。
+    kill_target: u8,
+    /// 地图设置：0 = 每局随机抽；1..=TANK_MAPS = 固定那一张。
+    map_setting: u8,
     /// 本局结束时的结算结果（胜 +30 / 其余参战 +10 / 平局 +15），由 server 通过 `take_outcome` 取走。
     pending_outcome: Option<MatchOutcome>,
     rng: Rng64,
@@ -190,6 +196,9 @@ impl TankGame {
             deadline_ms: 0,
             winner: None,
             result_text: None,
+            mode: TankMode::Elimination,
+            kill_target: TANK_KILL_TARGET_DEFAULT,
+            map_setting: 0,
             pending_outcome: None,
             rng: Rng64::new(seed),
         }
@@ -265,8 +274,30 @@ impl TankGame {
 
     // ---------------------------------------------------------------- 回合开始 / 结束
 
+    /// 当前模式的文字说明（日志 / 规则设置）。
+    fn mode_label(&self) -> String {
+        match self.mode {
+            TankMode::Elimination => "每人 3 条命淘汰".to_string(),
+            TankMode::Kills => format!("先到 {} 杀", self.kill_target),
+        }
+    }
+
+    /// 地图设置的文字说明。
+    fn map_setting_label(&self) -> String {
+        if self.map_setting == 0 {
+            "随机地图".to_string()
+        } else {
+            format!("地图 {}", self.map_setting)
+        }
+    }
+
     fn start_round(&mut self, seats: &[PlayerId], now_ms: u64) -> Vec<String> {
-        let map_idx = self.rng.below(MAPS_ROWS.len());
+        // 固定地图设置优先；0 = 随机抽一张
+        let map_idx = if self.map_setting >= 1 {
+            ((self.map_setting - 1) as usize) % MAPS_ROWS.len()
+        } else {
+            self.rng.below(MAPS_ROWS.len())
+        };
         self.map_idx = map_idx;
         self.map = map_cells(map_idx);
         self.bullets.clear();
@@ -296,7 +327,18 @@ impl TankGame {
         self.deadline_ms = now_ms + TANK_ROUND_MS;
         self.winner = None;
         self.result_text = None;
-        vec!["坦克大战开始！每人 3 条命，最后存活的坦克获胜（限时 3 分钟）".to_string()]
+        let start_log = match self.mode {
+            TankMode::Elimination => format!(
+                "坦克大战开始！每人 3 条命，最后存活的坦克获胜（地图 {}，限时 3 分钟）",
+                map_idx + 1
+            ),
+            TankMode::Kills => format!(
+                "坦克大战开始！先到 {} 杀获胜，被击毁后重生（地图 {}，限时 3 分钟）",
+                self.kill_target,
+                map_idx + 1
+            ),
+        };
+        vec![start_log]
     }
 
     fn conclude(&mut self, winner: Option<PlayerId>, result_text: String, log: String, logs: &mut Vec<String>) {
@@ -335,35 +377,85 @@ impl TankGame {
         if self.phase != TankPhase::Playing {
             return false;
         }
-        let remaining: Vec<(usize, u8, u32)> = self
+        // 两种模式共同：只剩 ≤1 辆坦克还在场（淘汰模式的命数掉光，或击杀模式里玩家离场被移除）
+        let remaining: Vec<usize> = self
             .tanks
             .iter()
             .enumerate()
             .filter(|(_, t)| t.lives > 0)
-            .map(|(i, t)| (i, t.lives, t.kills))
+            .map(|(i, _)| i)
             .collect();
         if remaining.len() <= 1 {
-            if let Some(&(i, _, _)) = remaining.first() {
+            if let Some(&i) = remaining.first() {
                 let pid = self.tanks[i].player.clone();
-                self.conclude(
-                    Some(pid.clone()),
-                    "其他坦克全部被淘汰".to_string(),
-                    format!("游戏结束：@{pid} 获胜（最后存活的坦克）"),
-                    logs,
-                );
+                let (text, log) = if self.mode == TankMode::Kills {
+                    (
+                        "其他坦克已全部离场".to_string(),
+                        format!("游戏结束：@{pid} 获胜（最后留在场上的坦克）"),
+                    )
+                } else {
+                    (
+                        "其他坦克全部被淘汰".to_string(),
+                        format!("游戏结束：@{pid} 获胜（最后存活的坦克）"),
+                    )
+                };
+                self.conclude(Some(pid), text, log, logs);
             } else {
                 self.conclude(None, "同归于尽，平局".to_string(), "游戏结束：所有坦克同归于尽，平局".to_string(), logs);
             }
             return true;
         }
+        if self.mode == TankMode::Kills {
+            // 先到 N 杀：有坦克达到目标即结束（多人同时达到且次数相同则平局）
+            let target = self.kill_target as u32;
+            let reached: Vec<(usize, u32)> = self
+                .tanks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.kills >= target)
+                .map(|(i, t)| (i, t.kills))
+                .collect();
+            if !reached.is_empty() {
+                let best = *reached.iter().max_by_key(|(_, k)| *k).unwrap();
+                let tied = reached.iter().filter(|(_, k)| *k == best.1).count();
+                if tied == 1 {
+                    let pid = self.tanks[best.0].player.clone();
+                    let text = format!("率先完成 {} 次击毁", target);
+                    let log = format!("游戏结束：@{pid} 先到 {target} 杀获胜！");
+                    self.conclude(Some(pid), text, log, logs);
+                } else {
+                    self.conclude(None, "同时达成击杀目标，平局".to_string(), "游戏结束：同时达成击杀目标，平局".to_string(), logs);
+                }
+                return true;
+            }
+            if self.deadline_ms > 0 && now_ms >= self.deadline_ms {
+                let best = self.tanks.iter().enumerate().max_by_key(|(_, t)| t.kills).map(|(i, t)| (i, t.kills)).unwrap();
+                let tied = self.tanks.iter().filter(|t| t.kills == best.1).count();
+                if tied == 1 {
+                    let pid = self.tanks[best.0].player.clone();
+                    let text = format!("时间到，按击毁数判定（击毁 {}）", best.1);
+                    let log = format!("时间到！@{pid} 以 {} 次击毁获胜", best.1);
+                    self.conclude(Some(pid), text, log, logs);
+                } else {
+                    self.conclude(None, "时间到，击毁数并列平局".to_string(), "时间到！击毁数并列，平局".to_string(), logs);
+                }
+                return true;
+            }
+            return false;
+        }
+        // 淘汰模式超时：先比剩余命数，再比击毁数
         if self.deadline_ms > 0 && now_ms >= self.deadline_ms {
-            let best = remaining.iter().copied().max_by_key(|(_, l, k)| (*l, *k)).unwrap();
-            let tied = remaining.iter().filter(|(_, l, k)| (*l, *k) == (best.1, best.2)).count();
+            let best = remaining.iter().copied().max_by_key(|&i| (self.tanks[i].lives, self.tanks[i].kills)).unwrap();
+            let tied = remaining
+                .iter()
+                .filter(|&&i| (self.tanks[i].lives, self.tanks[i].kills) == (self.tanks[best].lives, self.tanks[best].kills))
+                .count();
             if tied == 1 {
-                let pid = self.tanks[best.0].player.clone();
+                let pid = self.tanks[best].player.clone();
+                let lives = self.tanks[best].lives;
                 let id = pid.clone();
-                let text = format!("时间到，按剩余命数判定（剩余 {} 条命）", best.1);
-                let log = format!("时间到！@{id} 以剩余 {} 条命获胜", best.1);
+                let text = format!("时间到，按剩余命数判定（剩余 {lives} 条命）");
+                let log = format!("时间到！@{id} 以剩余 {lives} 条命获胜");
                 self.conclude(Some(pid), text, log, logs);
             } else {
                 self.conclude(None, "时间到，并列平局".to_string(), "时间到！并列平局".to_string(), logs);
@@ -512,16 +604,27 @@ impl TankGame {
                 if let Some(ki) = self.tank_index(&owner) {
                     self.tanks[ki].kills += 1;
                 }
-                let remain = self.tanks[ti].lives.saturating_sub(1);
-                self.tanks[ti].lives = remain;
-                if remain == 0 {
-                    self.tanks[ti].alive = false;
-                    self.tanks[ti].respawn_at_ms = 0;
-                    logs.push(format!("@{owner} 淘汰了 @{victim}！"));
-                } else {
-                    self.tanks[ti].alive = false;
-                    self.tanks[ti].respawn_at_ms = now_ms + RESPAWN_DELAY_MS;
-                    logs.push(format!("@{owner} 击毁了 @{victim}（剩 {remain} 条命）"));
+                let owner_kills = self.tank_index(&owner).map(|ki| self.tanks[ki].kills).unwrap_or(0);
+                match self.mode {
+                    TankMode::Elimination => {
+                        let remain = self.tanks[ti].lives.saturating_sub(1);
+                        self.tanks[ti].lives = remain;
+                        if remain == 0 {
+                            self.tanks[ti].alive = false;
+                            self.tanks[ti].respawn_at_ms = 0;
+                            logs.push(format!("@{owner} 淘汰了 @{victim}！"));
+                        } else {
+                            self.tanks[ti].alive = false;
+                            self.tanks[ti].respawn_at_ms = now_ms + RESPAWN_DELAY_MS;
+                            logs.push(format!("@{owner} 击毁了 @{victim}（剩 {remain} 条命）"));
+                        }
+                    }
+                    TankMode::Kills => {
+                        // 先到 N 杀：不扣命，1.5 秒后在出生点重生
+                        self.tanks[ti].alive = false;
+                        self.tanks[ti].respawn_at_ms = now_ms + RESPAWN_DELAY_MS;
+                        logs.push(format!("@{owner} 击毁了 @{victim}（累计 {owner_kills} 杀）"));
+                    }
                 }
                 *state_changed = true;
                 continue;
@@ -644,6 +747,18 @@ impl Game for TankGame {
                 }
                 Ok(self.start_round(seats, now_ms))
             }
+            GameAction::SetTankRules { mode, kill_target, map } => {
+                if actor != host {
+                    return Err(GameError::new("not_host", "只有房主可以设置坦克规则"));
+                }
+                if !matches!(self.phase, TankPhase::Lobby | TankPhase::Finished) {
+                    return Err(GameError::new("wrong_phase", "对局进行中不能修改规则，下一局生效"));
+                }
+                self.mode = mode;
+                self.kill_target = kill_target.clamp(1, TANK_KILL_TARGET_MAX);
+                self.map_setting = if map <= TANK_MAPS { map } else { 0 };
+                Ok(vec![format!("房主设置坦克规则：{} · {}", self.mode_label(), self.map_setting_label())])
+            }
             _ => Err(GameError::new("wrong_game", "坦克大战不支持该动作")),
         }
     }
@@ -690,6 +805,10 @@ impl Game for TankGame {
             result_text: self.result_text.clone(),
             can_start: actor == host && seats.len() >= 2 && matches!(self.phase, TankPhase::Lobby | TankPhase::Finished),
             you_are_player: self.tanks.iter().any(|t| &t.player == actor),
+            mode: self.mode,
+            kill_target: self.kill_target,
+            map_setting: self.map_setting,
+            can_config: actor == host && matches!(self.phase, TankPhase::Lobby | TankPhase::Finished),
             seq: self.seq,
         })
     }
@@ -1206,5 +1325,122 @@ mod tests {
         assert!(out.winner.is_none());
         assert_eq!(out.awards.len(), 2);
         assert!(out.awards.iter().all(|a| a.points == POINTS_DRAW), "平局各 +15");
+    }
+
+    #[test]
+    fn rules_can_be_set_by_host_in_lobby_or_finished_only() {
+        let seats = seats2();
+        let mut g = TankGame::new(31);
+        // 非房主不能改规则
+        assert_eq!(
+            g.handle(&seats, &seats[0], &"p2".into(), GameAction::SetTankRules { mode: TankMode::Kills, kill_target: 3, map: 2 }, 0)
+                .unwrap_err()
+                .code,
+            "not_host"
+        );
+        // 房主在大厅设置：目标钳制到 1..=20，地图 0..=3（越界视为随机）
+        let logs = g
+            .handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Kills, kill_target: 0, map: 2 }, 1_000)
+            .unwrap();
+        assert!(logs[0].contains("先到 1 杀") && logs[0].contains("地图 2"), "logs: {logs:?}");
+        let GameView::Tank(v) = g.view_for(&seats, &seats[0], &seats[1].clone()) else { panic!() };
+        assert_eq!((v.mode, v.kill_target, v.map_setting), (TankMode::Kills, 1, 2));
+        assert!(!v.can_config && !v.can_start, "非房主不能改规则/开始");
+        g.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Elimination, kill_target: 99, map: 9 }, 1_100)
+            .unwrap();
+        let GameView::Tank(v2) = g.view_for(&seats, &seats[0], &seats[0]) else { panic!() };
+        assert_eq!(
+            (v2.mode, v2.kill_target, v2.map_setting, v2.can_config),
+            (TankMode::Elimination, TANK_KILL_TARGET_MAX, 0, true)
+        );
+
+        // 固定地图：map_setting = 2 → 开局用第二张图；对局中不能再改规则
+        g.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Kills, kill_target: 3, map: 2 }, 1_200).unwrap();
+        let logs = g.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        assert!(logs[0].contains("先到 3 杀") && logs[0].contains("地图 2"), "logs: {logs:?}");
+        assert_eq!(g.map_idx, 1, "map_setting=2 用第二张地图");
+        assert_eq!(g.map, map_cells(1));
+        assert_eq!(
+            g.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Elimination, kill_target: 5, map: 0 }, T0 + 10)
+                .unwrap_err()
+                .code,
+            "wrong_phase"
+        );
+        // 固定地图 3
+        let mut g2 = TankGame::new(32);
+        g2.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Elimination, kill_target: 5, map: 3 }, 0).unwrap();
+        g2.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        assert_eq!(g2.map_idx, 2);
+    }
+
+    #[test]
+    fn kills_mode_respawns_without_losing_lives_and_ends_at_target() {
+        let seats = seats2();
+        let mut g = TankGame::new(33);
+        g.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Kills, kill_target: 2, map: 0 }, 0).unwrap();
+        g.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        g.map = vec![CELL_EMPTY; 300];
+        g.place("p1", 5.0, 7.5);
+        g.place("p2", 8.0, 7.5);
+        g.arm("p1");
+        g.arm("p2");
+        let mut now = T0;
+        g.tank_input(&"p1".into(), None, true);
+        for _ in 0..20 {
+            now += 33;
+            g.tick_realtime(&seats, now);
+            if g.tanks[0].kills == 1 {
+                break;
+            }
+        }
+        assert_eq!(g.phase(), TankPhase::Playing, "先到 2 杀：第一次击毁还不结束");
+        assert_eq!(g.tanks[0].kills, 1);
+        assert_eq!(g.tanks[1].lives, TANK_LIVES, "击杀模式不扣命");
+        assert!(!g.tanks[1].alive, "被击毁后等待重生");
+        assert!(g.tanks[1].respawn_at_ms > now);
+        g.tank_input(&"p1".into(), None, false);
+
+        // 等重生 + 结束保护，再打一枪 → 达到目标 2 杀，p1 胜
+        now = g.tanks[1].respawn_at_ms + 1;
+        g.tick_realtime(&seats, now);
+        assert!(g.tanks[1].alive);
+        g.tanks[1].invuln_until_ms = 0;
+        g.place("p2", 8.0, 7.5);
+        g.place("p1", 5.0, 7.5);
+        g.arm("p1");
+        g.tank_input(&"p1".into(), None, true);
+        for _ in 0..20 {
+            now += 33;
+            g.tick_realtime(&seats, now);
+            if g.phase() == TankPhase::Finished {
+                break;
+            }
+        }
+        assert_eq!(g.phase(), TankPhase::Finished);
+        assert_eq!(g.tanks[0].kills, 2);
+        assert_eq!(g.winner.as_deref(), Some("p1"));
+        assert!(g.result_text.as_deref().unwrap_or("").contains("2 次击毁"), "result: {:?}", g.result_text);
+        assert_eq!(g.tanks[1].lives, TANK_LIVES, "击杀模式不扣命");
+        let out = g.take_outcome().expect("结算");
+        assert_eq!(out.winner.as_deref(), Some("p1"));
+        assert!(out.awards.iter().any(|a| a.player == "p1" && a.points == POINTS_WIN));
+        assert!(out.awards.iter().any(|a| a.player == "p2" && a.points == POINTS_LOSE));
+
+        // 超时按击毁数判定；并列则平局
+        let mut g3 = TankGame::new(34);
+        g3.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Kills, kill_target: 5, map: 0 }, 0).unwrap();
+        g3.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        g3.tanks[0].kills = 2;
+        g3.tanks[1].kills = 1;
+        g3.tick_realtime(&seats, T0 + TANK_ROUND_MS);
+        assert_eq!(g3.phase(), TankPhase::Finished);
+        assert_eq!(g3.winner.as_deref(), Some("p1"));
+        assert!(g3.result_text.as_deref().unwrap_or("").contains("击毁数"));
+        let mut g4 = TankGame::new(35);
+        g4.handle(&seats, &seats[0], &seats[0], GameAction::SetTankRules { mode: TankMode::Kills, kill_target: 5, map: 0 }, 0).unwrap();
+        g4.handle(&seats, &seats[0], &seats[0], GameAction::Start, T0).unwrap();
+        g4.tick_realtime(&seats, T0 + TANK_ROUND_MS);
+        assert_eq!(g4.phase(), TankPhase::Finished);
+        assert!(g4.winner.is_none(), "击毁数并列平局");
     }
 }

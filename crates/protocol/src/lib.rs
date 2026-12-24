@@ -108,6 +108,10 @@ pub enum ClientMsg {
     ListRooms,
     /// 拉取最近战绩（无需先加入房间）。
     ListMatches,
+    /// 拉取积分榜（全服累计积分前 N 名，无需先加入房间）。
+    ListLeaderboard,
+    /// 拉取某个昵称的最近战绩（首页点击玩家）。
+    ListPlayerMatches { nickname: String },
     /// 快速加入：由服务端挑一个可加入的公开房间并进入（`game` 为空表示不限游戏）。
     QuickJoin {
         name: String,
@@ -193,6 +197,12 @@ pub enum GameAction {
     /// 你画我猜：房主设置每局轮数（0 = 每人画一次，按开局人数定；1–5 = 固定轮数）。
     /// 仅等待开局或一局结束后可改，下一局生效；超出 1–5 的值被钳制到 5。
     SetRounds { rounds: u8 },
+    /// 你画我猜：房主设置词库难度（简单 = 两字词；标准 = 全部；进阶 = 三字/四字）。
+    /// 仅等待开局或一局结束后可改，下一局生效。
+    SetWordLevel { level: WordLevel },
+    /// 坦克大战：房主设置规则（模式 / 击杀目标 / 地图）。仅等待开局或一局结束后可改，下一局生效。
+    /// `kill_target` 钳制到 1–20（仅 `kills` 模式生效）；`map` 0 = 随机，1–3 = 固定地图，越界视为随机。
+    SetTankRules { mode: TankMode, kill_target: u8, map: u8 },
 }
 
 // ---------------------------------------------------------------------------
@@ -219,6 +229,10 @@ pub enum ServerMsg {
     LoggedIn { user: UserProfile, token: String },
     /// 最近战绩（响应 `list_matches`，最新的在前）。
     MatchList { matches: Vec<MatchRecord> },
+    /// 积分榜（响应 `list_leaderboard`，积分高的在前，只含有积分的用户）。
+    Leaderboard { entries: Vec<LeaderboardEntry> },
+    /// 某个昵称的最近战绩（响应 `list_player_matches`，最新的在前）。
+    PlayerMatches { nickname: String, matches: Vec<MatchRecord> },
     /// 房间全量快照（已按收件人裁剪）。
     RoomState { state: RoomView },
     /// 你画我猜画手增量广播（发给画手以外的在线玩家）。
@@ -257,6 +271,13 @@ pub struct UserProfile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchPoint {
     pub name: String,
+    pub points: i64,
+}
+
+/// 积分榜上的一行（全服累计积分）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaderboardEntry {
+    pub nickname: String,
     pub points: i64,
 }
 
@@ -378,6 +399,16 @@ pub enum DgPhase {
     Finished,
 }
 
+/// 你画我猜词库难度：简单只抽两字词；标准（默认）用全部词库；进阶只抽三字 / 四字词。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordLevel {
+    Simple,
+    #[default]
+    Mixed,
+    Hard,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScoreEntry {
     pub player: PlayerId,
@@ -411,6 +442,8 @@ pub struct DrawGuessView {
     pub max_rounds: u32,
     /// 轮数设置：0 = 每人画一次（按开局人数定轮数），1–5 = 固定轮数。
     pub rounds_setting: u8,
+    /// 词库难度（simple / mixed / hard）。
+    pub word_level: WordLevel,
     pub drawer: Option<PlayerId>,
     /// 仅画手（Choosing 后）与 Reveal / Finished 阶段可见。
     pub word: Option<String>,
@@ -459,8 +492,24 @@ pub const TANK_ROWS: u8 = 15;
 pub const TANK_LIVES: u8 = 3;
 /// 房间最大人数（全部参战；中途加入者本局为观战，下一局参战）。
 pub const TANK_MAX_PLAYERS: usize = 4;
-/// 单局总时长（毫秒）：到点按剩余命数、击毁数判胜。
+/// 坦克大战单局限时（毫秒）：到点按剩余命数、再按击毁数判胜。
 pub const TANK_ROUND_MS: u64 = 180_000;
+/// 坦克大战「先到 N 杀」模式的默认目标与上限（下限 1）。
+pub const TANK_KILL_TARGET_DEFAULT: u8 = 5;
+pub const TANK_KILL_TARGET_MAX: u8 = 20;
+/// 地图张数（`map_setting`：0 = 随机，1..=TANK_MAPS 为固定地图）。
+pub const TANK_MAPS: u8 = 3;
+
+/// 坦克大战胜负模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TankMode {
+    /// 每人 3 条命，掉光淘汰，最后存活获胜（默认）。
+    #[default]
+    Elimination,
+    /// 无限重生，先到 N杀的坦克获胜。
+    Kills,
+}
 /// 方向编码：0 上 / 1 右 / 2 下 / 3 左。
 pub const TANK_DIR_UP: u8 = 0;
 pub const TANK_DIR_RIGHT: u8 = 1;
@@ -530,6 +579,14 @@ pub struct TankView {
     pub can_start: bool,
     /// 你是否是本局参战者。
     pub you_are_player: bool,
+    /// 对局模式（elimination = 每人 3 条命淘汰；kills = 先到 N 杀）。
+    pub mode: TankMode,
+    /// `kills` 模式的击杀目标数。
+    pub kill_target: u8,
+    /// 地图设置：0 = 随机，1–3 = 固定地图。
+    pub map_setting: u8,
+    /// 当前玩家是否可以修改规则（房主，且处于大厅 / 结算阶段）。
+    pub can_config: bool,
     /// 当前帧序号。
     pub seq: u32,
 }

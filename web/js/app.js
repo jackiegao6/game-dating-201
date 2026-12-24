@@ -18,6 +18,8 @@ const state = {
   session: loadSession(),
   user: loadUser(), // 记住的用户 { id, nickname, points, token }（localStorage）
   matches: null, // 最近战绩（list_matches）
+  leaderboard: null, // 积分榜（list_leaderboard）
+  playerPanel: null, // 个人战绩面板 { nickname, loading, matches }
   pendingAuth: null, // 等待登录成功后再执行的操作 { name, run }
   status: 'idle',
   clockOffset: 0,
@@ -194,6 +196,7 @@ const conn = new Connection({
     state.status = st;
     updateConnBadge();
   },
+  onKicked: handleKicked,
   onOpen: () => {
     if (state.pending) {
       const msg = state.pending;
@@ -219,13 +222,29 @@ const conn = new Connection({
     }
     // 有缓存的用户凭证时静默登录，刷新昵称与积分（响应 logged_in）
     if (state.user?.token) conn.send({ type: 'login', token: state.user.token });
-    // 首页每次连上就拉一次公开房间列表与最近战绩
+    // 首页每次连上就拉一次公开房间列表、积分榜与最近战绩
     if (state.screen === 'home') {
       conn.send({ type: 'list_rooms' });
+      conn.send({ type: 'list_leaderboard' });
       conn.send({ type: 'list_matches' });
+      if (state.playerPanel) conn.send({ type: 'list_player_matches', nickname: state.playerPanel.nickname });
     }
   },
 });
+
+/** 同一账号在另一个标签页打开了这个房间：本连接被顶替（关闭码 4001），退出房间且不自动重连。 */
+function handleKicked() {
+  clearGame();
+  state.session = null;
+  saveSession(null);
+  state.screen = 'home';
+  state.code = '';
+  state.pending = null;
+  state.pendingAuth = null;
+  go('/', true);
+  render();
+  toast('你已在另一个标签页打开该房间，本页已退出');
+}
 
 function sendOrQueue(msg) {
   if (conn.isOpen && conn.send(msg)) return;
@@ -269,9 +288,13 @@ function handleMessage(msg) {
       break;
     }
     case 'logged_in': {
+      const pending = state.pendingAuth;
+      if (pending && msg.user.nickname !== pending.name) {
+        // 这是页面打开时自动登录（旧身份）的响应，而用户已输入新昵称在等登录：忽略本次，避免用旧身份建房/加入
+        break;
+      }
       const prev = state.user;
       adoptUser(msg.user, msg.token);
-      const pending = state.pendingAuth;
       state.pendingAuth = null;
       if (pending) {
         // 登录成功后继续之前的创建/加入操作（用最新凭证）
@@ -291,6 +314,21 @@ function handleMessage(msg) {
       if (state.screen === 'home') {
         const box = document.getElementById('matches-list');
         if (box) box.innerHTML = matchesListHtml(state.matches);
+      }
+      break;
+    }
+    case 'leaderboard': {
+      state.leaderboard = msg.entries || [];
+      if (state.screen === 'home') {
+        const box = document.getElementById('leaderboard-list');
+        if (box) box.innerHTML = leaderboardHtml(state.leaderboard);
+      }
+      break;
+    }
+    case 'player_matches': {
+      if (state.playerPanel && state.playerPanel.nickname === msg.nickname) {
+        state.playerPanel = { nickname: msg.nickname, loading: false, matches: msg.matches || [] };
+        renderPlayerPanel();
       }
       break;
     }
@@ -348,10 +386,11 @@ const FATAL_ERRORS = new Set([
 
 function handleError(code, message) {
   if (code === 'unknown_user') {
-    // 浏览器缓存里的用户凭证已失效（例如数据被清空）：清掉记住的用户，按昵称重新登录
+    // 浏览器缓存里的用户凭证已失效（例如数据被清空）：清掉记住的用户，按昵称重新登录。
+    // 若此时用户已经输入新昵称在等登录（pendingAuth），保留它，等新的 logged_in 回来继续。
     state.user = null;
-    state.pendingAuth = null;
     saveUser(null);
+    if (state.pendingAuth) return;
     if (state.screen === 'home') renderHome();
     else if (state.screen === 'join') renderJoin();
     else toast('登录已失效，请重新输入昵称');
@@ -549,6 +588,22 @@ function requestMatches() {
   }
 }
 
+function requestLeaderboard() {
+  if (conn.isOpen) {
+    conn.send({ type: 'list_leaderboard' });
+  } else {
+    conn.ensureOpen();
+  }
+}
+
+function requestPlayerMatches(nickname) {
+  if (conn.isOpen) {
+    conn.send({ type: 'list_player_matches', nickname });
+  } else {
+    conn.ensureOpen();
+  }
+}
+
 function fmtMatchTime(ts) {
   const d = new Date(ts);
   const now = new Date();
@@ -559,24 +614,77 @@ function fmtMatchTime(ts) {
   return sameDay ? `${hh}:${mm}` : `${d.getMonth() + 1}-${d.getDate()} ${hh}:${mm}`;
 }
 
+/** 可点击的玩家昵称（点击查看其最近战绩）。 */
+function playerLink(name) {
+  return `<button class="player-link" data-player="${esc(name)}" type="button">${esc(name)}</button>`;
+}
+
+function matchRowHtml(m) {
+  const players = (m.players || []).map(playerLink).join('<span class="muted vs">vs</span>');
+  const win = m.winner ? `胜者 ${playerLink(m.winner)}` : '平局';
+  const pts = (m.points || []).map((x) => `${esc(x.name)} ${x.points >= 0 ? '+' : ''}${x.points}`).join(' · ');
+  return `<div class="match-row" data-game="${esc(m.game)}">
+    <span class="mono mr-time">${fmtMatchTime(m.ts)}</span>
+    <strong class="mr-game">${esc(gameTitle(m.game))}</strong>
+    <span class="mono muted mr-room">${esc(m.room)}</span>
+    <span class="mr-players">${players}</span>
+    <span class="mr-winner${m.winner ? '' : ' draw'}">${win}</span>
+    ${pts ? `<span class="muted mr-pts">本局积分：${pts}</span>` : ''}
+  </div>`;
+}
+
 function matchesListHtml(matches) {
   if (!matches) return '<div class="muted rooms-empty">加载中…</div>';
   if (!matches.length) return '<div class="muted rooms-empty">还没有战绩，开一局吧</div>';
-  return matches
-    .map((m) => {
-      const players = (m.players || []).map(esc).join(' vs ');
-      const win = m.winner ? `胜者 ${esc(m.winner)}` : '平局';
-      const pts = (m.points || []).map((x) => `${esc(x.name)} ${x.points >= 0 ? '+' : ''}${x.points}`).join(' · ');
-      return `<div class="match-row" data-game="${esc(m.game)}">
-        <span class="mono mr-time">${fmtMatchTime(m.ts)}</span>
-        <strong class="mr-game">${esc(gameTitle(m.game))}</strong>
-        <span class="mono muted mr-room">${esc(m.room)}</span>
-        <span class="mr-players">${players}</span>
-        <span class="mr-winner${m.winner ? '' : ' draw'}">${win}</span>
-        ${pts ? `<span class="muted mr-pts">本局积分：${pts}</span>` : ''}
+  return matches.map(matchRowHtml).join('');
+}
+
+function leaderboardHtml(entries) {
+  if (!entries) return '<div class="muted rooms-empty">加载中…</div>';
+  if (!entries.length) return '<div class="muted rooms-empty">还没有人得分，赢一局就能上榜</div>';
+  const me = state.user?.nickname;
+  return entries
+    .map((e, i) => {
+      const meCls = me && e.nickname === me ? ' me' : '';
+      return `<div class="lb-row${meCls}">
+        <span class="lb-rank r${i + 1}">${i + 1}</span>
+        ${playerLink(e.nickname)}
+        <span class="grow"></span>
+        <span class="points-badge"><span class="pb-label">积分</span><b class="pb-num">${Number(e.points) || 0}</b></span>
       </div>`;
     })
     .join('');
+}
+
+/** 个人战绩面板（首页点击某位玩家后显示）。 */
+function playerPanelHtml() {
+  const p = state.playerPanel;
+  if (!p) return '';
+  const body = p.loading
+    ? '<div class="muted rooms-empty">加载中…</div>'
+    : p.matches && p.matches.length
+      ? p.matches.map(matchRowHtml).join('')
+      : '<div class="muted rooms-empty">这个玩家最近没有战绩</div>';
+  return `<div class="player-panel" id="player-panel">
+    <div class="rooms-head">
+      <span class="rooms-title">${esc(p.nickname)} 的最近战绩</span>
+      <span class="grow"></span>
+      <button class="btn small ghost" id="player-panel-close" type="button">关闭</button>
+    </div>
+    <div class="matches-list" id="player-matches">${body}</div>
+  </div>`;
+}
+
+function renderPlayerPanel() {
+  const slot = document.getElementById('player-panel-slot');
+  if (slot) slot.innerHTML = playerPanelHtml();
+}
+
+function openPlayer(nickname) {
+  if (!nickname) return;
+  state.playerPanel = { nickname, loading: true, matches: null };
+  renderPlayerPanel();
+  requestPlayerMatches(nickname);
 }
 
 function phaseLabel(phase) {
@@ -671,6 +779,15 @@ function renderHome() {
           <div id="rooms-list" class="rooms-list">${roomsListHtml(state.roomList || [])}</div>
         </div>
 
+        <div class="rooms-block leaderboard-block">
+          <div class="rooms-head">
+            <span class="rooms-title">积分榜</span>
+            <span class="grow"></span>
+            <button id="leaderboard-refresh" class="btn small ghost" type="button">刷新</button>
+          </div>
+          <div id="leaderboard-list" class="leaderboard-list">${leaderboardHtml(state.leaderboard)}</div>
+        </div>
+
         <div class="rooms-block matches-block">
           <div class="rooms-head">
             <span class="rooms-title">最近战绩</span>
@@ -678,6 +795,7 @@ function renderHome() {
             <button id="matches-refresh" class="btn small ghost" type="button">刷新</button>
           </div>
           <div id="matches-list" class="matches-list">${matchesListHtml(state.matches)}</div>
+          <div id="player-panel-slot">${playerPanelHtml()}</div>
         </div>
       </div>
       <div class="home-foot">规则由服务端判定 · 掉线自动重连回原座位 · 无需密码，昵称自动记住</div>
@@ -697,6 +815,12 @@ function renderHome() {
     const box = document.getElementById('matches-list');
     if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
     requestMatches();
+  });
+  document.getElementById('leaderboard-refresh').addEventListener('click', () => {
+    state.leaderboard = null;
+    const box = document.getElementById('leaderboard-list');
+    if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
+    requestLeaderboard();
   });
   bindUserBar();
   document.getElementById('rooms-refresh').addEventListener('click', () => {
@@ -733,7 +857,9 @@ function renderHome() {
   });
 
   requestRoomList();
+  requestLeaderboard();
   requestMatches();
+  if (state.playerPanel && state.playerPanel.loading) requestPlayerMatches(state.playerPanel.nickname);
 }
 
 function renderJoin() {
@@ -880,10 +1006,10 @@ function chatMode(v) {
   if (v.game_kind === 'gomoku' || v.game_kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
   const g = v.game;
   if (g.phase === 'drawing') {
-    if (g.you_are_drawer) return { enabled: false, placeholder: '你在作画…' };
+    if (g.you_are_drawer) return { enabled: true, placeholder: '你在作画；/ 开头可发聊天' };
     if (g.you_guessed) return { enabled: false, placeholder: '已猜中，等其他人…' };
     if (!g.you_are_player) return { enabled: false, placeholder: '本轮观战中，下一轮参与…' };
-    return { enabled: true, placeholder: '输入你猜的词，回车发送' };
+    return { enabled: true, placeholder: '输入你猜的词（/ 开头为聊天），回车发送' };
   }
   if (g.phase === 'choosing') return { enabled: false, placeholder: '画手正在选词…' };
   if (g.phase === 'reveal') return { enabled: false, placeholder: '本轮结束…' };
@@ -987,6 +1113,19 @@ function boot() {
     state.screen = 'home';
     render();
   }
+
+  // 首页：点击玩家昵称（积分榜 / 最近战绩 / 个人面板内）查看其最近战绩；关闭面板
+  app.addEventListener('click', (e) => {
+    const pl = e.target.closest('.player-link');
+    if (pl && pl.dataset.player) {
+      openPlayer(pl.dataset.player);
+      return;
+    }
+    if (e.target.closest('#player-panel-close')) {
+      state.playerPanel = null;
+      renderPlayerPanel();
+    }
+  });
 
   window.addEventListener('popstate', () => {
     const c = roomFromPath();
