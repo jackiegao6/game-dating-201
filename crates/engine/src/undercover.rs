@@ -67,10 +67,14 @@ pub struct Undercover {
     words: HashMap<PlayerId, String>,
     /// 本轮已经描述过（或超时跳过）的人。
     described: Vec<PlayerId>,
+    /// 本轮各人的描述（按提交顺序；投票阶段给玩家回顾）。
+    descriptions: Vec<UnderDescription>,
     /// 投票阶段的已投票（同一投票人只保留一条）。
     votes: Vec<UnderVote>,
     deadline_ms: u64,
     last_vote: Option<UnderVoteResult>,
+    /// 投票方式：false = 公开实时票型；true = 盲投（全部投完再亮票）。
+    blind_vote: bool,
     winner: Option<UndercoverTeam>,
     result_text: Option<String>,
     /// 词对使用记录：尽量不要连续两局抽到同一组词（全部用完后清空重来）。
@@ -91,9 +95,11 @@ impl Undercover {
             undercover_word: String::new(),
             words: HashMap::new(),
             described: Vec::new(),
+            descriptions: Vec::new(),
             votes: Vec::new(),
             deadline_ms: 0,
             last_vote: None,
+            blind_vote: false,
             winner: None,
             result_text: None,
             used_pairs: Vec::new(),
@@ -159,25 +165,41 @@ impl Undercover {
             let w = if picked.contains(&i) { uc } else { civ };
             self.words.insert(p.clone(), w.to_string());
         }
-        self.phase = UndercoverPhase::Describe;
+        self.phase = UndercoverPhase::Reveal;
         self.round = 1;
         self.described.clear();
+        self.descriptions.clear();
         self.votes.clear();
         self.last_vote = None;
         self.winner = None;
         self.result_text = None;
-        self.deadline_ms = now_ms + UNDERCOVER_DESCRIBE_MS;
+        self.deadline_ms = now_ms + UNDERCOVER_REVEAL_MS;
         let first = self.participants[0].clone();
         vec![
             format!(
-                "游戏开始：{n} 人参与，其中 {uc_count} 名卧底；平民拿到同一个词，卧底拿到一个相近的词，别暴露自己。"
+                "游戏开始：{n} 人参与，其中 {uc_count} 名卧底；平民拿到同一个词，卧底拿到一个相近的词。"
             ),
             format!(
-                "第 1 轮描述开始，@{} 先描述（每人 {} 秒）",
-                first,
-                UNDERCOVER_DESCRIBE_MS / 1000
+                "看词阶段（{} 秒）：先记住自己的词，随后从 @{} 开始轮流描述",
+                UNDERCOVER_REVEAL_MS / 1000,
+                first
             ),
         ]
+    }
+
+    /// 进入描述阶段并从存活者中第一个尚未描述的人开始（清空本轮描述与已描述记录由调用方负责）。
+    fn begin_describe(&mut self, now_ms: u64, logs: &mut Vec<String>) {
+        self.phase = UndercoverPhase::Describe;
+        self.deadline_ms = now_ms + UNDERCOVER_DESCRIBE_MS;
+        if let Some(first) = self.current_speaker() {
+            logs.push(format!(
+                "第 {} 轮描述开始（{} 人存活），@{} 先描述（每人 {} 秒）",
+                self.round,
+                self.alive.len(),
+                first,
+                UNDERCOVER_DESCRIBE_MS / 1000
+            ));
+        }
     }
 
     fn enter_voting(&mut self, now_ms: u64) -> Vec<String> {
@@ -193,18 +215,10 @@ impl Undercover {
 
     fn begin_next_round(&mut self, now_ms: u64, logs: &mut Vec<String>) {
         self.round += 1;
-        self.phase = UndercoverPhase::Describe;
         self.described.clear();
+        self.descriptions.clear();
         self.votes.clear();
-        self.deadline_ms = now_ms + UNDERCOVER_DESCRIBE_MS;
-        if let Some(first) = self.current_speaker() {
-            logs.push(format!(
-                "第 {} 轮描述开始（{} 人存活），@{} 先描述",
-                self.round,
-                self.alive.len(),
-                first
-            ));
-        }
+        self.begin_describe(now_ms, logs);
     }
 
     fn submit_description(
@@ -225,17 +239,15 @@ impl Undercover {
             return Err(GameError::new("empty_message", "描述内容不能为空"));
         }
         self.described.push(actor.clone());
+        self.descriptions.push(UnderDescription {
+            player: actor.clone(),
+            text: clean.clone(),
+        });
         let mut logs = vec![format!("@{actor} 描述：{clean}")];
         if self.all_described() {
             logs.extend(self.enter_voting(now_ms));
         } else {
             self.deadline_ms = now_ms + UNDERCOVER_DESCRIBE_MS;
-            if let Some(next) = self.current_speaker() {
-                logs.push(format!(
-                    "轮到 @{next} 描述（{} 秒）",
-                    UNDERCOVER_DESCRIBE_MS / 1000
-                ));
-            }
         }
         Ok(logs)
     }
@@ -406,6 +418,7 @@ impl Undercover {
         if actor == target {
             return Err(GameError::new("self_vote", "不能投给自己"));
         }
+        // 投票过程不逐条写日志（票型 / 进度由视图展示）；只有改票本身保留一条，避免公开模式下误以为没改
         let changed = self.votes.iter().any(|v| &v.voter == actor);
         if let Some(v) = self.votes.iter_mut().find(|v| &v.voter == actor) {
             v.target = target.clone();
@@ -425,17 +438,6 @@ impl Undercover {
             .all(|p| self.votes.iter().any(|v| &v.voter == p))
         {
             self.tally_votes(now_ms, &mut logs);
-        } else {
-            let n = self
-                .votes
-                .iter()
-                .filter(|v| self.alive.contains(&v.voter))
-                .count();
-            logs.push(format!(
-                "@{actor} 已投票（{}/{}）",
-                n,
-                self.alive.len()
-            ));
         }
         Ok(logs)
     }
@@ -488,12 +490,38 @@ impl Undercover {
         } else {
             planned_undercover_count(seats.len())
         };
-        let can_start = actor == host
+        let can_config = actor == host
             && matches!(
                 self.phase,
                 UndercoverPhase::Lobby | UndercoverPhase::Finished
-            )
-            && seats.len() >= UNDERCOVER_MIN_PLAYERS;
+            );
+        let can_start = can_config && seats.len() >= UNDERCOVER_MIN_PLAYERS;
+        let in_voting = self.phase == UndercoverPhase::Voting;
+        let voted_count = if in_voting {
+            self.alive
+                .iter()
+                .filter(|p| self.votes.iter().any(|v| &v.voter == *p))
+                .count() as u32
+        } else {
+            0
+        };
+        let votes: Vec<UnderVote> = if in_voting {
+            if self.blind_vote {
+                self.votes
+                    .iter()
+                    .filter(|v| &v.voter == actor && self.alive.contains(&v.voter))
+                    .cloned()
+                    .collect()
+            } else {
+                self.votes
+                    .iter()
+                    .filter(|v| self.alive.contains(&v.voter))
+                    .cloned()
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
         UndercoverView {
             phase: self.phase,
             round: self.round,
@@ -502,7 +530,9 @@ impl Undercover {
             speaker: self.current_speaker(),
             deadline_ms: if matches!(
                 self.phase,
-                UndercoverPhase::Describe | UndercoverPhase::Voting
+                UndercoverPhase::Reveal
+                    | UndercoverPhase::Describe
+                    | UndercoverPhase::Voting
             ) {
                 self.deadline_ms
             } else {
@@ -516,13 +546,13 @@ impl Undercover {
                 seats.iter().any(|p| p == actor)
             },
             you_alive,
-            votes: if self.phase == UndercoverPhase::Voting {
-                self.votes.clone()
-            } else {
-                Vec::new()
-            },
+            votes,
+            voted_count,
             last_vote: self.last_vote.clone(),
+            round_descriptions: self.descriptions.clone(),
+            can_config,
             can_start,
+            blind_vote: self.blind_vote,
             undercover_count,
             winner: self.winner,
             result_text: self.result_text.clone(),
@@ -568,6 +598,26 @@ impl Game for Undercover {
                 Ok(self.start_game(seats, now_ms))
             }
             GameAction::Vote { target } => self.cast_vote(actor, &target, now_ms),
+            GameAction::SetUndercoverRules { blind_vote } => {
+                if actor != host {
+                    return Err(GameError::new("not_host", "只有房主可以修改规则"));
+                }
+                if !matches!(
+                    self.phase,
+                    UndercoverPhase::Lobby | UndercoverPhase::Finished
+                ) {
+                    return Err(GameError::new(
+                        "wrong_phase",
+                        "游戏进行中，下一局开始前再改规则",
+                    ));
+                }
+                self.blind_vote = blind_vote;
+                Ok(vec![if blind_vote {
+                    "房主设置投票方式：盲投（全部投完再亮票）".to_string()
+                } else {
+                    "房主设置投票方式：公开实时票型".to_string()
+                }])
+            }
             _ => Err(GameError::new("wrong_game", "谁是卧底不支持该动作")),
         }
     }
@@ -578,6 +628,9 @@ impl Game for Undercover {
         }
         let mut logs = Vec::new();
         match self.phase {
+            UndercoverPhase::Reveal => {
+                self.begin_describe(now_ms, &mut logs);
+            }
             UndercoverPhase::Describe => {
                 let Some(sp) = self.current_speaker() else {
                     logs.extend(self.enter_voting(now_ms));
@@ -589,12 +642,6 @@ impl Game for Undercover {
                     logs.extend(self.enter_voting(now_ms));
                 } else {
                     self.deadline_ms = now_ms + UNDERCOVER_DESCRIBE_MS;
-                    if let Some(next) = self.current_speaker() {
-                        logs.push(format!(
-                            "轮到 @{next} 描述（{} 秒）",
-                            UNDERCOVER_DESCRIBE_MS / 1000
-                        ));
-                    }
                 }
             }
             UndercoverPhase::Voting => {
@@ -609,7 +656,7 @@ impl Game for Undercover {
     fn needs_tick(&self) -> bool {
         matches!(
             self.phase,
-            UndercoverPhase::Describe | UndercoverPhase::Voting
+            UndercoverPhase::Reveal | UndercoverPhase::Describe | UndercoverPhase::Voting
         )
     }
 
@@ -625,7 +672,9 @@ impl Game for Undercover {
         }
         if matches!(
             self.phase,
-            UndercoverPhase::Describe | UndercoverPhase::Voting
+            UndercoverPhase::Reveal
+                | UndercoverPhase::Describe
+                | UndercoverPhase::Voting
         ) {
             self.participants.retain(|p| p != player);
             self.alive.retain(|p| p != player);
@@ -637,17 +686,14 @@ impl Game for Undercover {
                 return logs;
             }
             match self.phase {
+                UndercoverPhase::Reveal => {
+                    // 看词阶段继续倒计时，到点自动进入描述
+                }
                 UndercoverPhase::Describe => {
                     if self.all_described() {
                         logs.extend(self.enter_voting(now_ms));
                     } else {
                         self.deadline_ms = now_ms + UNDERCOVER_DESCRIBE_MS;
-                        if let Some(next) = self.current_speaker() {
-                            logs.push(format!(
-                                "轮到 @{next} 描述（{} 秒）",
-                                UNDERCOVER_DESCRIBE_MS / 1000
-                            ));
-                        }
                     }
                 }
                 UndercoverPhase::Voting => {
@@ -677,7 +723,9 @@ impl Game for Undercover {
     fn phase_label(&self) -> &'static str {
         match self.phase {
             UndercoverPhase::Lobby => "waiting",
-            UndercoverPhase::Describe | UndercoverPhase::Voting => "playing",
+            UndercoverPhase::Reveal
+            | UndercoverPhase::Describe
+            | UndercoverPhase::Voting => "playing",
             UndercoverPhase::Finished => "ended",
         }
     }
@@ -689,6 +737,10 @@ impl Game for Undercover {
         now_ms: u64,
     ) -> Result<Vec<String>, GameError> {
         match self.phase {
+            UndercoverPhase::Reveal => Err(GameError::new(
+                "wrong_phase",
+                "看词阶段先记住自己的词，稍后开始描述",
+            )),
             UndercoverPhase::Describe => {
                 if !self.alive.contains(actor) {
                     return Err(GameError::new("not_alive", "你已出局或未参战，不能发言"));
@@ -735,6 +787,7 @@ mod tests {
         format!("p{i}")
     }
 
+    /// 房主开局并推进看词阶段，返回已进入第 1 轮描述的游戏。
     fn started(n: usize) -> (Undercover, Vec<PlayerId>) {
         let s = seats(n);
         let mut g = Undercover::new(7);
@@ -742,6 +795,10 @@ mod tests {
             .handle(&s, &pid(1), &pid(1), GameAction::Start, T0)
             .expect("host with enough players can start");
         assert!(!logs.is_empty());
+        assert_eq!(g.phase(), UndercoverPhase::Reveal, "开局先进入看词阶段");
+        let logs = g.tick(&s, T0 + UNDERCOVER_REVEAL_MS);
+        assert!(!logs.is_empty(), "看词阶段到点自动进入描述");
+        assert_eq!(g.phase(), UndercoverPhase::Describe);
         (g, s)
     }
 
@@ -818,14 +875,25 @@ mod tests {
         assert_eq!(e.code, "wrong_game");
 
         g.handle(&four, &pid(1), &pid(1), GameAction::Start, T0).unwrap();
+        assert_eq!(g.phase(), UndercoverPhase::Reveal);
+        let vr = view(&g, &four, "p1");
+        assert_eq!(vr.round, 1);
+        assert_eq!(vr.participants.len(), 4);
+        assert_eq!(vr.alive.len(), 4);
+        assert_eq!(vr.speaker, None, "看词阶段还没有发言者");
+        assert_eq!(vr.deadline_ms, T0 + UNDERCOVER_REVEAL_MS);
+        assert_eq!(vr.undercover_count, 1);
+        assert!(vr.can_start == false, "进行中不能再开始");
+        // 看词阶段不能发言
+        let e = g.guess(&pid(1), "我准备好了", T0 + 100).unwrap_err();
+        assert_eq!(e.code, "wrong_phase");
+        // 看词阶段到点进入描述阶段，从第 1 人开始
+        let logs = g.tick(&four, T0 + UNDERCOVER_REVEAL_MS);
+        assert!(logs.iter().any(|l| l.contains("第 1 轮描述开始") && l.contains("@p1")), "logs: {logs:?}");
         assert_eq!(g.phase(), UndercoverPhase::Describe);
         let v = view(&g, &four, "p1");
-        assert_eq!(v.round, 1);
-        assert_eq!(v.participants.len(), 4);
-        assert_eq!(v.alive.len(), 4);
         assert_eq!(v.speaker.as_deref(), Some("p1"));
-        assert_eq!(v.undercover_count, 1);
-        assert!(v.can_start == false, "进行中不能再开始");
+        assert_eq!(v.deadline_ms, T0 + UNDERCOVER_REVEAL_MS + UNDERCOVER_DESCRIBE_MS);
         // 开局中不能再次 Start
         let e = g.handle(&four, &pid(1), &pid(1), GameAction::Start, T0).unwrap_err();
         assert_eq!(e.code, "wrong_phase");
@@ -891,12 +959,16 @@ mod tests {
         let e = g.guess(&pid(5), "我也想说", T0 + 100).unwrap_err();
         assert_eq!(e.code, "not_alive");
 
-        // p1 描述 → 轮到 p2，截止时间重置
+        // p1 描述 → 轮到 p2，截止时间重置；不再逐条写「轮到谁」日志
         let logs = g.guess(&pid(1), "  圆的，可以吃  ", T0 + 1_000).unwrap();
-        assert!(logs[0].contains("@p1 描述：圆的，可以吃"), "logs: {logs:?}");
-        assert!(logs.iter().any(|l| l.contains("@p2")), "提示下一位: {logs:?}");
+        assert_eq!(logs, vec!["@p1 描述：圆的，可以吃".to_string()]);
         assert_eq!(g.current_speaker().as_deref(), Some("p2"));
         assert_eq!(view(&g, &four, "p2").deadline_ms, T0 + 1_000 + UNDERCOVER_DESCRIBE_MS);
+        // 本轮描述可回顾
+        let rv = view(&g, &four, "p2");
+        assert_eq!(rv.round_descriptions.len(), 1);
+        assert_eq!(rv.round_descriptions[0].player, "p1");
+        assert_eq!(rv.round_descriptions[0].text, "圆的，可以吃");
         // p1 描述完不能再发
         let e = g.guess(&pid(1), "再来一句", T0 + 1_100).unwrap_err();
         assert_eq!(e.code, "not_your_turn");
@@ -905,14 +977,16 @@ mod tests {
         let e = g.guess(&pid(2), "   ", T0 + 1_200).unwrap_err();
         assert_eq!(e.code, "empty_message");
 
-        assert!(g.guess(&pid(2), "甜的", T0 + 1_300).unwrap().iter().any(|l| l.contains("@p3")));
-        assert!(g.guess(&pid(3), "我也常吃", T0 + 1_400).unwrap().iter().any(|l| l.contains("@p4")));
+        assert_eq!(g.guess(&pid(2), "甜的", T0 + 1_300).unwrap(), vec!["@p2 描述：甜的".to_string()]);
+        assert_eq!(g.guess(&pid(3), "我也常吃", T0 + 1_400).unwrap(), vec!["@p3 描述：我也常吃".to_string()]);
         let logs = g.guess(&pid(4), "早餐也会吃", T0 + 1_500).unwrap();
+        assert!(logs.iter().any(|l| l.contains("@p4 描述：早餐也会吃")), "最后一条描述照常记录: {logs:?}");
         assert!(logs.iter().any(|l| l.contains("进入投票阶段")), "全员描述后进入投票: {logs:?}");
         assert_eq!(g.phase(), UndercoverPhase::Voting);
         let v = view(&g, &four, "p1");
         assert_eq!(v.speaker, None);
         assert_eq!(v.deadline_ms, T0 + 1_500 + UNDERCOVER_VOTE_MS);
+        assert_eq!(v.round_descriptions.len(), 4, "投票阶段仍可回顾本轮全部描述");
         // 投票阶段可以普通聊天（进日志，不影响投票）
         let chat = g.guess(&pid(2), "我觉得是甲", T0 + 1_600).unwrap();
         assert_eq!(chat, vec!["@p2：我觉得是甲".to_string()]);
@@ -1083,14 +1157,15 @@ mod tests {
     fn timeouts_skip_description_and_abstain_votes() {
         let (mut g, four) = started(4);
         // 每次超时跳过一名，直到全部跳过进入投票
+        let d0 = T0 + UNDERCOVER_REVEAL_MS + UNDERCOVER_DESCRIBE_MS;
         for i in 0..4usize {
-            let now = T0 + UNDERCOVER_DESCRIBE_MS * (i as u64 + 1) + 10;
+            let now = d0 + UNDERCOVER_DESCRIBE_MS * i as u64 + 10;
             let logs = g.tick(&four, now);
             assert!(logs.iter().any(|l| l.contains("超时，跳过")), "logs: {logs:?}");
             assert_eq!(g.described.len(), i + 1);
         }
         assert_eq!(g.phase(), UndercoverPhase::Voting);
-        let vote_deadline = T0 + UNDERCOVER_DESCRIBE_MS * 4 + 10 + UNDERCOVER_VOTE_MS;
+        let vote_deadline = d0 + UNDERCOVER_DESCRIBE_MS * 3 + 10 + UNDERCOVER_VOTE_MS;
         // 未到点不推进
         assert!(g.tick(&four, vote_deadline - 1).is_empty());
         let logs = g.tick(&four, vote_deadline);
@@ -1103,7 +1178,6 @@ mod tests {
         assert!(lv.tie);
         assert_eq!(lv.eliminated, None);
         assert!(lv.votes.is_empty(), "全员弃权无票");
-        assert!(!g.needs_tick() || g.phase() == UndercoverPhase::Describe);
         // 未到截止时间 tick 不产生任何日志
         assert!(g.tick(&four, vote_deadline + 1).is_empty());
     }
@@ -1128,9 +1202,9 @@ mod tests {
         assert_eq!(g.current_speaker().as_deref(), Some("p1"));
         let rest: Vec<PlayerId> = four.iter().filter(|p| p.as_str() != "p1").cloned().collect();
         let logs = g.on_player_removed(&rest, &pid(1), T0 + 500);
-        assert!(logs.iter().any(|l| l.contains("轮到 @p2")), "logs: {logs:?}");
+        assert!(logs.iter().any(|l| l.contains("离开了游戏")), "logs: {logs:?}");
         assert_eq!(g.phase(), UndercoverPhase::Describe);
-        assert_eq!(g.current_speaker().as_deref(), Some("p2"));
+        assert_eq!(g.current_speaker().as_deref(), Some("p2"), "被移除的是当前发言者时自动轮到下一个");
         assert_eq!(g.alive.len(), 3);
         assert!(g.alive.contains(&uc));
         assert!(g.take_outcome().is_none());
@@ -1171,7 +1245,7 @@ mod tests {
         let logs = g
             .handle(&rest, &pid(1), &others[0], GameAction::Vote { target: target.clone() }, T0 + 1_300)
             .unwrap();
-        assert!(logs.iter().any(|l| l.contains("已投票")), "logs: {logs:?}");
+        assert!(logs.is_empty(), "投票过程不逐条写日志: {logs:?}");
         g.handle(&rest, &pid(1), &others[1], GameAction::Vote { target: others[0].clone() }, T0 + 1_400)
             .unwrap();
         let logs = g
@@ -1209,16 +1283,28 @@ mod tests {
         let e = g.handle(&five, &pid(1), &pid(2), GameAction::Start, T0 + 2_500).unwrap_err();
         assert_eq!(e.code, "not_host");
 
-        let logs = g.handle(&five, &pid(1), &pid(1), GameAction::Start, T0 + 3_000).unwrap();
+        let start_at = T0 + 3_000;
+        let logs = g.handle(&five, &pid(1), &pid(1), GameAction::Start, start_at).unwrap();
         assert!(logs[0].contains("5 人参与") && logs[0].contains("1 名卧底"), "logs: {logs:?}");
-        assert_eq!(g.phase(), UndercoverPhase::Describe);
+        assert_eq!(g.phase(), UndercoverPhase::Reveal, "再来一局也先看词");
         assert_eq!(g.round, 1);
         assert_eq!(g.participants.len(), 5);
         assert_eq!(g.alive.len(), 5);
         assert_eq!(g.undercovers.len(), 1);
         assert!(g.last_vote.is_none());
-        assert_eq!(view(&g, &five, "p5").your_word.is_some(), true, "新一局 p5 拿到词");
-        assert_eq!(view(&g, &five, "p1").deadline_ms, T0 + 3_000 + UNDERCOVER_DESCRIBE_MS);
+        assert!(view(&g, &five, "p5").your_word.is_some(), "新一局 p5 拿到词");
+        assert_eq!(
+            view(&g, &five, "p1").deadline_ms,
+            start_at + UNDERCOVER_REVEAL_MS
+        );
+        let logs = g.tick(&five, start_at + UNDERCOVER_REVEAL_MS);
+        assert!(logs.iter().any(|l| l.contains("第 1 轮描述开始")), "logs: {logs:?}");
+        assert_eq!(g.phase(), UndercoverPhase::Describe);
+        assert_eq!(view(&g, &five, "p1").speaker.as_deref(), Some("p1"));
+        assert_eq!(
+            view(&g, &five, "p1").deadline_ms,
+            start_at + UNDERCOVER_REVEAL_MS + UNDERCOVER_DESCRIBE_MS
+        );
     }
 
     #[test]
@@ -1256,6 +1342,8 @@ mod tests {
         assert_eq!(chat, vec!["@p1：等人中".to_string()]);
         g.handle(&four, &pid(1), &pid(1), GameAction::Start, T0).unwrap();
         assert_eq!(g.phase_label(), "playing");
+        assert_eq!(g.phase(), UndercoverPhase::Reveal);
+        g.tick(&four, T0 + UNDERCOVER_REVEAL_MS);
         let uc = g.undercovers[0].clone();
         describe_all(&mut g, &four, T0 + 1_000);
         vote_all(&mut g, &four, &uc, T0 + 2_000);
@@ -1263,5 +1351,111 @@ mod tests {
         // 结束后仍可聊天
         let chat = g.guess(&pid(2), "下一局再来", T0 + 3_000).unwrap();
         assert_eq!(chat, vec!["@p2：下一局再来".to_string()]);
+    }
+
+    #[test]
+    fn blind_vote_rule_is_host_only_and_hides_others_votes() {
+        let mut g = Undercover::new(7);
+        let four = seats(4);
+        assert!(!view(&g, &four, "p1").blind_vote, "默认公开实时票型");
+        assert!(view(&g, &four, "p1").can_config, "房主在大厅可以改规则");
+        assert!(!view(&g, &four, "p2").can_config, "非房主不能改规则");
+        let e = g
+            .handle(&four, &pid(1), &pid(2), GameAction::SetUndercoverRules { blind_vote: true }, T0)
+            .unwrap_err();
+        assert_eq!(e.code, "not_host");
+        let logs = g
+            .handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRules { blind_vote: true }, T0)
+            .unwrap();
+        assert!(logs[0].contains("盲投"), "logs: {logs:?}");
+        assert!(view(&g, &four, "p2").blind_vote, "所有视图同步当前投票方式");
+        let logs = g
+            .handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRules { blind_vote: false }, T0)
+            .unwrap();
+        assert!(logs[0].contains("公开实时票型"), "logs: {logs:?}");
+        assert!(!view(&g, &four, "p2").blind_vote);
+        // 再切回盲投并开局：对局中不能再改
+        let logs = g
+            .handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRules { blind_vote: true }, T0)
+            .unwrap();
+        assert!(logs[0].contains("盲投"));
+        g.handle(&four, &pid(1), &pid(1), GameAction::Start, T0).unwrap();
+        g.tick(&four, T0 + UNDERCOVER_REVEAL_MS);
+        describe_all(&mut g, &four, T0 + 1_000);
+        let e = g
+            .handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRules { blind_vote: false }, T0 + 1_500)
+            .unwrap_err();
+        assert_eq!(e.code, "wrong_phase", "对局中不能改投票方式");
+        assert_eq!(g.phase(), UndercoverPhase::Voting);
+        // 每人只看到自己的票；voted_count 仍在统计真实已投人数
+        assert!(g.handle(&four, &pid(1), &pid(1), GameAction::Vote { target: pid(2) }, T0 + 2_000).unwrap().is_empty());
+        let v1 = view(&g, &four, "p1");
+        assert_eq!(v1.votes.len(), 1);
+        assert_eq!(v1.votes[0].target, "p2");
+        assert_eq!(v1.voted_count, 1);
+        assert!(v1.blind_vote);
+        let v2 = view(&g, &four, "p2");
+        assert!(v2.votes.is_empty(), "盲投时看不到别人的票");
+        assert_eq!(v2.voted_count, 1, "但能看到已投人数");
+
+        g.handle(&four, &pid(1), &pid(2), GameAction::Vote { target: pid(3) }, T0 + 2_100).unwrap();
+        let v1 = view(&g, &four, "p1");
+        assert_eq!(v1.votes.len(), 1);
+        assert_eq!(v1.votes[0].voter, "p1");
+        assert_eq!(v1.voted_count, 2);
+        let v3 = view(&g, &four, "p3");
+        assert!(v3.votes.is_empty());
+        assert_eq!(v3.voted_count, 2);
+
+        g.handle(&four, &pid(1), &pid(3), GameAction::Vote { target: pid(2) }, T0 + 2_200).unwrap();
+        let logs = g
+            .handle(&four, &pid(1), &pid(4), GameAction::Vote { target: pid(2) }, T0 + 2_300)
+            .unwrap();
+        assert!(logs.iter().any(|l| l.contains("投票结果")), "全部投完才公开计票: {logs:?}");
+        let v = view(&g, &four, "p1");
+        let lv = v.last_vote.expect("last_vote");
+        assert_eq!(lv.votes.len(), 4, "计票后公开全部 4 票");
+        assert_eq!(lv.eliminated.as_deref(), Some("p2"), "p2 得 3 票被淘汰");
+        assert!(v.votes.is_empty(), "投票阶段结束后当前票清空");
+        assert_eq!(v.voted_count, 0);
+    }
+
+    #[test]
+    fn round_descriptions_are_public_and_cleared_each_round() {
+        let (mut g, four) = started(4);
+        let uc = g.undercovers[0].clone();
+        g.guess(&pid(1), "第一句", T0 + 100).unwrap();
+        g.guess(&pid(2), "第二句", T0 + 200).unwrap();
+        let v = view(&g, &four, "p4");
+        assert_eq!(
+            v.round_descriptions,
+            vec![
+                UnderDescription { player: "p1".into(), text: "第一句".into() },
+                UnderDescription { player: "p2".into(), text: "第二句".into() },
+            ],
+            "所有人的描述都可回顾"
+        );
+        g.guess(&pid(3), "第三句", T0 + 300).unwrap();
+        g.guess(&pid(4), "第四句", T0 + 400).unwrap();
+        assert_eq!(view(&g, &four, "p1").round_descriptions.len(), 4, "投票阶段仍保留本轮四条描述");
+        // 淘汰一名平民进入第 2 轮：描述回顾清空，只累积新一轮
+        let target = four
+            .iter()
+            .find(|p| **p != uc && p.as_str() != "p1")
+            .cloned()
+            .unwrap();
+        let other = four.iter().find(|p| **p != target).cloned().unwrap();
+        for p in &four {
+            let t = if *p == target { other.clone() } else { target.clone() };
+            g.handle(&four, &pid(1), p, GameAction::Vote { target: t }, T0 + 500).unwrap();
+        }
+        assert_eq!(g.phase(), UndercoverPhase::Describe, "淘汰平民后继续第 2 轮");
+        assert_eq!(g.round, 2);
+        let v = view(&g, &four, "p1");
+        assert!(v.round_descriptions.is_empty(), "新一轮清空描述回顾");
+        g.guess(&pid(1), "新一轮开头", T0 + 600).unwrap();
+        let v = view(&g, &four, "p2");
+        assert_eq!(v.round_descriptions.len(), 1);
+        assert_eq!(v.round_descriptions[0].text, "新一轮开头");
     }
 }

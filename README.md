@@ -18,7 +18,7 @@
   - **词库难度可设**：房主在等待开局/一局结束后可切「简单（只抽两字词）/ 标准（全部 5000 词，默认）/ 进阶（只抽三字、四字词）」，下一局生效并写日志；猜者只看到当前档位文案。
   - **纯聊天**：输入框里以 `/` 开头的内容按聊天处理（如 `/画得真好`）——只进事件日志，不算猜词、不记猜错、不触发提示；作画阶段画手也可以用 `/` 发言。
   - **保存画作**：公布阶段与结算页有「保存画作」按钮，把当前画布导出为 960 宽的白底 PNG（底部附「答案 / 画手」脚注，文件名带答案与时间戳）并下载。
-- **谁是卧底**：4–8 人，平民拿同一个词、卧底拿一个相近的词（词对库 `crates/engine/src/words_data/undercover_pairs.txt`，254 组、508 个不重复词，尽量不连续两局重复）。**4–5 人 1 名卧底，6–8 人 2 名卧底**。流程：房主开始 → 存活玩家按座位顺序轮流用一句话描述自己的词（每人 25 秒，超时跳过，别人不能插话）→ 投票阶段（每人 1 票、不能投自己、可改票，全部投完或 25 秒到自动计票）→ 最高票者出局并公开身份（平民/卧底），平票或无人投票则本轮无人出局，进入下一轮描述 → **卧底全部出局平民阵营胜；卧底人数 ≥ 平民人数卧底阵营胜**。积分：胜方每人 +30、负方每人 +10（观战者不计）。结算公开全员身份与各轮票型；房主可「再来一局」（中途加入者下一局参战）；中途离开视为退出本局（卧底离开则平民直接获胜）。
+- **谁是卧底**：4–8 人，平民拿同一个词、卧底拿一个相近的词（词对库 `crates/engine/src/words_data/undercover_pairs.txt`，254 组、508 个不重复词，尽量不连续两局重复）。**4–5 人 1 名卧底，6–8 人 2 名卧底**。流程：房主开始 → **看词 6 秒**（所有人拿到自己的词、不能发言）→ 存活玩家按座位顺序轮流用一句话描述自己的词（每人 25 秒，超时跳过，别人不能插话；描述实时累积进「本轮描述」回顾）→ 投票阶段（每人 1 票、不能投自己、可改票；默认**公开实时票型**，房主可在等待/结算阶段切「**盲投**」（投票中只看到自己的票与已投人数，全部投完或 25 秒到统一亮票）；全部投完或 25 秒到自动计票）→ 最高票者出局并公开身份（平民/卧底），平票或无人投票则本轮无人出局，进入下一轮描述 → **卧底全部出局平民阵营胜；卧底人数 ≥ 平民人数卧底阵营胜**。积分：胜方每人 +30、负方每人 +10（观战者不计）。投票页展示「本轮描述」回顾，结算公开全员身份与各轮票型；房主可「再来一局」（中途加入者下一局参战）；中途离开视为退出本局（卧底离开则平民直接获胜）。右侧玩家席 chip 会显示局内状态（看词/发言中/已描述/已投/未投/出局/身份）；玩家发言在日志里是卡片、系统消息是小字单行；手机端聊天/描述输入栏固定在视口底部。
 - **坦克大战**：2–4 人实时对战，服务端 30Hz 权威模拟 + 客户端插值渲染。经典四向操作：方向键 / WASD 移动（朝向即炮口），空格 / J 开火（按住连发，冷却约 0.55 秒），手机端提供虚拟方向键与开火键。每人 3 条命，被炮弹击中掉一条命、掉光淘汰；被击毁 1.5 秒后重生并带 2 秒无敌保护，最后还活着的坦克获胜。单局限时 3 分钟，到点按剩余命数、再按击毁数判定。3 张左右对称的 20×15 地图（`#` 砖墙可被炮弹打碎、`@` 钢墙不可破）；中途加入者为观战，下一局才参战；房主在浮层点「开始对局」/「再来一局」。**规则可设**：房主在右侧面板切「每人 3 条命淘汰（默认）」或「先到 N 杀」（目标可选 3/5/7/10/15/20，被击毁后 1.5 秒重生不扣命，先完成 N 次击毁者胜；超时按击毁数判定），以及地图（随机 / 地图 1–3），下一局生效并写日志。
 - **用户 / 积分 / 战绩**：
   - **记住用户（无密码）**：输入昵称即自动注册/登录，**昵称全局唯一**（同名再登录回到同一账户，不会重复建号）；登录凭证存在浏览器 `localStorage`，下次打开自动以该身份进入并预填昵称，不用重新输入（首页/加入页有「切换账号」）。服务端在 `create` / `join` / `quick_join` / `welcome` 里也回带用户资料与凭证，兼容旧路径。
@@ -130,8 +130,9 @@ bash scripts/public-url.sh   # 只打印 cpolar 当前公网地址；日志 5 �
 { "type": "join", "room": "K7M2QX", "name": "小明", "token": null, "password": "可选", "user_token": "可选：登录凭证" }   // token 为重连凭证
 { "type": "login", "nickname": "小明" }                                                // 按昵称登录/注册（昵称唯一）→ logged_in
 { "type": "login", "token": "32位hex" }                                                // 或凭浏览器缓存的用户凭证登录 → logged_in
-{ "type": "action", "action": { "type": "place", "r": 7, "c": 7 } }   // 或 resign / undo_request / undo_answer{accept} / set_time_control{total_secs,move_secs} / set_guess_mode{loose} / set_rounds{rounds} / set_word_level{level} / set_tank_rules{mode,kill_target,map} / vote{target} / rematch / start / pick_word{index} / skip_round
+{ "type": "action", "action": { "type": "place", "r": 7, "c": 7 } }   // 或 resign / undo_request / undo_answer{accept} / set_time_control{total_secs,move_secs} / set_guess_mode{loose} / set_rounds{rounds} / set_word_level{level} / set_tank_rules{mode,kill_target,map} / vote{target} / set_undercover_rules{blind_vote} / rematch / start / pick_word{index} / skip_round
 // vote：谁是卧底投票（target = 存活玩家 id，不能投自己；投票阶段可改票，全部投完立即计票）
+// set_undercover_rules：谁是卧底投票方式（blind_vote=true 盲投 / false 公开实时票型）；仅房主、仅等待/结算阶段可改，下一局生效
 // set_rounds.rounds：0 = 每人画一次（按开局人数），1–5 = 固定轮数（超出钳制到 5）；仅房主、仅等待/结算阶段可改
 // set_word_level.level：simple（两字词）/ mixed（全部，默认）/ hard（三字及以上）；仅房主、仅等待/结算阶段可改，下一局生效
 // set_tank_rules：mode = elimination（每人 3 条命淘汰，默认）| kills（先到 N 杀）；kill_target 1–20；map 0 = 随机 / 1–3 = 固定地图；仅房主、仅等待/结算阶段可改
@@ -169,10 +170,11 @@ bash scripts/public-url.sh   # 只打印 cpolar 当前公网地址；日志 5 �
 //                                     mode, kill_target, map_setting, can_config, seq }；
 // 进行中位置等以 tank_tick 实时帧为准（约 30Hz），room_state 只在阶段变化 / 击毁 / 重生 / 结束时补发
 // room_state.game（你画我猜）里含 rounds_setting、word_level（simple/mixed/hard）等设置字段
-// room_state.game 在谁是卧底里是 { kind:"undercover", phase: lobby|describe|voting|finished, round, participants, alive, speaker, deadline_ms,
-//   your_word, your_role, you_are_player, you_alive, votes:[{voter,target}], last_vote:{round,eliminated,role,tie,votes},
-//   can_start, undercover_count, winner, result_text, roles:[{player,role,alive}] }；your_word 只给参赛者本人，
-//   your_role 只在出局后/结算后公开，roles 只在 finished 阶段非空
+// room_state.game 在谁是卧底里是 { kind:"undercover", phase: lobby|reveal|describe|voting|finished, round, participants, alive, speaker, deadline_ms,
+//   your_word, your_role, you_are_player, you_alive, votes:[{voter,target}], voted_count, last_vote:{round,eliminated,role,tie,votes},
+//   round_descriptions:[{player,text}], can_config, can_start, blind_vote, undercover_count, winner, result_text, roles:[{player,role,alive}] }；
+//   your_word 只给参赛者本人，your_role 只在出局后/结算后公开，roles 只在 finished 阶段非空；
+//   投票阶段 blind_vote=true 时 votes 只含你自己的票（计票后 last_vote.votes 公开完整票型），voted_count 始终为已投人数
 { "type": "tank_tick", "tick": { "seq", "now_ms", "tanks": [{ "player","x","y","dir","lives","kills","alive","invulnerable","respawn_at_ms" }],
                                  "bullets": [{ "id","owner","x","y","dir" }], "broken": [格下标], "blasts": [[x,y]] } }
 { "type": "notice", "text": "..." }
@@ -193,14 +195,14 @@ bash scripts/public-url.sh   # 只打印 cpolar 当前公网地址；日志 5 �
 - **用户 / 积分 / 战绩**：`crates/server/src/store.rs`。用户表 `users(id, nickname UNIQUE COLLATE NOCASE, token UNIQUE, points, created_at)` 存在 SQLite（`rusqlite` 的 bundled 模式，自带 sqlite3 源码，无系统库依赖；`Mutex<Connection>` 串行化短 SQL；WAL + `synchronous=NORMAL`）。昵称即账号（无密码）：`login { nickname }` 或建房/加入时按昵称自动查找/创建，带有效 `user_token` 则以账户为准；`Welcome` / `LoggedIn` 回带 `user`（id/nickname/points）与 `user_token`。每个座位绑定 `user_id`，`PlayerView.points` 展示累计积分。游戏引擎在分出胜负时通过 `Game::take_outcome()` 一次性产出 `MatchOutcome { winner, winner_label（阵营赛胜方标签，个人赛 None）, awards（每人本局积分）, detail }`（五子棋胜 +30 负 +10 平 +15；坦克胜 +30 其余参战 +10 平 +15；你画我猜按总分名次 30/20/10/5；谁是卧底胜方阵营每人 +30、负方 +10，`winner=None`、`winner_label="平民阵营"` 或 `"卧底阵营"`）；`Room::broadcast` 开头统一 `settle_if_needed`：一局的所有加分合并成**一个 SQLite 事务**（`Store::add_points_batch`，避免逐人提交/刷盘拖慢房间锁）、回填玩家积分、写一条 `本局积分：甲 +30，乙 +10` 日志、把 `MatchRecord` 追加到 `data/matches.jsonl`（锁内单次 `write_all`，写满 5000 行轮转为 `matches.jsonl.1`，只保留一份归档；启动时归档 + 主文件一起读回，内存保留最近 200 条）。本局中途离开而判负的玩家通过 `Room.recent_removed` 也能记上参与积分与战绩。`leaderboard(20)` 查积分 > 0 的用户（降序）；`matches_for(nickname)` 在内存最近 200 条战绩里过滤。
 - **同账号顶号**：同一账号在另一个标签页打开同一房间时，`resume_slot` 复用原座位并顶掉旧连接，顶替时向旧连接发送 WebSocket 关闭码 **4001**；前端 `net.js` 对 4001 不自动重连并回调 `onKicked`，`app.js` 清掉房间会话回首页并提示，避免旧标签页自动重连反向顶号形成循环（普通断线/慢客户端被踢仍是默认关闭码，照常自动重连恢复）。
 - **定时器**：你画我猜的选词 15s / 作画 90s / 揭晓 5s 全部由服务端按 `deadline_ms` 推进（500ms tick），视图下发 `now_ms` 让前端校正时钟显示倒计时。谁是卧底：描述阶段每个发言者 25s、投票阶段 25s，同样由 `tick`（500ms）推进——描述超时跳过该玩家，投票超时未投者视为弃权后计票；行动本身（描述提交 / 全员投完）会立即推进阶段并重置 `deadline_ms`。五子棋的总限时/每步限时同理：`total_deadline_ms` / `move_deadline_ms` 由服务端判定超时（轮到走棋的一方判负），前端按 `now_ms` 本地渲染倒计时；悔棋等待回应期间服务端暂停计时（`time_paused`），恢复时把暂停时长补回截止时间。
-- **谁是卧底**：`crates/engine/src/undercover.rs`。词对从 `words_data/undercover_pairs.txt`（`平民词|卧底词`，254 组、508 个互不相同的 2–4 字词，编译期嵌入）随机抽取并随机决定哪边是卧底词，`used_pairs` 让同一引擎实例尽量不连续重复（全部用完后清空）；4–5 人 1 名卧底、6–8 人 2 名（`planned_undercover_count`）。阶段状态机 `Lobby → Describe（存活者按参赛顺序逐个发言）→ Voting → Describe … → Finished`；`described` 记录本轮已发言者，`votes` 同一投票人只保留最新一票，`tick` 处理超时；计票只看存活玩家之间的有效票，最高票唯一则淘汰并公开身份（`last_vote` 保存本轮票型与结果），平票/无人投票则无人淘汰直接进入下一轮；`evaluate` 判定「卧底全部出局 → 平民胜」或「卧底存活数 ≥ 平民存活数 → 卧底胜」并结算（胜方 +30 / 负方 +10，`winner_label` 写阵营名、`winner = null`）。离开房间视为退出本局：从参赛/存活/票型里移除，卧底离开通常直接判平民胜；`last_vote`/`roles`/日志用于前端展示身份揭晓。
+- **谁是卧底**：`crates/engine/src/undercover.rs`。词对从 `words_data/undercover_pairs.txt`（`平民词|卧底词`，254 组、508 个互不相同的 2–4 字词，编译期嵌入）随机抽取并随机决定哪边是卧底词，`used_pairs` 让同一引擎实例尽量不连续重复（全部用完后清空）；4–5 人 1 名卧底、6–8 人 2 名（`planned_undercover_count`）。阶段状态机 `Lobby → Reveal（6s 看词，不能发言）→ Describe（存活者按参赛顺序逐个发言）→ Voting → Describe … → Finished`；`described` 记录本轮已发言者，`descriptions` 保存本轮描述（投票阶段 `round_descriptions` 回顾，新一轮清空）；`votes` 同一投票人只保留最新一票，`tick` 处理看词/描述/投票超时；计票只看存活玩家之间的有效票，最高票唯一则淘汰并公开身份（`last_vote` 保存本轮票型与结果），平票/无人投票则无人淘汰直接进入下一轮；`blind_vote` 由房主在等待/结算阶段通过 `SetUndercoverRules` 修改（进行中拒绝），盲投时 `view_for` 只保留收件人自己的票并给出真实 `voted_count`，计票后 `last_vote.votes` 全量公开；`evaluate` 判定「卧底全部出局 → 平民胜」或「卧底存活数 ≥ 平民存活数 → 卧底胜」并结算（胜方 +30 / 负方 +10，`winner_label` 写阵营名、`winner = null`）。日志只保留关键事件（开局、看词、进入投票、改票、计票结果、胜负与积分），不再逐条写「轮到谁」「已投 x/y」；离开房间视为退出本局：从参赛/存活/票型/描述移除，卧底离开通常直接判平民胜；`last_vote`/`roles`/日志用于前端展示身份揭晓。
 - **状态机可测**：`engine` 不依赖 tokio/axum，`now_ms` 由外部传入，超时逻辑用假时钟单测覆盖。
 
 ## 测试
 
 ```bash
 source scripts/env.sh
-cargo test --workspace          # engine 80 个单测；server 6 个单测
+cargo test --workspace          # engine 82 个单测；server 8 个单测
 
 # 全量一键：自动用临时 DATA_DIR 在 3199 端口起一个测试实例（不碰正式 data/ 与 8080），
 # 跑完单测 + 冒烟 +（检测到 9333 无头 Chrome 时）ui-e2e，结束自动停服并清理临时目录。
@@ -209,12 +211,12 @@ SKIP_UI=1 bash scripts/test-all.sh     # 只跑单测 + 冒烟；TEST_PORT=3200 
 
 # 也可以手动跑：先起一个测试实例（别对正式 8080 跑 smoke —— 会往正式战绩/积分里写测试数据）
 DATA_DIR=F:/tmp/party-data-test PORT=3100 bash scripts/dev.sh &
-BASE_URL=http://127.0.0.1:3100 node scripts/smoke.mjs     # WebSocket 级：308–309 项断言（直连；经隧道时跳过 2 项超大消息断言）
+BASE_URL=http://127.0.0.1:3100 node scripts/smoke.mjs     # WebSocket 级：359–360 项断言（直连；经隧道时跳过 2 项超大消息断言）
 
 # 浏览器级（需要 Chrome + CDP；Node 22 自带 WebSocket，无需 playwright/puppeteer）
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new \
   --remote-debugging-port=9333 --user-data-dir=F:/tmp/chrome-e2e about:blank &
-CDP_HTTP=http://127.0.0.1:9333 BASE_URL=http://127.0.0.1:3100 node scripts/ui-e2e.mjs   # 258 项断言（每个用例结束会关掉自己的标签页）
+CDP_HTTP=http://127.0.0.1:9333 BASE_URL=http://127.0.0.1:3100 node scripts/ui-e2e.mjs   # 351–352 项断言（每个用例结束会关掉自己的标签页）
 ```
 
 `smoke.mjs` 覆盖：静态资源缓存头；公开房间列表/带锁房密码校验/带 token 重连免密/快速加入；五子棋建房/加入/落子/越权拒绝/悔棋/断线重连/五连判胜/再来一局换色/限时；你画我猜房主开局、选词权限、视图不泄露词、画笔增量、猜错猜中计分、公布、轮换、连续三轮候选不重复；你画我猜扩展——撤销一笔（sid 整笔撤回）、橡皮擦（白色宽笔画转发并进快照）、常规快照不带笔画（strokes_complete=false）与 `sync` 取完整笔画、宽松规则（包含命中、单字不算中）、首字提示（三字及以上第 6 次猜错触发；两字词不提示）、公布阶段本轮得分明细；每局轮数设置（默认 3、非房主拒绝、对局中拒绝、每人画一次、固定 2 轮两轮即结算）；坦克大战——建房大厅（地图 20×15、一人不能开始）、非房主开局被拒、开局 2 辆坦克各 3 条命与出生保护、3 分钟限时、约 30Hz 实时帧（seq 严格递增/时间戳不减/帧内含双方坐标）、按住右键移动与松开停住、开火出现己方炮弹且对手帧同步可见、中途加入者为观战且不占坦克位、对手离开后判胜/停表/清空炮弹/停发实时帧、不足 2 人不能重开；用户/积分/战绩——按昵称登录注册 0 分、同名再登录同一用户、凭 token 登录、welcome 回带用户资料与凭证、认输结算甲 +10/乙 +30、对手视图与日志（`本局积分`）同步、账户积分持久化（再登录仍是新值）、`list_matches` 记录时间/游戏/房间/玩家/胜者/每人积分/结果说明且最新在前、坦克局甲胜跨游戏累计到 40、不带凭证的旧路径按昵称隐式注册；坦克规则设置（默认规则与 can_config、非房主拒绝、日志、改回默认、对局视图带规则、对局中拒绝）；你画我猜词库档位与纯聊天（默认 mixed、日志、候选与答案全两字、对局中拒绝、"/" 聊天进日志且不进猜词记录、画手可聊天、普通猜测仍记录）；积分榜与个人战绩（非空、降序、含甲 40/乙 30、0 分不上榜、≤20；甲的 2 局最新在前、乙 1 局、不存在为空）；同账号多标签页（新连接接管同座位 resumed + 同 player_id、旧连接收到 4001、仍 1 个座位、新连接稳定、凭房间 token 接管旧连接同样 4001）；谁是卧底（大厅预估与开始权限、4 人发词 3 平民 1 卧底且原始快照不泄漏另一个词、观战者拿不到词/不能发言投票、非当前发言者被拒、描述进日志并推进到下一位、改票与投票阶段聊天、淘汰平民进入第 2 轮并公开身份、出局者不能再发言、淘汰卧底平民阵营胜、结算身份揭晓、积分 30/10 与账户持久化、战绩 winner=null + winner_label=平民阵营 + 4 人积分、6 人再来一局 2 卧底且原观战者参战）；聊天/猜词 250ms 节流；超 512KB 断开；错误码与 ping/pong。
@@ -232,7 +234,7 @@ CDP_HTTP=http://127.0.0.1:9333 BASE_URL=http://127.0.0.1:3100 node scripts/ui-e2
 - 用户 / 积分：无密码——昵称即账号，谁输入同一昵称都会进入同一账户（不能防冒用；以后加密码需在 `users` 表加 `password_hash` 并在登录/进房时校验）；昵称全局唯一（`COLLATE NOCASE`，仅 ASCII 大小写不敏感），被占用时同名即认领；同一用户在同一房间只保留一个座位：另一个标签页用同一用户加入会接管原座位，旧标签页收到关闭码 4001 后退出房间回首页（不会自动重连）；同一浏览器多个标签页共享 `localStorage` 里的记住用户，本地多开当不同玩家需要点「切换账号」或修改昵称；积分规则为固定值不可配置；`data/matches.jsonl` 写满 5000 行轮转为 `matches.jsonl.1`（只保留一份归档）；最近战绩 / 个人战绩只在内存保留的最近 200 条里查询、展示 20 条；积分榜只列积分 > 0 的前 20 名（0 分不上榜）；用户 token 以明文存于本地 SQLite（无密码场景下的简单方案，`data/` 已加入 `.gitignore` 不随仓库提交）。
 - 五子棋未做禁手；悔棋需对手同意（每次撤回最近两手，不限次数，对手拒绝即保持原盘）；限时只对五子棋生效（总限时 5/10/15/30 分钟或不限，每步 15/30/60 秒或不限，API 可传任意秒数，分别钳制在 4 小时内 / 10 分钟内）；你画我猜词库为人工整理的 5000 个常用词/成语（仍有个别偏难画的词），猜词判定为「同词 + 43 组别名 + 可选宽松包含」，同义别名表覆盖有限（未覆盖到的近义说法仍需精确命中）；橡皮擦实现为白色粗笔画覆盖（画板底色固定为白色，并非真正擦除透明通道）；词库难度按字数分档（简单 = 两字词 1667 个、进阶 = 三字/四字 3333 个、标准 = 全部 5000），不是按语义难度分级；「/」纯聊天受猜词 250ms 节流与 120 字截断，只有作画阶段输入框可用（画手也能发；已猜中者 / 观战者仍禁用）；「保存画作」导出的是当前画布（最近一轮画作）+ 底部答案/画手脚注的 960 宽 PNG（不保存历史轮次）；公开房间列表需手动刷新（进入首页/点刷新时拉取，没有主动推送）；所有真人玩家都离线且无人操作超过 `ROOM_IDLE`（30 分钟）后房间才回收（其间有 5 秒周期的断线超时清扫）；房间密码为内存明文比对（仅用于防路人，不是安全边界）。
 - 坦克大战：单局 3 分钟固定不可设；对局模式可切「每人 3 条命淘汰」（默认）或「先到 N 杀」（N 可设 1–20，面板预设 3/5/7/10/15/20；击杀模式不扣命、被击毁后 1.5 秒重生，先达成者胜；超时按击毁数、并列平局）；地图可选随机或固定地图 1–3；没有道具、组队或观战视角切换；中途加入者本局观战；断线期间座位保留 `OFFLINE_KEEP` 秒（坦克原地不动、炮弹照飞），超时被移出房间时对局进行中则视为淘汰（可能直接判对手胜）；无客户端预测，操作延迟约为 RTT + 80ms 插值；触屏虚拟键同时只能按住一个方向（但可同时按住方向与开火）；实时帧走公网隧道在弱网下可能排队，慢客户端会被踢下线由重连恢复。
-- 谁是卧底：4–8 人固定按人数自动定卧底数（4–5 人 1 名、6–8 人 2 名，不能自定义）；描述阶段严格按座位顺序轮流发言，其他人输入框禁用（不能插话、不能提前投票）；投票阶段票型实时公开（`votes`）且可改票，全部投完立即计票；平票或无人投票直接进入下一轮描述（没有平票重投/加时）；被淘汰者立即公开平民/卧底身份，比赛结束后才揭晓全部身份；没有「白板」角色或自定义词对入口（词对 254 组来自 `undercover_pairs.txt`，跨局尽量不重复，全部用完会重来）；每人每轮限时 25 秒、投票 25 秒均不可配置；中途离开视为退出本局（不记本局积分；卧底离开通常直接判平民胜）；观战者拿不到词、不能发言投票，下一局开始才参战；描述/聊天 120 字截断、沿用 250ms 节流。
+- 谁是卧底：4–8 人固定按人数自动定卧底数（4–5 人 1 名、6–8 人 2 名，不能自定义）；开局看词 6 秒（不可配置）；描述阶段严格按座位顺序轮流发言，其他人输入框禁用（不能插话、不能提前投票）；投票方式可选公开实时票型（默认，票型与票数实时公开）或盲投（投票中只看到自己的票与已投人数，全部投完/超时计票后由 `last_vote.votes` 统一亮票），仅房主在等待/结算阶段可改、下一局生效；全部投完立即计票；平票或无人投票直接进入下一轮描述（没有平票重投/加时）；被淘汰者立即公开平民/卧底身份，比赛结束后才揭晓全部身份；「本轮描述」回顾在描述阶段累积、新一轮开始时清空（离开者的历史描述若已提交仍保留在旧列表里直到换轮）；没有「白板」角色或自定义词对入口（词对 254 组来自 `undercover_pairs.txt`，跨局尽量不重复，全部用完会重来）；每人每轮限时 25 秒、投票 25 秒均不可配置；中途离开视为退出本局（不记本局积分；卧底离开通常直接判平民胜）；观战者拿不到词、不能发言投票，下一局开始才参战；描述/聊天 120 字截断、沿用 250ms 节流；轮到自己描述时会短震动并在桌面自动聚焦输入框、后台标签页闪烁标题提醒（手机端输入栏固定在视口底部，覆盖所有游戏 ≤900px）。
 - 画笔每 60ms 合并一段发送，弱网下会稍延迟但不会丢笔画（重连以服务端快照为准）。
 - 限流粒度：猜词/聊天按连接 250ms 一条、每轮 80 条上限；画笔增量未单独限速（仅引擎侧 800 笔 / 18000 点预算与 512KB 帧上限兜底）；没有全连接级速率限制。
 - 视频/语音、语音房、匹配大厅、中国象棋/斗地主/德州扑克：二期候选（见 PLAN §9）。

@@ -214,6 +214,9 @@ pub enum GameAction {
     SetTankRules { mode: TankMode, kill_target: u8, map: u8 },
     /// 谁是卧底：投给一名仍在场的玩家（不能投自己；投票阶段内可改票，所有人投完立即结算）。
     Vote { target: PlayerId },
+    /// 谁是卧底：房主设置投票方式（`blind_vote = true` 先盲投，全部投完后在结算时统一亮票）。
+    /// 仅等待开局或一局结束后可改，下一局生效。
+    SetUndercoverRules { blind_vote: bool },
 }
 
 // ---------------------------------------------------------------------------
@@ -626,6 +629,8 @@ pub struct TankView {
 /// 谁是卧底房间人数上下限（全部为参战者；中途加入者本局观战，下一局参与）。
 pub const UNDERCOVER_MIN_PLAYERS: usize = 4;
 pub const UNDERCOVER_MAX_PLAYERS: usize = 8;
+/// 开局看词阶段的时长（毫秒）：先让所有人看清自己的词，再开始描述。
+pub const UNDERCOVER_REVEAL_MS: u64 = 6_000;
 /// 描述阶段每名玩家轮流发言的时限（毫秒）。
 pub const UNDERCOVER_DESCRIBE_MS: u64 = 25_000;
 /// 投票阶段时限（毫秒）。
@@ -636,6 +641,8 @@ pub const UNDERCOVER_VOTE_MS: u64 = 25_000;
 pub enum UndercoverPhase {
     /// 等人、等待房主开始。
     Lobby,
+    /// 看词阶段：所有人拿到词并记住自己的词（不能发言/投票），到点自动进入第 1 轮描述。
+    Reveal,
     /// 描述阶段：存活玩家按顺序轮流用一句话描述自己的词。
     Describe,
     /// 投票阶段：存活玩家各投一票，全部投完或超时后结算。
@@ -699,6 +706,13 @@ pub struct UnderVoteResult {
     pub votes: Vec<UnderVote>,
 }
 
+/// 本轮的一条描述（投票阶段用于回顾每个人说过什么）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnderDescription {
+    pub player: PlayerId,
+    pub text: String,
+}
+
 /// 结算阶段公开的一名玩家身份。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnderRoleView {
@@ -729,12 +743,20 @@ pub struct UndercoverView {
     pub you_are_player: bool,
     /// 你是否仍在场（未出局）。
     pub you_alive: bool,
-    /// 投票阶段已投的票（公开；结算后清空，最终票型见 `last_vote.votes`）。
+    /// 投票阶段已投的票：公开模式为全部人的票；盲投模式只包含你自己的那一票（其他人的票在计票后由 `last_vote.votes` 统一公开）。
     pub votes: Vec<UnderVote>,
+    /// 已投票的存活玩家数量（公开/盲投都给出，用于「已投 x / y」进度）。
+    pub voted_count: u32,
     /// 最近一次投票结果。
     pub last_vote: Option<UnderVoteResult>,
+    /// 本轮各人的描述（公开；从第 1 轮描述提交开始累积，新一轮开始时清空）。
+    pub round_descriptions: Vec<UnderDescription>,
+    /// 当前是否房主可以修改规则（房主 + 等待/结算阶段）。
+    pub can_config: bool,
     /// 当前玩家是否可以开始新一局（房主 + 等待/结算阶段 + 至少 4 人）。
     pub can_start: bool,
+    /// 投票方式：false = 公开实时票型（默认），true = 盲投（全部投完再亮票）。
+    pub blind_vote: bool,
     /// 本局卧底人数（进行中为实际人数；大厅里按当前人数预估：4–5 人 1 名，6–8 人 2 名）。
     pub undercover_count: u8,
     /// 获胜阵营（Finished 阶段）。
