@@ -112,7 +112,7 @@ function pointsBadgeHtml(points) {
 /** 已登录用户条：显示记住的昵称 + 积分徽章 + 切换账号。 */
 function userBarHtml() {
   if (!state.user) {
-    return `<div class="user-bar guest" id="user-bar">输入昵称后会自动记住你，下次打开不用再填；积分三个游戏通用。</div>`;
+    return `<div class="user-bar guest" id="user-bar">输入昵称后会自动记住你，下次打开不用再填；积分所有游戏通用。</div>`;
   }
   return `<div class="user-bar" id="user-bar">
     <span class="ub-hi">已记住你</span>
@@ -954,7 +954,7 @@ function buildRoomShell() {
         <div class="title"><span class="room-title-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><rect x="4" y="4" width="20" height="20" rx="5" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="9" r="1.7" fill="currentColor"/><circle cx="19" cy="19" r="1.7" fill="currentColor"/><circle cx="14" cy="14" r="1.7" fill="currentColor"/></svg></span><span id="game-title">房间</span></div>
         <div class="roomcode"><span id="room-code">------</span><button id="copy-btn" class="btn small ghost" type="button">复制链接</button></div>
         <div class="spacer"></div>
-        <span id="points-chip" class="points-badge" title="我的累计积分（三个游戏通用）"></span>
+        <span id="points-chip" class="points-badge" title="我的累计积分（所有游戏通用）"></span>
         <span id="conn-badge" class="conn-badge"></span>
         <button id="leave-btn" class="btn small" type="button">离开</button>
       </div>
@@ -1035,6 +1035,39 @@ function buildRoomShell() {
   updateConnBadge();
 }
 
+/** 谁是卧底的局内状态标记（显示在右侧玩家席的 chip 上，不再在舞台里重复一份名单）。 */
+function gameStatusTag(v, p) {
+  if (v.game_kind !== 'undercover') return '';
+  const g = v.game;
+  if (!g || g.phase === 'lobby') return '';
+  const participants = g.participants || [];
+  const alive = g.alive || [];
+  if (!participants.includes(p.id)) return '<span class="game-tag">观战</span>';
+  if (g.phase === 'finished') {
+    const r = (g.roles || []).find((x) => x.player === p.id);
+    if (!r) return '';
+    return `<span class="game-tag role ${r.role}">${r.role === 'undercover' ? '卧底' : '平民'}</span>`;
+  }
+  if (!alive.includes(p.id)) return '<span class="game-tag out">出局</span>';
+  if (g.phase === 'reveal') return '<span class="game-tag">看词</span>';
+  if (g.phase === 'describe') {
+    if (g.speaker === p.id) return '<span class="game-tag turn">发言中</span>';
+    const idx = alive.indexOf(g.speaker);
+    if (idx > 0 && alive.slice(0, idx).includes(p.id)) return '<span class="game-tag done">已描述</span>';
+    return '';
+  }
+  if (g.phase === 'voting') {
+    const hasVoted = (g.votes || []).some((x) => x.voter === p.id);
+    // 盲投时看不到别人是否已投，只标出自己的状态
+    if (g.blind_vote) {
+      if (p.id !== v.you) return '';
+      return hasVoted ? '<span class="game-tag done">已投</span>' : '<span class="game-tag">未投</span>';
+    }
+    return hasVoted ? '<span class="game-tag done">已投</span>' : '<span class="game-tag">未投</span>';
+  }
+  return '';
+}
+
 function buildPlayersHtml(v) {
   return v.players
     .map((p) => {
@@ -1047,7 +1080,8 @@ function buildPlayersHtml(v) {
           : readiness?.open && v.game_kind === 'gomoku'
             ? '<span class="ready-tag spectator">观战</span>'
             : '';
-      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${badge}${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
+      const status = gameStatusTag(v, p);
+      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${badge}${status}${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
     })
     .join('');
 }
@@ -1071,13 +1105,19 @@ function chatMode(v) {
   if (v.game_kind === 'gomoku' || v.game_kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
   if (v.game_kind === 'undercover') {
     const g = v.game;
+    if (g.phase === 'reveal') return { enabled: false, placeholder: '看词阶段：先记住自己的词…' };
     if (g.phase === 'describe') {
       if (g.speaker && g.speaker === v.you) {
         return { enabled: true, placeholder: '轮到你描述：发一句话，别直接说出自己的词（25 秒）' };
       }
       return { enabled: false, placeholder: `等待 ${g.speaker ? ctx.nameOf(g.speaker) : '下一位'} 描述…` };
     }
-    if (g.phase === 'voting') return { enabled: true, placeholder: '讨论一下，投票请点左侧按钮' };
+    if (g.phase === 'voting') {
+      return {
+        enabled: true,
+        placeholder: g.blind_vote ? '讨论一下；盲投期间看不到别人的选择' : '讨论一下，投票点上面的投票按钮',
+      };
+    }
     if (g.phase === 'lobby') return { enabled: true, placeholder: '说点什么…' };
     return { enabled: true, placeholder: '本局结束，聊聊吧' };
   }
@@ -1093,13 +1133,26 @@ function chatMode(v) {
   return { enabled: false, placeholder: g.phase === 'finished' ? '本局结束' : '等待开始…' };
 }
 
+/** 玩家发言/描述（日志卡片），其余为系统消息（小字单行）。 */
+function logTone(text, players) {
+  for (const p of players) {
+    if (!p.name) continue;
+    if (text.startsWith(p.name + ' 描述：') || text.startsWith(p.name + '：')) return 'say';
+  }
+  return 'sys';
+}
+
 function updateLog(shell, v) {
   const log = v.log || [];
   const last = log.length ? `${log.length}|${log[log.length - 1].ts}|${log[log.length - 1].text}` : '0';
   if (shell.logKey === last) return;
   shell.logKey = last;
+  const players = v.players || [];
   shell.log.innerHTML = log
-    .map((e) => `<div class="log-line"><span class="ts">${fmtTs(e.ts)}</span>${esc(e.text)}</div>`)
+    .map((e) => {
+      const tone = logTone(e.text, players);
+      return `<div class="log-line ${tone}"><span class="ts">${fmtTs(e.ts)}</span>${esc(e.text)}</div>`;
+    })
     .join('');
   shell.log.scrollTop = shell.log.scrollHeight;
 }

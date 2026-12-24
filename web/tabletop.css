@@ -327,3 +327,61 @@ body {
   .ready-mini.done { background: #dce8cd; border-color: #80a075; }
   .ready-mini.done small { color: #315a38; }
 }
+
+/* ---------- 玩家席局内状态标记（谁是卧底等） ---------- */
+.room .game-tag {
+  font-size: 10px; line-height: 1.5; padding: 0 5px; border-radius: 8px 10px;
+  border: 1px solid #b4bca8; background: #f1eee3; color: var(--ink-muted);
+  white-space: nowrap; flex: none;
+}
+.room .game-tag.turn { color: #74501c; background: var(--gold-paper); border-color: #bf9c61; font-weight: 700; }
+.room .game-tag.done { color: #315a38; background: #dce8cd; border-color: #80a075; }
+.room .game-tag.out { color: #8a4a42; background: #f1ddd8; border-color: #c39a92; }
+.room .game-tag.role.civilian { color: #315a38; background: #dce8cd; border-color: #8aa980; }
+.room .game-tag.role.undercover { color: #783d50; background: #f0dbe0; border-color: #bb8997; }
+
+/* ---------- 日志分层：玩家发言为卡片，系统消息为紧凑小字 ---------- */
+.room .log-line.sys {
+  display: block; padding: 2px 4px; background: transparent; border: 0; box-shadow: none;
+  color: var(--ink-muted); font-size: 12px; line-height: 1.55;
+}
+.room .log-line.sys .ts { background: transparent; color: #8c9581; padding: 0 4px 0 0; font-size: 10px; }
+.room .log-line.say { border-left: 3px solid #9caf8d; }
+
+/* ---------- 谁是卧底：单列堆叠 + 描述回顾 + 投票方式 ---------- */
+.room .uc { width: 100%; max-width: 820px; margin-inline: auto; }
+.uc-stack { display: flex; flex-direction: column; gap: 10px; }
+.uc-rule-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--rule-light); font-size: 13px;
+}
+.uc-rule-row label { font-weight: 700; color: var(--ink); }
+.uc-rule-row select { min-height: 36px; max-width: 100%; }
+.uc-rule b { color: var(--ink); }
+.uc-desc-block { margin-top: 10px; }
+.uc-desc-block h3 { margin-top: 0; }
+.uc-desc-list { display: flex; flex-direction: column; gap: 5px; }
+.uc-desc-item {
+  display: flex; gap: 8px; align-items: baseline; padding: 6px 8px;
+  background: #fffdf6; border: 1px solid #c8cebd; border-radius: 8px 10px;
+  font-size: 13px; line-height: 1.5;
+}
+.uc-desc-name {
+  flex: none; max-width: 40%; font-weight: 700; color: #475d49;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.uc-desc-text { flex: 1; min-width: 0; word-break: break-word; color: var(--ink); }
+
+/* ---------- 手机端：聊天/描述输入栏固定在视口底部 ---------- */
+@media (max-width: 900px) {
+  .room { padding-bottom: calc(86px + env(safe-area-inset-bottom)); }
+  .room .input-row {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: var(--paper); border-top: 1.5px solid var(--ink);
+    box-shadow: 0 -2px 0 #877f6520;
+  }
+  .room .input-row .input { min-height: 42px; }
+  .room .input-row .btn { min-height: 42px; }
+  .toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
+}

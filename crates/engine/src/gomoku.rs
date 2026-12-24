@@ -598,6 +598,7 @@ fn action_name(a: &GameAction) -> &'static str {
         GameAction::SetWordLevel { .. } => "set_word_level",
         GameAction::SetTankRules { .. } => "set_tank_rules",
         GameAction::Vote { .. } => "vote",
+        GameAction::SetUndercoverRules { .. } => "set_undercover_rules",
     }
 }
 

@@ -1223,10 +1223,18 @@ async function testUndercover() {
   const toy = await b.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主开局被拒');
   ok(toy.code === 'not_host', '非房主开始被拒（not_host）');
 
-  // 房主开局：4 人轮流描述
+  // 房主开局：先看词（6 秒，不能发言），再进入 4 人轮流描述
   a.action({ type: 'start' });
-  const stA = (await a.waitState((s) => s.game.phase === 'describe', '甲看到描述阶段')).state;
+  const reveal = (await a.waitState((s) => s.game.phase === 'reveal', '甲看到看词阶段')).state;
+  ok(reveal.game.speaker === null && reveal.game.deadline_ms > reveal.now_ms, '开局先进入看词阶段并倒计时');
+  ok(reveal.game.you_are_player === true && reveal.game.your_word, '看词阶段已拿到自己的词');
+  ok(reveal.game.round_descriptions.length === 0, '看词阶段还没有描述');
+  a.send({ type: 'guess', text: '我准备好了' });
+  const revealErr = await a.waitFor((m) => m.type === 'error' && m.code === 'wrong_phase', '看词阶段不能发言');
+  ok(revealErr.code === 'wrong_phase', '看词阶段发言被拒（wrong_phase）');
+  const stA = (await a.waitState((s) => s.game.phase === 'describe', '看词结束进入描述阶段', 12000)).state;
   const gA = stA.game;
+  ok(stA.log.some((l) => l.text.includes('第 1 轮描述开始') && l.text.includes(names[0])), '看词结束日志记录第 1 轮描述开始与首位发言者');
   ok(gA.round === 1 && gA.participants.length === 4 && gA.alive.length === 4, '开局：第 1 轮，4 人全部参战');
   ok(gA.speaker === a.playerId, '按座位顺序房主先描述');
   ok(gA.you_are_player === true && gA.you_alive === true && gA.your_role === null, '开局只知道自己是否参战，不公开身份');
@@ -1281,8 +1289,10 @@ async function testUndercover() {
   a.send({ type: 'guess', text: '是一种常见的东西' });
   const afterA = (await b.waitState((s) => s.game.speaker === b.playerId, '轮到乙')).state;
   ok(afterA.game.phase === 'describe', '描述完仍处于描述阶段');
+  ok(afterA.game.speaker === b.playerId, '描述后自动轮到下一位');
   ok(afterA.log.some((l) => l.text.includes(`${names[0]} 描述：是一种常见的东西`)), '描述进入房间日志（显示昵称）');
-  ok(afterA.log.some((l) => l.text.includes(`轮到 ${names[1]} 描述`)), '日志提示下一位发言者');
+  ok(afterA.game.round_descriptions.length === 1 && afterA.game.round_descriptions[0].text === '是一种常见的东西', '视图带本轮描述回顾（含发言者与内容）');
+  ok(!afterA.log.some((l) => l.text.includes(`轮到 ${names[1]} 描述`)), '日志不再逐条写「轮到谁」，由界面展示当前发言者');
   await sleep(300);
   a.send({ type: 'guess', text: '补一句' });
   const aErr = await a.waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', '描述过不能再发言');
@@ -1296,7 +1306,9 @@ async function testUndercover() {
   const voting = (await a.waitState((s) => s.game.phase === 'voting', '进入投票阶段')).state;
   ok(voting.game.speaker === null && voting.game.deadline_ms > voting.now_ms, '全员描述完进入投票阶段并开始倒计时');
   ok(voting.log.some((l) => l.text.includes('进入投票阶段')), '日志宣布进入投票阶段');
-  ok(voting.game.votes.length === 0, '投票阶段初始没有票');
+  ok(voting.game.votes.length === 0 && voting.game.voted_count === 0, '投票阶段初始没有票');
+  ok(voting.game.round_descriptions.length === 4, '投票阶段可回顾本轮 4 条描述');
+  ok(voting.game.blind_vote === false, '默认是公开实时票型');
 
   // 投票校验：不能投自己 / 目标非法 / 观战者不能投
   a.action({ type: 'vote', target: a.playerId });
@@ -1397,6 +1409,17 @@ async function testUndercover() {
   ok(rec.points.length === 4 && rec.points.find((x) => x.name === ucName)?.points === 10 && rec.points.filter((x) => x.points === 30).length === 3, '战绩记录每人本局积分（3×30 + 1×10）');
   ok(typeof rec.detail === 'string' && rec.detail.includes('平民阵营获胜'), '战绩带结果说明');
 
+  // 投票方式设置：非房主被拒；房主可在结算阶段切换为「盲投」，下一局生效
+  b.action({ type: 'set_undercover_rules', blind_vote: true });
+  const ruleErr = await b.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主改投票方式被拒');
+  ok(ruleErr.code === 'not_host', '非房主不能修改投票方式（not_host）');
+  a.action({ type: 'set_undercover_rules', blind_vote: true });
+  const ruleSet = (await a.waitState((s) => s.game.blind_vote === true, '房主切到盲投')).state;
+  ok(ruleSet.game.blind_vote === true && ruleSet.game.can_config === true, '结算阶段房主可改投票方式（can_config）');
+  ok(ruleSet.log.some((l) => l.text.includes('盲投')), '日志记录投票方式变更（盲投）');
+  const ruleGuest = (await b.waitState((s) => s.game.blind_vote === true, '乙同步到盲投')).state;
+  ok(ruleGuest.game.can_config === false, '非房主只有文案不能配置');
+
   // 再来一局：新加入的观战者参战；6 人局 2 名卧底（4 平民词 / 2 卧底词）
   await f.join(room, `观战二${sfx}`);
   const six = (await a.waitState((s) => s.players.length === 6 && s.game.phase === 'finished', '六人到齐（结算阶段）')).state;
@@ -1404,10 +1427,12 @@ async function testUndercover() {
   const fView = (await f.waitState((s) => s.game.phase === 'finished', '新加入者结算视图')).state.game;
   ok(fView.you_are_player === false && fView.your_word === null, '结算阶段加入者仍是观战视角');
   a.action({ type: 'start' });
-  const g2 = (await a.waitState((s) => s.game.phase === 'describe' && s.game.round === 1, '再来一局')).state;
-  ok(g2.game.participants.length === 6 && g2.game.alive.length === 6, '再来一局 6 人全部参战（含原观战者）');
-  ok(g2.game.undercover_count === 2, '6 人局卧底人数为 2');
-  ok(g2.game.last_vote === null && g2.game.roles.length === 0, '新一局清空上局投票与身份');
+  const g2r = (await a.waitState((s) => s.game.phase === 'reveal', '再来一局先看词')).state;
+  ok(g2r.game.participants.length === 6 && g2r.game.alive.length === 6, '再来一局 6 人全部参战（含原观战者）');
+  ok(g2r.game.undercover_count === 2, '6 人局卧底人数为 2');
+  ok(g2r.game.last_vote === null && g2r.game.roles.length === 0, '新一局清空上局投票与身份');
+  ok(g2r.game.blind_vote === true, '盲投设置沿用新一局');
+  const g2 = (await a.waitState((s) => s.game.phase === 'describe' && s.game.round === 1, '看词结束开始第 1 轮', 12000)).state;
   const sixClients = [a, b, c, d, e, f];
   const g2Words = {};
   for (const cl of sixClients) {
@@ -1420,6 +1445,33 @@ async function testUndercover() {
   const dist2 = Object.keys(c2);
   ok(dist2.length === 2 && dist2.some((w) => c2[w] === 4) && dist2.some((w) => c2[w] === 2), '6 人局词分布 4 平民 + 2 卧底');
   ok(g2.game.speaker === a.playerId, '新一局从房主开始描述');
+
+  // 6 人局盲投：每人只看到自己的票，voted_count 统计真实已投人数；全部投完后 last_vote 公开完整票型
+  for (let i = 0; i < sixClients.length; i++) {
+    const cl = sixClients[i];
+    await cl.waitState((s) => s.game.phase === 'describe' && s.game.speaker === cl.playerId, `6 人局轮到 ${i + 1}`);
+    await sleep(300);
+    cl.send({ type: 'guess', text: `六人局描述${i + 1}` });
+  }
+  await a.waitState((s) => s.game.phase === 'voting' && s.game.round === 1, '6 人局进入盲投');
+  await sleep(150);
+  a.action({ type: 'vote', target: b.playerId });
+  const blindA = (await a.waitState((s) => s.game.votes.some((v) => v.voter === a.playerId), '甲盲投一票')).state;
+  ok(blindA.game.votes.length === 1 && blindA.game.votes[0].target === b.playerId && blindA.game.voted_count === 1, '盲投：自己能看到自己的票与已投人数');
+  const blindB = (await b.waitState((s) => s.game.voted_count === 1, '乙同步已投人数')).state;
+  ok(blindB.game.votes.length === 0 && blindB.game.voted_count === 1, '盲投：别人看不到甲投给了谁，只知道已投 1 人');
+  a.action({ type: 'vote', target: c.playerId });
+  const blindChg = (await a.waitState((s) => s.game.votes.length === 1 && s.game.votes[0].target === c.playerId, '甲盲投改票')).state;
+  ok(blindChg.log.some((l) => l.text.includes('改投')), '盲投改票写日志');
+  // 其余 5 人投甲（甲已投丙）→ 甲 5 票被淘汰，计票后公开全部 6 票
+  for (const cl of sixClients) {
+    if (cl === a) continue;
+    cl.action({ type: 'vote', target: a.playerId });
+  }
+  const afterBlind = (await a.waitState((s) => s.game.last_vote && s.game.last_vote.round === 1 && s.game.last_vote.votes.length === 6, '盲投计票后公开完整票型', 8000)).state;
+  ok(afterBlind.game.last_vote.eliminated === a.playerId, '盲投计票结果：甲被淘汰');
+  ok(afterBlind.game.last_vote.votes.length === 6, '计票后 last_vote 公开全部 6 票');
+  ok(afterBlind.game.votes.length === 0 && afterBlind.game.voted_count === 0, '计票后清空当前票与已投计数');
 
   for (const cl of sixClients) cl.close();
 }

@@ -1365,7 +1365,10 @@ async function testUndercoverUi() {
   ok((await host.eval(`${txt('#game-title')}`)) === '谁是卧底', '房间标题显示谁是卧底');
   ok((await host.eval(`document.querySelector('#uc-play').innerText.includes('至少 4 人')`)) === true, '不足 4 人时提示至少 4 人');
   ok((await host.eval(`!!document.querySelector('[data-uc-start]')`)) === false, '不足 4 人没有开始按钮');
-  ok((await host.eval(`document.querySelector('#uc-word').innerText.includes('平民') && document.querySelector('#uc-word').innerText.includes('卧底')`)) === true, '大厅展示基本规则');
+  ok((await host.eval(`document.querySelector('#uc-word').hidden === true`)) === true, '大厅不重复显示词卡');
+  ok((await host.eval(`document.querySelector('#uc-play').innerText.includes('平民') && document.querySelector('#uc-play').innerText.includes('卧底') && document.querySelector('#uc-play').innerText.includes('看词')`)) === true, '大厅用一块规则说明玩法（含看词阶段）');
+  ok((await host.eval(`document.querySelector('#uc-play').innerText.includes('4–8 人') && document.querySelector('#uc-play').innerText.includes('投票方式')`)) === true, '大厅规则包含人数与投票方式');
+  ok((await host.eval(`!!document.querySelector('#uc-vote-mode') && document.querySelector('#uc-vote-mode').value === 'public'`)) === true, '房主大厅看到投票方式选择器（默认公开实时票型）');
 
   const names = { p2: `卧底甲${sfx}`, p3: `卧底乙${sfx}`, p4: `卧底丙${sfx}` };
   const p2 = await Page.open(`${APP}/r/${room}`);
@@ -1380,7 +1383,7 @@ async function testUndercoverUi() {
   await p3.eval(`document.querySelector('#join-go').click()`);
   await p3.wait(`!!document.querySelector('.uc')`, '卧底乙进入大厅');
 
-  await host.wait(`document.querySelectorAll('#uc-roster .uc-prow').length === 3`, '三人时名单显示 3 人');
+  await host.wait(`document.querySelectorAll('#players .chip').length === 3`, '三人时右侧玩家席显示 3 人');
   ok((await host.eval(`!!document.querySelector('[data-uc-start]')`)) === false, '3 人时仍不能开始');
 
   const p4 = await Page.open(`${APP}/r/${room}`);
@@ -1391,8 +1394,19 @@ async function testUndercoverUi() {
   await host.wait(`!!document.querySelector('[data-uc-start]')`, '四人到齐房主可开始');
   ok((await p4.eval(`!!document.querySelector('[data-uc-start]')`)) === false, '非房主没有开始按钮');
   ok((await host.eval(`document.querySelector('#uc-play').innerText.includes('4 名卧底') || document.querySelector('#uc-play').innerText.includes('1 名卧底')`)) === true, '大厅显示按人数预估的卧底数');
+  ok((await p2.eval(`!document.querySelector('#uc-vote-mode') && document.querySelector('#uc-play').innerText.includes('公开实时票型')`)) === true, '非房主只看到投票方式文案');
 
-  // 房主开局：每人只拿到自己的词
+  // 房主切换投票方式：盲投 → 日志与所有端同步 → 再切回公开
+  await setSelect(host, '#uc-vote-mode', 'blind');
+  await host.wait(`document.querySelector('#uc-vote-mode').value === 'blind' && document.querySelector('#log').innerText.includes('盲投')`, '房主切到盲投');
+  await p2.wait(`document.querySelector('#uc-play').innerText.includes('盲投（全部投完再亮票）')`, '非房主看到盲投文案');
+  ok((await host.eval(`!!document.querySelector('#uc-vote-mode')`)) === true, '房主可改投票方式');
+  ok((await p2.eval(`!document.querySelector('#uc-vote-mode')`)) === true, '非房主仍不能改投票方式');
+  await setSelect(host, '#uc-vote-mode', 'public');
+  await host.wait(`document.querySelector('#uc-vote-mode').value === 'public' && document.querySelector('#log').innerText.includes('公开实时票型')`, '房主切回公开票型');
+  await p2.wait(`document.querySelector('#uc-play').innerText.includes('公开实时票型')`, '非房主同步回公开票型');
+
+  // 房主开局：先进入看词阶段（6 秒，不可发言），再开始第 1 轮描述；每人只拿到自己的词
   await host.eval(`document.querySelector('[data-uc-start]').click()`);
   const players = [
     { tag: 'host', page: host, name: hostName },
@@ -1400,6 +1414,9 @@ async function testUndercoverUi() {
     { tag: 'p3', page: p3, name: names.p3 },
     { tag: 'p4', page: p4, name: names.p4 },
   ];
+  await host.wait(`document.querySelector('#uc-phase').innerText.includes('看词阶段') && !!document.querySelector('#uc-your-word')`, '开局进入看词阶段');
+  ok((await host.eval(`document.querySelector('#chat-input').disabled && document.querySelector('#chat-input').placeholder.includes('看词阶段')`)) === true, '看词阶段输入框禁用并提示看词');
+  ok((await host.eval(`document.querySelector('#uc-word').innerText.includes('先记住你的词')`)) === true, '看词阶段词卡提示先记住词');
   const wordOf = {};
   for (const pl of players) {
     await pl.page.wait(`!!document.querySelector('#uc-your-word')`, `${pl.name} 拿到词`);
@@ -1414,21 +1431,26 @@ async function testUndercoverUi() {
   const ucWord = dw.find((w) => wc[w] === 1);
   const ucPlayer = players.find((pl) => wordOf[pl.tag] === ucWord);
   const civPlayers = players.filter((pl) => pl.tag !== ucPlayer.tag);
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('看词'))`)) === true, '看词阶段玩家席显示「看词」状态');
 
-  await host.wait(`document.querySelector('#uc-banner').innerText.includes('第 1 轮') && document.querySelector('#uc-phase').innerText.includes('轮到你描述')`, '房主第 1 轮先描述');
+  await host.wait(`document.querySelector('#uc-banner').innerText.includes('第 1 轮') && document.querySelector('#uc-phase').innerText.includes('轮到你描述')`, '看词结束房主第 1 轮先描述', 15000);
   ok((await host.eval(`document.querySelector('#chat-input').disabled`)) === false, '轮到自己时输入框可用');
   ok((await host.eval(`document.querySelector('#chat-input').placeholder.includes('轮到你描述')`)) === true, '输入框提示轮到你描述');
-  await p2.wait(`document.querySelector('#chat-input').disabled && document.querySelector('#chat-input').placeholder.includes('等待')`, '等待时输入框禁用');
+  await p2.wait(`document.querySelector('#chat-input').disabled && document.querySelector('#chat-input').placeholder.includes('等待')`, '等待时输入框禁用', 15000);
   ok((await p2.eval(`document.querySelector('#uc-play').innerText.includes(${JSON.stringify(hostName)})`)) === true, '等待者看到当前发言者昵称');
-  ok((await host.eval(`document.querySelector('#uc-roster').innerText.includes('发言中')`)) === true, '名单标记发言中');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('发言中'))`)) === true, '玩家席标记发言中');
 
-  // 房主描述 → 轮到下一个（卧底甲）
+  // 房主描述 → 轮到下一个（卧底甲）；描述进入日志与本轮描述回顾
   ok(await submitGuess(host, '是一种常见的东西'), '房主发送描述');
   await p2.wait(`!document.querySelector('#chat-input').disabled && document.querySelector('#chat-input').placeholder.includes('轮到你描述')`, '轮到卧底甲描述');
   await host.wait(`document.querySelector('#chat-input').disabled`, '房主描述后输入框禁用');
   await p3.wait(`document.querySelector('#log').innerText.includes(${JSON.stringify(hostName + ' 描述：是一种常见的东西')})`, '描述进入事件日志（带昵称）');
-  ok((await p3.eval(`document.querySelector('#log').innerText.includes('轮到 ${names.p2} 描述')`)) === true, '日志提示下一位');
-  ok((await host.eval(`document.querySelector('#uc-roster').innerText.includes('已描述')`)) === true, '名单标记已描述');
+  ok((await p3.eval(`document.querySelector('#log').innerText.includes('第 1 轮描述开始')`)) === true, '日志记录第 1 轮描述开始');
+  ok((await p3.eval(`!document.querySelector('#log').innerText.includes('轮到 ${names.p2} 描述')`)) === true, '日志不再逐条写「轮到谁」');
+  ok((await host.eval(`!!document.querySelector('#log .log-line.say') && !!document.querySelector('#log .log-line.sys')`)) === true, '日志区分玩家发言卡片与系统小字');
+  ok((await p2.eval(`document.querySelectorAll('#uc-play .uc-desc-item').length === 1 && document.querySelector('#uc-play').innerText.includes('是一种常见的东西')`)) === true, '描述阶段展示本轮已描述回顾');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('已描述'))`)) === true, '玩家席标记已描述');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(names.p2)}) && el.innerText.includes('发言中'))`)) === true, '玩家席同步标记下一位发言中');
 
   // 其余三人依次描述 → 进入投票
   ok(await submitGuess(p2, '我也有一个'), '卧底甲描述');
@@ -1439,6 +1461,9 @@ async function testUndercoverUi() {
 
   await host.wait(`document.querySelector('#uc-phase').innerText.includes('投票阶段') && document.querySelectorAll('.uc-vote').length === 4`, '进入投票阶段');
   await p2.wait(`document.querySelectorAll('.uc-vote').length === 4`, '卧底甲看到 4 个投票按钮');
+  ok((await host.eval(`document.querySelectorAll('#uc-play .uc-desc-item').length === 4 && document.querySelector('#uc-play').innerText.includes('本轮描述')`)) === true, '投票页展示本轮 4 条描述回顾');
+  ok((await host.eval(`document.querySelector('#uc-play').innerText.includes('我也一样')`)) === true, '描述回顾包含最后一位的发言');
+  ok((await host.eval(`document.querySelector('#chat-input').placeholder.includes('投票按钮')`)) === true, '投票阶段输入框提示点投票按钮（不再写左侧）');
   ok((await host.eval(`document.querySelector('#uc-timer-text').textContent.trim().endsWith('s')`)) === true, '投票倒计时显示');
   ok((await host.eval(`[...document.querySelectorAll('.uc-vote')].filter((b) => b.querySelector('.uc-vote-name').textContent.includes('（你）'))[0].disabled`)) === true, '自己的投票按钮禁用');
   ok((await host.eval(`[...document.querySelectorAll('.uc-vote')].filter((b) => !b.disabled).length`)) === 3, '其余 3 人可投');
@@ -1455,7 +1480,7 @@ async function testUndercoverUi() {
   await host.wait(`document.querySelector('#uc-last-panel').hidden === false && document.querySelector('#uc-last').innerText.includes(${JSON.stringify(civ0.name)})`, '最近投票面板显示淘汰者');
   ok((await host.eval(`document.querySelector('#uc-last').innerText.includes('被淘汰') && document.querySelector('#uc-last').innerText.includes('平民')`)) === true, '最近投票面板公开身份（平民）');
   ok((await host.eval(`document.querySelector('#uc-last').innerText.includes('→')`)) === true, '最近投票面板列出每人投给谁');
-  ok((await host.eval(`[...document.querySelectorAll('#uc-roster .uc-prow.dead .uc-pname')].some((el) => el.textContent.includes(${JSON.stringify(civ0.name)}))`)) === true, '名单标记出局玩家');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(civ0.name)}) && el.innerText.includes('出局'))`)) === true, '玩家席标记出局玩家');
   ok((await civ0.page.eval(`document.querySelector('#uc-word').innerText.includes('你已被淘汰')`)) === true, '出局者看到已被淘汰');
   ok((await civ0.page.eval(`document.querySelector('#uc-word .uc-role')?.textContent.trim()`)) === '平民', '出局者看到自己平民身份');
   ok((await civ0.page.eval(`document.querySelector('#chat-input').disabled`)) === true, '出局者不能发言（输入框禁用）');
@@ -1481,6 +1506,7 @@ async function testUndercoverUi() {
   ok((await host.eval(`document.querySelectorAll('.uc-role-row.civilian').length`)) === 3, '其余 3 人为平民');
   ok((await host.eval(`document.querySelector('.uc-role-row.undercover').innerText.includes('出局')`)) === true, '卧底标为出局');
   ok((await host.eval(`document.querySelector('#uc-last').innerText.includes('卧底') && document.querySelector('#uc-last').innerText.includes(${JSON.stringify(ucPlayer.name)})`)) === true, '最近投票面板公开卧底身份');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(ucPlayer.name)}) && el.innerText.includes('卧底'))`)) === true, '结算后玩家席标出卧底身份');
   ok((await host.eval(`!!document.querySelector('[data-uc-start]') && document.querySelector('[data-uc-start]').innerText.includes('再来一局')`)) === true, '房主有再来一局按钮');
   ok((await p2.eval(`!document.querySelector('[data-uc-start]')`)) === true, '非房主没有再来一局按钮');
 
@@ -1492,12 +1518,14 @@ async function testUndercoverUi() {
   }
   ok((await host.eval(`document.querySelector('#log').innerText.includes('本局积分')`)) === true, '日志显示本局积分结算');
 
-  // 再来一局：清空上局投票/身份，重新发词
+  // 再来一局：先看词再描述，清空上局投票/身份，重新发词
   await host.eval(`document.querySelector('[data-uc-start]').click()`);
-  await host.wait(`document.querySelector('#uc-banner').innerText.includes('第 1 轮') && !!document.querySelector('#uc-your-word') && document.querySelector('#uc-last-panel').hidden === true`, '再来一局重新开始');
-  await p2.wait(`!!document.querySelector('#uc-your-word') && document.querySelector('#uc-last-panel').hidden === true`, '新一局其他人也重新拿词');
+  await host.wait(`document.querySelector('#uc-phase').innerText.includes('看词阶段') && !!document.querySelector('#uc-your-word') && document.querySelector('#uc-last-panel').hidden === true`, '再来一局进入看词阶段', 10000);
+  await p2.wait(`!!document.querySelector('#uc-your-word') && document.querySelector('#uc-last-panel').hidden === true`, '新一局其他人也重新拿词', 10000);
+  await host.wait(`document.querySelector('#uc-phase').innerText.includes('轮到你描述')`, '新一局看词结束房主先描述', 12000);
   ok((await host.eval(`document.querySelector('#chat-input').placeholder.includes('轮到你描述')`)) === true, '新一局房主先描述');
   ok((await host.eval(`document.querySelectorAll('.uc-role-row').length`)) === 0, '新一局不显示上局身份揭晓');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('发言中'))`)) === true, '新一局玩家席重新标记发言中');
 
   for (const pl of players) {
     ok(pl.page.errors.length === 0, `${pl.name} 页面无 JS 异常${pl.page.errors.length ? ': ' + pl.page.errors.join(' | ') : ''}`);
