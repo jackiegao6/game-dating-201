@@ -26,6 +26,7 @@ pub const MAX_GUESS_LEN: usize = 40;
 pub enum GameKind {
     Gomoku,
     DrawGuess,
+    Tank,
 }
 
 impl GameKind {
@@ -33,6 +34,7 @@ impl GameKind {
         match self {
             GameKind::Gomoku => "五子棋",
             GameKind::DrawGuess => "你画我猜",
+            GameKind::Tank => "坦克大战",
         }
     }
     /// 该游戏房间允许的最大人数（观战不算，五子棋允许观战所以放宽）。
@@ -40,12 +42,14 @@ impl GameKind {
         match self {
             GameKind::Gomoku => 8,
             GameKind::DrawGuess => 8,
+            GameKind::Tank => TANK_MAX_PLAYERS,
         }
     }
     pub fn min_players(&self) -> usize {
         match self {
             GameKind::Gomoku => 2,
             GameKind::DrawGuess => 3,
+            GameKind::Tank => 2,
         }
     }
 }
@@ -77,6 +81,9 @@ pub enum ClientMsg {
         time: Option<TimeControl>,
         #[serde(default)]
         password: Option<String>,
+        /// 用户身份凭证（`logged_in` / `welcome` 返回的 token）。不带时服务端按昵称自动查找或创建用户。
+        #[serde(default)]
+        user_token: Option<String>,
     },
     /// 加入已有房间；`token` 为之前 `welcome` 下发的重连凭证（凭 token 恢复座位无需密码）。
     Join {
@@ -86,14 +93,28 @@ pub enum ClientMsg {
         token: Option<String>,
         #[serde(default)]
         password: Option<String>,
+        #[serde(default)]
+        user_token: Option<String>,
+    },
+    /// 登录 / 注册（无密码）：`token` 优先（浏览器缓存的凭证），否则按 `nickname` 查找或创建。
+    /// 昵称全局唯一：同名再登录会回到同一个用户（共用积分）。
+    Login {
+        #[serde(default)]
+        nickname: Option<String>,
+        #[serde(default)]
+        token: Option<String>,
     },
     /// 拉取公开房间列表（无需先加入房间）。
     ListRooms,
+    /// 拉取最近战绩（无需先加入房间）。
+    ListMatches,
     /// 快速加入：由服务端挑一个可加入的公开房间并进入（`game` 为空表示不限游戏）。
     QuickJoin {
         name: String,
         #[serde(default)]
         game: Option<GameKind>,
+        #[serde(default)]
+        user_token: Option<String>,
     },
     /// 游戏内动作（落子、认输、选词、开始等）。
     Action { action: GameAction },
@@ -101,6 +122,13 @@ pub enum ClientMsg {
     Draw(DrawEvent),
     /// 房间聊天 / 你画我猜猜词。
     Guess { text: String },
+    /// 坦克大战：输入状态（方向 + 是否按住开火）。只更新本玩家坦克意图，不广播全量。
+    TankInput {
+        #[serde(default)]
+        dir: Option<u8>,
+        #[serde(default)]
+        fire: bool,
+    },
     /// 主动离开房间。
     Leave,
     /// 请求一份发给自己的完整快照（含完整笔画列表）。
@@ -180,11 +208,23 @@ pub enum ServerMsg {
         player_id: PlayerId,
         token: String,
         resumed: bool,
+        /// 与本座位绑定的用户资料（含累计积分）。
+        #[serde(default)]
+        user: Option<UserProfile>,
+        /// 用户身份凭证：客户端存到 localStorage 用于下次自动登录。
+        #[serde(default)]
+        user_token: Option<String>,
     },
+    /// 登录 / 注册成功（响应 `login`）。
+    LoggedIn { user: UserProfile, token: String },
+    /// 最近战绩（响应 `list_matches`，最新的在前）。
+    MatchList { matches: Vec<MatchRecord> },
     /// 房间全量快照（已按收件人裁剪）。
     RoomState { state: RoomView },
     /// 你画我猜画手增量广播（发给画手以外的在线玩家）。
     Draw { event: DrawEvent },
+    /// 坦克大战实时帧（约 30Hz），发给房间内所有在线连接（含观战/已淘汰）。
+    TankTick { tick: TankTick },
     /// 公开房间列表（响应 `list_rooms`）。
     RoomList { rooms: Vec<RoomSummary> },
     /// 一次性提示（toast），不进日志。
@@ -199,6 +239,44 @@ pub struct PlayerView {
     pub name: String,
     pub online: bool,
     pub is_host: bool,
+    /// 该玩家在所有游戏共用的累计积分（实时取自用户账户）。
+    #[serde(default)]
+    pub points: i64,
+}
+
+/// 用户公开资料（登录与 `welcome` 下发）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserProfile {
+    pub id: String,
+    pub nickname: String,
+    /// 所有游戏共用的累计积分。
+    pub points: i64,
+}
+
+/// 战绩里一名玩家本局获得的积分。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchPoint {
+    pub name: String,
+    pub points: i64,
+}
+
+/// 一局结束后的战绩记录（追加写入 `data/matches.jsonl`，首页「最近战绩」展示）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchRecord {
+    /// 对局结束时间（服务端毫秒时间戳）。
+    pub ts: u64,
+    pub game: GameKind,
+    pub room: String,
+    /// 参战玩家昵称（按参战顺序）。
+    pub players: Vec<String>,
+    /// 胜者昵称；平局为 None。
+    pub winner: Option<String>,
+    /// 每位参战者本局获得的积分。
+    #[serde(default)]
+    pub points: Vec<MatchPoint>,
+    /// 结果说明（如「黑方五连获胜」）。
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// 公开房间列表里的一行摘要。
@@ -239,6 +317,7 @@ pub struct RoomView {
 pub enum GameView {
     Gomoku(GomokuView),
     DrawGuess(DrawGuessView),
+    Tank(TankView),
 }
 
 // ------------------------------- 五子棋 -------------------------------------
@@ -369,6 +448,90 @@ pub struct DrawGuessView {
     pub guesser_total: u32,
     /// 公布阶段（Reveal）的本轮得分明细；其他阶段为空。
     pub round_scores: Vec<RoundScore>,
+}
+
+// ------------------------------- 坦克大战 -----------------------------------
+
+/// 坦克大战地图宽（格）与高（格）；一格在世界坐标里是 1.0。
+pub const TANK_COLS: u8 = 20;
+pub const TANK_ROWS: u8 = 15;
+/// 每人初始命数。
+pub const TANK_LIVES: u8 = 3;
+/// 房间最大人数（全部参战；中途加入者本局为观战，下一局参战）。
+pub const TANK_MAX_PLAYERS: usize = 4;
+/// 单局总时长（毫秒）：到点按剩余命数、击毁数判胜。
+pub const TANK_ROUND_MS: u64 = 180_000;
+/// 方向编码：0 上 / 1 右 / 2 下 / 3 左。
+pub const TANK_DIR_UP: u8 = 0;
+pub const TANK_DIR_RIGHT: u8 = 1;
+pub const TANK_DIR_DOWN: u8 = 2;
+pub const TANK_DIR_LEFT: u8 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TankPhase {
+    Lobby,
+    Playing,
+    Finished,
+}
+
+/// 一名参战坦克的当前状态（全量视图与实时帧共用）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TankEntity {
+    pub player: PlayerId,
+    pub x: f32,
+    pub y: f32,
+    pub dir: u8,
+    /// 剩余命数（含当前这一条）；0 = 已淘汰。
+    pub lives: u8,
+    /// 击毁次数（每打掉对手一条命 +1）。
+    pub kills: u32,
+    /// 当前是否在场（被击毁后等待重生时为 false；淘汰后恒为 false）。
+    pub alive: bool,
+    /// 出生/重生保护中（此期间敌方炮弹穿过，不受伤）。
+    pub invulnerable: bool,
+    /// 重生倒计时截止时间（服务端毫秒时间戳）；0 表示没有在等重生。
+    pub respawn_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulletEntity {
+    pub id: u32,
+    pub owner: PlayerId,
+    pub x: f32,
+    pub y: f32,
+    pub dir: u8,
+}
+
+/// 实时帧：位置、命数、炮弹，以及本帧变化的地图格与爆炸点。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TankTick {
+    pub seq: u32,
+    pub now_ms: u64,
+    pub tanks: Vec<TankEntity>,
+    pub bullets: Vec<BulletEntity>,
+    /// 本帧新被打碎的砖墙格下标（`y * TANK_COLS + x`）。
+    pub broken: Vec<u16>,
+    /// 本帧爆炸/命中位置（格坐标，x/y），前端画粒子用。
+    pub blasts: Vec<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TankView {
+    pub phase: TankPhase,
+    /// 地图 `TANK_COLS × TANK_ROWS`，0 空 / 1 砖墙 / 2 钢墙；Lobby 时是下一局的预览图。
+    pub map: Vec<u8>,
+    pub tanks: Vec<TankEntity>,
+    pub bullets: Vec<BulletEntity>,
+    /// 对局总限时截止时间（服务端毫秒时间戳，0 = 未开始/已结束）。
+    pub deadline_ms: u64,
+    pub winner: Option<PlayerId>,
+    pub result_text: Option<String>,
+    pub can_start: bool,
+    /// 你是否是本局参战者。
+    pub you_are_player: bool,
+    /// 当前帧序号。
+    pub seq: u32,
 }
 
 // ---------------------------------------------------------------------------

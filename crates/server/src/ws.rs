@@ -12,8 +12,10 @@ use tokio::sync::mpsc;
 
 use crate::room::{Conn, Outbox, OutMsg, PlayerSlot, Room};
 use crate::state::{gen_room_code, gen_token, next_conn_id, now_ms, random_u64, remove_player, AppState};
+use crate::store::UserRow;
 use engine::draw_guess::DrawGuess;
 use engine::gomoku::Gomoku;
+use engine::tank::TankGame;
 use engine::Game;
 
 /// 单条 WS 消息上限（默认 64MiB 太大）。出站最大的是你画我猜全量快照：
@@ -133,6 +135,7 @@ fn new_game(kind: GameKind, time: Option<TimeControl>) -> Box<dyn Game> {
             Box::new(g)
         }
         GameKind::DrawGuess => Box::new(DrawGuess::new(random_u64())),
+        GameKind::Tank => Box::new(TankGame::new(random_u64())),
     }
 }
 
@@ -154,15 +157,19 @@ async fn handle_text(
     };
 
     match msg {
-        ClientMsg::Create { game, name, time, password } => {
+        ClientMsg::Create { game, name, time, password, user_token } => {
             if session.is_some() {
                 out.send(err("already_in_room", "你已经在房间里了"));
                 return;
             }
-            let Some(name) = sanitize_name(&name) else {
-                out.send(err("bad_name", "昵称不能为空"));
-                return;
+            let user = match resolve_user(state, user_token.as_deref(), &name) {
+                Ok(u) => u,
+                Err(m) => {
+                    out.send(m);
+                    return;
+                }
             };
+            let name = user.nickname.clone();
             let password = normalize_password(password.as_deref());
             let now = now_ms();
             let mut rooms = state.rooms.lock().await;
@@ -173,7 +180,7 @@ async fn handle_text(
                 }
                 code = gen_room_code();
             }
-            let mut room = Room::new(code.clone(), new_game(game, time));
+            let mut room = Room::with_store(code.clone(), new_game(game, time), state.store.clone());
             let locked = password.is_some();
             room.password = password;
             let pid: PlayerId = format!("p{}", room.next_pid);
@@ -183,6 +190,8 @@ async fn handle_text(
                 id: pid.clone(),
                 name,
                 token: token.clone(),
+                user_id: user.id.clone(),
+                points: user.points,
                 conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
                 offline_since: None,
             });
@@ -193,7 +202,14 @@ async fn handle_text(
             room.push_logs(logs, now);
             // 先把 welcome 放进本连接的发送队列，再把房间挂进注册表，保证客户端先收到凭证再收到快照
             *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id });
-            out.send(ServerMsg::Welcome { room: code.clone(), player_id: pid, token, resumed: false });
+            out.send(ServerMsg::Welcome {
+                room: code.clone(),
+                player_id: pid,
+                token,
+                resumed: false,
+                user: Some(user.profile()),
+                user_token: Some(user.token.clone()),
+            });
             let arc = Arc::new(tokio::sync::Mutex::new(room));
             rooms.insert(code, arc.clone());
             drop(rooms);
@@ -202,9 +218,36 @@ async fn handle_text(
             r.broadcast(now);
         }
 
-        ClientMsg::Join { room: room_code, name, token, password } => {
+        ClientMsg::Join { room: room_code, name, token, password, user_token } => {
             let code = normalize_room_code(&room_code);
-            join_room(state, conn_id, out, session, code, name, token, password).await;
+            join_room(state, conn_id, out, session, code, name, token, password, user_token).await;
+        }
+
+        ClientMsg::Login { nickname, token } => {
+            let token = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let nickname = nickname.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let user = match token.and_then(|t| state.store.user_by_token(t)) {
+                Some(u) => Some(u),
+                None => match nickname.and_then(sanitize_name) {
+                    Some(n) => match state.store.login_nickname(&n, now_ms()) {
+                        Ok(u) => Some(u),
+                        Err(e) => {
+                            tracing::error!("登录失败: {e}");
+                            out.send(err("store_error", "登录失败，请稍后重试"));
+                            return;
+                        }
+                    },
+                    None => None,
+                },
+            };
+            match user {
+                Some(u) => out.send(ServerMsg::LoggedIn { user: u.profile(), token: u.token }),
+                None => out.send(err("unknown_user", "用户不存在，请重新输入昵称")),
+            }
+        }
+
+        ClientMsg::ListMatches => {
+            out.send(ServerMsg::MatchList { matches: state.store.recent_matches(20) });
         }
 
         ClientMsg::ListRooms => {
@@ -224,12 +267,17 @@ async fn handle_text(
             out.send(ServerMsg::RoomList { rooms });
         }
 
-        ClientMsg::QuickJoin { name, game } => {
+        ClientMsg::QuickJoin { name, game, user_token } => {
             if session.is_some() {
                 out.send(err("already_in_room", "你已经在房间里了"));
                 return;
             }
-            if sanitize_name(&name).is_none() {
+            let has_user_token = user_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|t| state.store.user_by_token(t).is_some());
+            if sanitize_name(&name).is_none() && !has_user_token {
                 out.send(err("bad_name", "昵称不能为空"));
                 return;
             }
@@ -254,7 +302,7 @@ async fn handle_text(
                 out.send(err("no_room", "暂时没有可以加入的公开房间，自己建一个吧"));
                 return;
             };
-            join_room(state, conn_id, out, session, code, name, None, None).await;
+            join_room(state, conn_id, out, session, code, name, None, None, user_token).await;
         }
 
         ClientMsg::Action { action } => {
@@ -301,6 +349,18 @@ async fn handle_text(
             if r.send_others(&pid, ServerMsg::Draw { event }) > 0 {
                 r.broadcast(now);
             }
+        }
+
+        ClientMsg::TankInput { dir, fire } => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let mut r = arc.lock().await;
+            r.last_active = Instant::now();
+            if !is_current_conn(&r, &pid, conn_id) {
+                return;
+            }
+            // 只更新意图（方向 + 是否按住开火），不触发全量广播；位置由 30Hz 实时循环权威模拟
+            r.game.tank_input(&pid, dir, fire);
         }
 
         ClientMsg::Guess { text } => {
@@ -391,7 +451,77 @@ fn normalize_password(raw: Option<&str>) -> Option<String> {
     if cleaned.is_empty() { None } else { Some(cleaned) }
 }
 
-/// 加入（或凭 token 恢复）房间。`Join` 与 `QuickJoin` 共用。
+/// 解析用户身份：优先用 `user_token`（浏览器缓存的登录凭证）；否则按昵称查找或创建（昵称全局唯一）。
+/// 带有效 user_token 时忽略客户端传来的昵称（以账户昵称为准）。
+fn resolve_user(state: &AppState, user_token: Option<&str>, name: &str) -> Result<UserRow, ServerMsg> {
+    if let Some(t) = user_token.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(u) = state.store.user_by_token(t) {
+            return Ok(u);
+        }
+    }
+    let Some(clean) = sanitize_name(name) else {
+        return Err(err("bad_name", "昵称不能为空"));
+    };
+    state.store.login_nickname(&clean, now_ms()).map_err(|e| {
+        tracing::error!("登录/创建用户失败: {e}");
+        err("store_error", "保存用户失败，请稍后重试")
+    })
+}
+
+/// 取某个座位的用户资料与用户凭证（积分按用户表最新值）。
+fn seat_user(state: &AppState, slot: &PlayerSlot) -> (Option<UserProfile>, Option<String>) {
+    match state.store.user_by_id(&slot.user_id) {
+        Some(u) => (
+            Some(UserProfile { id: u.id, nickname: u.nickname, points: u.points }),
+            Some(u.token),
+        ),
+        None => (None, None),
+    }
+}
+
+/// 把已有座位（按房间 token 或同一用户身份）恢复到新连接上：顶掉旧连接、返回 resumed 的 Welcome 并广播。
+#[allow(clippy::too_many_arguments)]
+fn resume_slot(
+    r: &mut Room,
+    idx: usize,
+    state: &AppState,
+    conn_id: u64,
+    out: &Outbox,
+    code: &str,
+    session: &mut Option<Session>,
+    now: u64,
+) {
+    let pid = r.players[idx].id.clone();
+    let tok = r.players[idx].token.clone();
+    let was_offline = r.players[idx].conn.is_none();
+    if let Some(old) = r.players[idx].conn.take() {
+        if old.id != conn_id {
+            old.out.close();
+        }
+    }
+    r.players[idx].conn = Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None });
+    r.players[idx].offline_since = None;
+    // 积分按用户表最新值刷新（同一账号可能同时在别的房间玩过）
+    let (user, user_token) = seat_user(state, &r.players[idx]);
+    if let Some(u) = &user {
+        r.players[idx].points = u.points;
+    }
+    if was_offline {
+        r.push_log(format!("@{pid} 重连成功"), now);
+    }
+    *session = Some(Session { room: code.to_string(), player: pid.clone(), conn_id });
+    out.send(ServerMsg::Welcome {
+        room: code.to_string(),
+        player_id: pid,
+        token: tok,
+        resumed: true,
+        user,
+        user_token,
+    });
+    r.broadcast(now);
+}
+
+/// 加入（或凭 token / 同用户身份恢复）房间。`Join` 与 `QuickJoin` 共用。
 #[allow(clippy::too_many_arguments)]
 async fn join_room(
     state: &AppState,
@@ -402,14 +532,20 @@ async fn join_room(
     name: String,
     token: Option<String>,
     password: Option<String>,
+    user_token: Option<String>,
 ) {
     if session.is_some() {
         out.send(err("already_in_room", "你已经在房间里了"));
         return;
     }
     let token = token.unwrap_or_default();
-    // 无 token 的首次加入先校验昵称，再查房间；带 token 的重连不需要昵称
-    if token.is_empty() && sanitize_name(&name).is_none() {
+    // 无房间 token 的首次加入先校验昵称（除非带了有效的用户凭证），再查房间；带 token 的重连不需要昵称
+    let has_user_token = user_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|t| state.store.user_by_token(t).is_some());
+    if token.is_empty() && sanitize_name(&name).is_none() && !has_user_token {
         out.send(err("bad_name", "昵称不能为空"));
         return;
     }
@@ -421,34 +557,30 @@ async fn join_room(
     let mut r = arc.lock().await;
     r.last_active = Instant::now();
 
-    let existing = if token.is_empty() {
-        None
-    } else {
-        r.players.iter().position(|p| p.token == token)
+    // 1) 凭房间重连 token 恢复原座位（无需密码）
+    if !token.is_empty() {
+        if let Some(idx) = r.players.iter().position(|p| p.token == token) {
+            resume_slot(&mut r, idx, state, conn_id, out, &code, session, now);
+            return;
+        }
+    }
+
+    // 2) 解析用户身份（用户凭证优先，否则按昵称查找/创建）
+    let user = match resolve_user(state, user_token.as_deref(), &name) {
+        Ok(u) => u,
+        Err(m) => {
+            out.send(m);
+            return;
+        }
     };
 
-    if let Some(idx) = existing {
-        // 凭 token 恢复原座位（无需密码）
-        let pid = r.players[idx].id.clone();
-        let tok = r.players[idx].token.clone();
-        let was_offline = r.players[idx].conn.is_none();
-        if let Some(old) = r.players[idx].conn.take() {
-            if old.id != conn_id {
-                old.out.close();
-            }
-        }
-        r.players[idx].conn = Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None });
-        r.players[idx].offline_since = None;
-        if was_offline {
-            r.push_log(format!("@{pid} 重连成功"), now);
-        }
-        *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id });
-        out.send(ServerMsg::Welcome { room: code, player_id: pid, token: tok, resumed: true });
-        r.broadcast(now);
+    // 3) 同一用户在本房间已有座位（另一标签页 / 换标签页重连）：复用原座位并顶掉旧连接
+    if let Some(idx) = r.players.iter().position(|p| p.user_id == user.id) {
+        resume_slot(&mut r, idx, state, conn_id, out, &code, session, now);
         return;
     }
 
-    // 新玩家：带锁房间必须给出正确密码
+    // 4) 新玩家：带锁房间必须给出正确密码
     if let Some(expected) = r.password.clone() {
         let given = password.as_deref().unwrap_or("").trim();
         if given != expected {
@@ -462,10 +594,7 @@ async fn join_room(
         out.send(err("room_full", &format!("房间已满（最多 {max_players} 人）")));
         return;
     }
-    let Some(name) = sanitize_name(&name) else {
-        out.send(err("bad_name", "昵称不能为空"));
-        return;
-    };
+    let name = user.nickname.clone();
     let pid: PlayerId = format!("p{}", r.next_pid);
     r.next_pid += 1;
     let tok = gen_token();
@@ -473,6 +602,8 @@ async fn join_room(
         id: pid.clone(),
         name,
         token: tok.clone(),
+        user_id: user.id.clone(),
+        points: user.points,
         conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
         offline_since: None,
     });
@@ -484,7 +615,14 @@ async fn join_room(
     let logs = r.game.on_seats_changed(&seats, now);
     r.push_logs(logs, now);
     *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id });
-    out.send(ServerMsg::Welcome { room: code, player_id: pid, token: tok, resumed: false });
+    out.send(ServerMsg::Welcome {
+        room: code.clone(),
+        player_id: pid,
+        token: tok,
+        resumed: false,
+        user: Some(user.profile()),
+        user_token: Some(user.token.clone()),
+    });
     r.broadcast(now);
 }
 

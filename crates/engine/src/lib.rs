@@ -6,6 +6,7 @@
 pub mod draw_guess;
 pub mod gomoku;
 pub mod rng;
+pub mod tank;
 pub mod words;
 
 use protocol::*;
@@ -20,6 +21,40 @@ impl GameError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self { code, message: message.into() }
     }
+}
+
+/// 通用对局积分（所有游戏共用同一份用户积分）：胜 +30 / 负 +10 / 平局 +15。
+pub const POINTS_WIN: i64 = 30;
+pub const POINTS_LOSE: i64 = 10;
+pub const POINTS_DRAW: i64 = 15;
+
+/// 一名玩家在一局中获得的积分。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerAward {
+    pub player: PlayerId,
+    pub points: i64,
+}
+
+/// 一局结束时的结算结果：引擎在分出胜负的那一刻生成一次，server 层取走后累加积分并写战绩。
+#[derive(Debug, Clone, Default)]
+pub struct MatchOutcome {
+    /// 胜者 / 第一名；None 表示平局（或没有胜者）。
+    pub winner: Option<PlayerId>,
+    /// 每位参战者本局获得的积分（顺序即参战顺序）。
+    pub awards: Vec<PlayerAward>,
+    /// 结果说明（写进战绩，如「黑方五连获胜」）。
+    pub detail: Option<String>,
+}
+
+/// 实时游戏（坦克大战）每帧推进的结果：通常只有 `tick`；发生击毁/结束等时附带日志并要求全量广播。
+#[derive(Debug, Default)]
+pub struct RealtimeStep {
+    /// 需要写入房间日志的文本（含 `@p1` 占位）。
+    pub logs: Vec<String>,
+    /// 是否要求 server 额外广播一次全量 `room_state`（视图里命数/阶段/胜者变化，或需要把新日志送到前端）。
+    pub state_changed: bool,
+    /// 紧凑的实时帧，发给房间内所有在线连接。
+    pub tick: Option<TankTick>,
 }
 
 /// 状态机返回的日志文本里用 `@<player_id>` 标记玩家，由 server 层替换成昵称。
@@ -111,9 +146,32 @@ pub trait Game: Send {
         false
     }
 
+    /// 是否处于需要约 30Hz 实时推进的阶段（坦克大战）。
+    fn needs_realtime(&self) -> bool {
+        false
+    }
+
+    /// 实时帧推进：按服务器当前时间步进模拟（坦克大战）。默认无事可做。
+    fn tick_realtime(&mut self, seats: &[PlayerId], now_ms: u64) -> RealtimeStep {
+        let _ = (seats, now_ms);
+        RealtimeStep::default()
+    }
+
+    /// 实时游戏输入（坦克大战：方向 + 是否按住开火）。返回是否接受。
+    fn tank_input(&mut self, actor: &PlayerId, dir: Option<u8>, fire: bool) -> bool {
+        let _ = (actor, dir, fire);
+        false
+    }
+
     /// 聊天输入框内容；你画我猜里作为猜词处理，其余游戏由 server 当作普通聊天。
     fn guess(&mut self, actor: &PlayerId, text: &str, now_ms: u64) -> Result<Vec<String>, GameError> {
         let _ = (actor, text, now_ms);
         Err(GameError::new("not_supported", "该游戏不支持猜词"))
+    }
+
+    /// 一次性取走本局的结算结果（刚结束的那一局）：
+    /// 返回 `Some` 后引擎清空待结算状态，同一局不会重复结算；默认没有结算。
+    fn take_outcome(&mut self) -> Option<MatchOutcome> {
+        None
     }
 }

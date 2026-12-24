@@ -300,3 +300,39 @@ pub trait Game: Send {
    - 「重播画作」：公布阶段 `#dg-replay` 按钮，前端 `replayOnCanvas` 按时间比例逐笔重画（时长 `clamp(笔画数*28ms, 900, 4000)`，30ms 步进），播完保留完整画作。e2e 先把画手页 `Page.bringToFront`（后台标签页定时器被 Chrome 节流），采样像素验证由少到多。
    - 上一轮画作：前端在进入 Reveal 时把当前 `strokes` 与 `word` 存为 `lastArt` 快照（新一局/回大厅清空），在下一轮 Choosing/Drawing 与 Finished 的右栏 `#dg-last-panel` 渲染 480×360 缩略图 + 答案。纯前端能力，无需协议字段（重连/新加入者没有历史画作）。
 6. **验证**：engine 50、server 3；smoke 129（直连）/127（隧道跳过 2 项超大消息）；ui-e2e 78。本地 8080 与公网均通过（公网 cpolar 重试若干次）。期间 cpolar 免费隧道重连后随机子域从 `4d6d6e32` 变为 `13966b7.r55.cpolar.top`（旧地址返回 404），文档与记忆已更新。
+
+## 18. 追加变更（2026-12-24 下午）：新游戏「坦克大战」（实时对战）
+
+用户选定「经典四向操作 + 混战」新增第三个游戏。最终规则为「每人 3 条命、最后存活获胜 + 3 分钟超时按命数/击毁数判定」（与选项里「先到 5 杀」不同，采用淘汰赛更贴近经典坦克大战；已在 README 限制里说明）。
+
+1. **协议**（`crates/protocol`）：`GameKind::Tank`（标题「坦克大战」，2–4 人）；常量 `TANK_COLS=20` / `TANK_ROWS=15` / `TANK_LIVES=3` / `TANK_ROUND_MS=180_000` / 方向 0 上 1 右 2 下 3 左；`TankPhase { Lobby, Playing, Finished }`、`TankEntity { player,x,y,dir,lives,kills,alive,invulnerable,respawn_at_ms }`、`BulletEntity { id,owner,x,y,dir }`、`TankTick { seq,now_ms,tanks,bullets,broken,blasts }`（实时帧，`broken` 为本帧打碎的砖墙下标，`blasts` 为爆炸点）、`TankView { phase,map,tanks,bullets,deadline_ms,winner,result_text,can_start,you_are_player,seq }`；`ClientMsg::TankInput { dir: Option<u8>, fire: bool }`、`ServerMsg::TankTick { tick }`、`GameView::Tank(TankView)`。
+2. **引擎**（`crates/engine/src/tank.rs`，纯状态机无 IO）：
+   - `Game` trait 新增默认方法 `needs_realtime()` / `tick_realtime(seats, now_ms) -> RealtimeStep { logs, state_changed, tick }` / `tank_input(actor, dir, fire) -> bool`，其他游戏保持默认（不推进、不产生帧）。
+   - 3 张左右对称 20×15 地图（`.` 空 / `#` 砖墙可碎 / `@` 钢墙不可破），出生点 (2,2)/(18,13)/(18,2)/(2,13)（前两位对角公平）。数值：坦克半边长 0.36 格、速度 4.2 格/秒、炮弹 11 格/秒、开火冷却 550ms（按住连发、每坦克最多 3 发在场）、被击毁后 1.5s 重生 + 2s 出生/重生无敌、炮弹 TTL 3.5s。单次 tick 最多模拟 100ms，内部 16ms 子步防穿透。
+   - `tick_realtime`：采集输入 → 转向/移动（AABB 撞墙、边界、其他存活坦克）→ 发射 → 分步推进移动与炮弹（撞墙：砖墙打碎并记 `broken`/`blasts`，钢墙只爆炸；命中坦克：扣 1 命 + 击毁数 +1，有命则进入重生等待，无命淘汰；无敌期炮弹穿过）→ 判胜/超时 → 组装 `TankTick` 并递增 `seq`。结束条件：剩余命数 >0 的坦克 ≤1（全灭平局），或 `deadline_ms` 到点按 (命数, 击毁数) 取最大者（并列则平局）。
+   - `handle`：仅支持 `Start`（房主、Lobby/Finished、≥2 人才可开局）。`on_player_removed`：移除该玩家的坦克并立即判胜。`tank_input` 仅 Playing 且参战的玩家生效。`view_for` 返回全量 `TankView`（大厅给地图预览、`can_start` 仅房主且 ≥2 人）。
+3. **服务端**：`Room::send_all` 广播给所有在线连接（不进日志）；`main.rs` 新增 `realtime_loop`（tokio 33ms interval，MissedTick 跳过），遍历 `needs_realtime()` 的房间 → `tick_realtime` → 写日志 / `send_all(TankTick)` / `state_changed` 时 `broadcast(now)`（仅在击毁、重生、开局、结束时重建全量视图）；启动时 spawn。`ws.rs`：`new_game` 加 `GameKind::Tank`；`ClientMsg::TankInput` 只调 `r.game.tank_input(...)`，不广播（位置由实时循环权威模拟）。
+4. **前端**（`web/js/games/tank.js`）：Canvas 逻辑坐标 800×600（20×15 格 × 40px），按容器宽度等比缩放 + devicePixelRatio；`requestAnimationFrame` 循环，收到 `tank_tick` 后按服务端时间做 80ms 插值（坦克/炮弹位置平滑）；本地用 `broken` 清砖墙、`blasts` 画爆炸粒子；无敌护盾闪烁；HUD（阶段 / 自己命数与击毁 / 倒计时 `mm:ss`，≤20s 标红）；右侧玩法说明与参战名单（色点、昵称、♥ 命数、击毁数、状态：无敌/你/复活 Ns/已淘汰）；大厅与结算浮层（开始对局 / 再来一局、胜者文案与原因）；键盘方向键/WASD（`e.code` 优先，多方向取最后按下）与空格/J 开火，触屏虚拟方向键 + 开火（`pointerdown/up/cancel/lostpointercapture`，`@media (pointer: coarse), (max-width: 760px)` 才显示）；输入只在变化时发 `tank_input`；切后台/失焦清空按键并通知停止；离开房间/结束清理监听与 rAF。`app.js` 接入 `createGame('tank')`、`tank_tick` 分发、聊天启用、首页第三张卡片；`style.css` 新增 `.tk*` 样式与首页 `.game-pick` 奇数卡片占满整行。
+5. **测试**：engine 59 个单测（新增 9 个 tank 用例：地图对称与出生点、开局视图/权限、移动与碰撞边界、炮弹打碎砖墙与钢墙阻挡、命中扣命/重生无敌/淘汰判胜、超时判定、停火与冷却、同归于尽平局等）；server 3；`smoke.mjs` 165 项断言（新增 `testTank` 36 项：大厅/地图/开始权限/开局状态/3 分钟限时/约 30Hz 帧 seq 递增/按住移动与松开停住/开火炮弹同步/中途加入观战/离开判胜停帧/不足 2 人不能重开）；`ui-e2e.mjs` 114 项断言（新增 `testTankUi` 36 项：首页入口、大厅浮层与开始按钮权限、HUD/倒计时/命数、参战名单、Canvas 像素级渲染位置、方向键与 WASD 输入与位移、空格开火出现炮弹、离开后结算浮层与停帧、无 JS 异常）。另用截图脚本检查了首页/大厅/对局/手机视口/结算五张界面。
+6. **验证与发布**：engine 59 + server 3 全过；直连 3100（debug）与 8080（release）smoke 165 项全过；ui-e2e（3100）114 项全过；release 已构建并重启在 8080，公网地址 `https://13966b7.r55.cpolar.top` 仍有效（首页/JS/单条 WSS 验证通过）。注意：cpolar 免费隧道对并发连接有限制，整段 smoke 经公网运行在建立多条并发 WS 时多次失败（`ws error` / `fetch failed`），公网仅验证了静态资源与单连接 WSS 正常，完整回归以 3100/8080 直连为准。
+
+## 19. 追加变更（2026-12-24 傍晚）：战绩留存 / 记住用户 / 跨游戏积分（SQLite + JSONL）
+
+1. **存储层**（`crates/server/src/store.rs`，新依赖 `rusqlite 0.32` + `bundled`，自带 sqlite3 源码无需系统库）：
+   - `data/party.db`：SQLite `users(id TEXT PK, nickname TEXT UNIQUE COLLATE NOCASE, token TEXT UNIQUE, points INTEGER DEFAULT 0, created_at INTEGER)`，WAL + busy_timeout。`Store` 用 `Mutex<Connection>` 串行化短 SQL：`login_nickname`（按昵称查找或创建，昵称唯一）、`user_by_token`/`user_by_id`、`add_points`（累加并返回最新值）、`recent_matches`/`append_match`。
+   - `data/matches.jsonl`：每局结束追加一行 `MatchRecord`（时间、游戏、房间、玩家、胜者、每人本局积分、结果说明）；启动时 `load_matches` 读回最近 200 条（坏行忽略），`recent_matches(20)` 最新在前。
+   - 数据目录默认 `data/`，`DATA_DIR` 可覆盖；`.gitignore` 加 `data/`；`Config.data_dir`、`AppState.store`、`Store::open` 失败则启动退出。2 个 store 单测：昵称唯一（英文大小写不敏感）与积分重启后仍在；战绩追加/重开读回/最新在前。
+2. **协议**（`crates/protocol`）：`UserProfile { id, nickname, points }`、`MatchPoint { name, points }`、`MatchRecord { ts, game, room, players, winner, points, detail }`；`ClientMsg::Login { nickname?, token? }`、`ClientMsg::ListMatches`，`Create/Join/QuickJoin` 增加可选 `user_token`；`ServerMsg::LoggedIn { user, token }`、`ServerMsg::MatchList { matches }`、`Welcome` 增加 `user`/`user_token`；`PlayerView` 增加 `points`。
+3. **引擎结算**（`engine::MatchOutcome { winner, awards: Vec<PlayerAward{player,points}>, detail }` + `Game::take_outcome()` 默认 `None`，一次性取走同一局不重复结算）：
+   - 五子棋（胜 +30 / 负 +10 / 平 +15）：五连、棋盘满和棋、认输、超时判负、玩家离开判胜 5 处调用 `record_outcome`（离开分支在重置开新局前记录，离场者同样有 +10）。
+   - 你画我猜：`finish()` 按本局总分排名给分：第 1 +30、第 2 +20、第 3 +10、其余 +5（并列同分同名次同分）；`winner` 取排名第一，`detail = "最高分 N 分"`。
+   - 坦克大战：`conclude()` 里胜者 +30、其余参战 +10、平局各 +15（参战名单为 `tanks`；中途被移出房间的玩家不在名单里）。
+   - 新增 3 个引擎单测（五连/认输/离开的 award 与 take 一次；你画我猜并列名次；坦克胜/平局）。
+4. **服务端**：`PlayerSlot` 增加 `user_id`/`points`；`Room` 增加 `store: Option<Arc<Store>>`（`Room::with_store`；`Room::new` 留给无持久化单测）、`recent_removed`、`settle_if_needed`（在 `broadcast` 开头调用：`take_outcome` → 每个 award 查在座玩家或刚离开者 → `Store::add_points` → 更新玩家积分 → 写日志 `本局积分：甲 +30，乙 +10` → 追加 `MatchRecord` → 清空 `recent_removed`）；`remove_player`（state.rs）先把离开者记入 `recent_removed`，调用 `game.on_player_removed` 后立即 `settle_if_needed`（五子棋/坦克离开判胜时离场者也有参与分与战绩）。`ws.rs`：`resolve_user`（`user_token` 优先，否则按昵称查找/创建）、`seat_user`、`resume_slot`（按房间 token 或同一用户在同房间的已有座位恢复：顶掉旧连接、刷新积分、Welcome 带用户资料）；`Create/Join/QuickJoin` 以用户昵称入座；`Login`（token 无效时回退按昵称登录，否则 `unknown_user`）、`ListMatches`。
+5. **前端**（`web/js/app.js` + `style.css`）：
+   - 记住用户：`localStorage['party.user'] = { id, nickname, points, token }`；`loadUser/saveUser/adoptUser/syncUserPoints/ensureLogin`；`onOpen` 有凭证先 `login { token }` 静默刷新；`createRoom/joinRoomByCode/quickJoin` 先 `ensureLogin(name, ...)`（与缓存同名用 token，否则 `login { nickname }` 等 `logged_in` 再继续）；首页/加入页昵称框预填 `displayName()`，下方 `user-bar`（已记住你 + 积分徽章 + 切换账号）；`welcome` 带 `user/user_token` 时也写入缓存（兼容不显式登录的旧路径）；`unknown_user` 清缓存回未登录。
+   - 积分组件：`.points-badge`（首页 user-bar、房间顶栏 `#points-chip`）、玩家 `.chip` 内 `.pts`；`room_state` 到达时同步自己的积分到 `state.user` 并写回缓存。
+   - 最近战绩：首页新增「最近战绩」区块（`#matches-list` + 刷新按钮），`match_list` 到达局部更新；每行显示 时间、游戏、房间码、玩家、胜者/平局、本局积分；首页渲染时与 `list_rooms` 一起请求 `list_matches`。
+   - 样式：`.user-bar`、`.points-badge`、`.matches-list`/`.match-row`、`.chip .pts`；首页页脚文案改为「无需密码，昵称自动记住」。
+6. **测试**：engine 62（+3）、server 5（+2 store）；`smoke.mjs` 194（新增 `testUsersMatches` 29 项：按昵称注册 0 分/同名再登录同用户/token 登录、welcome 回带用户与凭证、认输结算甲 +10 乙 +30、视图与日志同步、账户积分持久化、`list_matches` 时间/游戏/房间/玩家/胜者/积分/detail、坦克局跨游戏累计到 40、隐式用户凭证）；`ui-e2e.mjs` 133（新增 `testUserPointsUi` 19 项：未登录提示、创建自动登录并写 localStorage、新标签页加入页带出昵称、改昵称切用户、认输后顶栏积分组件 10/30 与玩家列表同步、日志本局积分、回首页记住用户与最近战绩行、切换账号同名找回积分、刷新自动记住昵称与积分）；另截图目检首页（记住用户 + 积分 + 最近战绩）与房间页（顶栏积分组件 + 玩家积分）。旧 smoke 165 与旧 e2e 114 全部回归通过。
+7. **发布**：release 重新构建；用临时 `DATA_DIR` 在 3101 端口对 release 跑全量 smoke 验证；生产 8080 重启（默认 `data/`，初始为空库）只做非写入探活（首页/healthz/新 JS/list_matches/ping），避免测试数据污染首页最近战绩。公网地址不变 `https://13966b7.r55.cpolar.top`。

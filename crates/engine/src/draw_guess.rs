@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::rng::Rng64;
 use crate::words::{canonical, WORDS};
-use crate::{Game, GameError};
+use crate::{Game, GameError, MatchOutcome, PlayerAward};
 use protocol::*;
 
 pub const PICK_MS: u64 = 15_000;
@@ -61,6 +61,8 @@ pub struct DrawGuess {
     loose_matching: bool,
     /// 本轮是否已经给出了首字提示。
     hint_revealed: bool,
+    /// 本局结束时的结算结果（按名次给分），由 server 通过 `take_outcome` 取走。
+    pending_outcome: Option<MatchOutcome>,
     rng: Rng64,
 }
 
@@ -86,6 +88,7 @@ impl DrawGuess {
             used_words: Vec::new(),
             loose_matching: false,
             hint_revealed: false,
+            pending_outcome: None,
             rng: Rng64::new(seed),
         }
     }
@@ -228,6 +231,28 @@ impl DrawGuess {
         let mut rank: Vec<(PlayerId, u32)> = self.scores.iter().map(|(k, v)| (k.clone(), *v)).collect();
         rank.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let _ = self.word.take();
+        // 结算：按本局总分排名，第 1 名 +30、第 2 名 +20、第 3 名 +10、其余 +5；
+        // 并列同分视为同一名次（如两人并列第 1 都 +30）。
+        if !rank.is_empty() {
+            let awards: Vec<PlayerAward> = rank
+                .iter()
+                .map(|(p, score)| {
+                    let place = 1 + rank.iter().filter(|(_, s)| s > score).count();
+                    let points = match place {
+                        1 => 30,
+                        2 => 20,
+                        3 => 10,
+                        _ => 5,
+                    };
+                    PlayerAward { player: p.clone(), points }
+                })
+                .collect();
+            self.pending_outcome = Some(MatchOutcome {
+                winner: rank.first().map(|(p, _)| p.clone()),
+                awards,
+                detail: rank.first().map(|(_, s)| format!("最高分 {s} 分")),
+            });
+        }
         match rank.first() {
             Some((winner, score)) => vec![format!("游戏结束！@{winner} 以 {score} 分获得第一名")],
             None => vec!["游戏结束".to_string()],
@@ -564,6 +589,10 @@ impl Game for DrawGuess {
             DgPhase::Choosing | DgPhase::Drawing | DgPhase::Reveal => "playing",
             DgPhase::Finished => "ended",
         }
+    }
+
+    fn take_outcome(&mut self) -> Option<MatchOutcome> {
+        self.pending_outcome.take()
     }
 
     fn view_for(&self, seats: &[PlayerId], host: &PlayerId, actor: &PlayerId) -> GameView {
@@ -1318,5 +1347,45 @@ mod tests {
         let rev3 = g.strokes_rev();
         assert!(!g.draw(&"p2".into(), ev));
         assert_eq!(g.strokes_rev(), rev3, "非画手的 draw 被拒且不改版本");
+    }
+
+    #[test]
+    fn outcome_awards_by_ranking_and_is_taken_once() {
+        let (mut g, seats) = started();
+        for round in 1..=3u32 {
+            assert_eq!(g.phase(), DgPhase::Choosing, "round {round}");
+            let drawer = g.drawer.clone().unwrap();
+            g.handle(&seats, &seats[0], &drawer, GameAction::PickWord { index: 0 }, T0).unwrap();
+            let word = g.word.clone().unwrap();
+            // 每轮只有 p2 猜中（若 p2 是画手则本轮无人猜中）
+            if drawer != "p2" {
+                g.guess(&"p2".into(), &word, T0 + 1_000).unwrap();
+            }
+            if g.phase() != DgPhase::Reveal {
+                let dl = g.deadline_ms;
+                g.tick(&seats, dl + 1);
+            }
+            assert_eq!(g.phase(), DgPhase::Reveal, "round {round}");
+            if round == 1 {
+                assert!(g.take_outcome().is_none(), "公布阶段还没结算");
+            }
+            let dl = g.deadline_ms;
+            g.tick(&seats, dl + 10);
+            if round < 3 {
+                assert_eq!(g.phase(), DgPhase::Choosing);
+            }
+        }
+        assert_eq!(g.phase(), DgPhase::Finished);
+        // 总分：p2 = 100 + 100 = 200（第 1 → +30）；p1 = 30、p3 = 30 并列第 2（→ +20）
+        let out = g.take_outcome().expect("Finished 应有结算");
+        assert_eq!(out.winner.as_deref(), Some("p2"));
+        let pts: std::collections::HashMap<String, i64> =
+            out.awards.iter().map(|a| (a.player.clone(), a.points)).collect();
+        assert_eq!(pts.get("p2"), Some(&30));
+        assert_eq!(pts.get("p1"), Some(&20));
+        assert_eq!(pts.get("p3"), Some(&20));
+        assert_eq!(out.awards.len(), 3);
+        assert!(out.detail.as_deref().unwrap_or("").contains("200"), "detail: {:?}", out.detail);
+        assert!(g.take_outcome().is_none(), "只结算一次");
     }
 }

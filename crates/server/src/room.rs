@@ -1,11 +1,14 @@
 //! 房间：玩家座位、连接句柄、日志、广播与视图裁剪。
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Instant;
 
-use engine::Game;
+use engine::{Game, MatchOutcome};
 use protocol::*;
 use tokio::sync::mpsc;
+
+use crate::store::Store;
 
 /// 发往连接写循环的消息（或要求关闭）。
 #[derive(Debug, Clone)]
@@ -38,8 +41,20 @@ pub struct PlayerSlot {
     pub id: PlayerId,
     pub name: String,
     pub token: String,
+    /// 绑定的用户 id（SQLite `users.id`）；积分按用户账户累计，跨游戏共用。
+    pub user_id: String,
+    /// 用户当前累计积分（房间内展示；结算时与数据库同步）。
+    pub points: i64,
     pub conn: Option<Conn>,
     pub offline_since: Option<Instant>,
+}
+
+/// 刚离开房间的玩家（结算时可能需要其昵称与用户 id，如五子棋离开判负）。
+#[derive(Debug, Clone)]
+pub struct RemovedPlayer {
+    pub id: PlayerId,
+    pub name: String,
+    pub user_id: String,
 }
 
 impl PlayerSlot {
@@ -58,6 +73,10 @@ pub struct Room {
     pub last_active: Instant,
     /// 房间密码（None = 公开房间）。
     pub password: Option<String>,
+    /// 用户/积分/战绩存储（None 仅用于不涉及持久化的单元测试）。
+    pub store: Option<Arc<Store>>,
+    /// 最近被移出房间的玩家（最多 8 个），供结算时补全昵称/用户。
+    pub recent_removed: Vec<RemovedPlayer>,
 }
 
 const MAX_LOG: usize = 40;
@@ -73,7 +92,16 @@ impl Room {
             next_pid: 1,
             last_active: Instant::now(),
             password: None,
+            store: None,
+            recent_removed: Vec::new(),
         }
+    }
+
+    /// 带持久化存储的房间（正常服务路径都用这个）。
+    pub fn with_store(id: String, game: Box<dyn Game>, store: Arc<Store>) -> Self {
+        let mut r = Self::new(id, game);
+        r.store = Some(store);
+        r
     }
 
     /// 公开房间列表里的一行摘要。
@@ -105,8 +133,80 @@ impl Room {
                 name: p.name.clone(),
                 online: p.online(),
                 is_host: p.id == self.host,
+                points: p.points,
             })
             .collect()
+    }
+
+    /// 记录刚被移出房间的玩家（结算时补全昵称/用户 id）。
+    pub fn note_removed(&mut self, id: &str, name: &str, user_id: &str) {
+        self.recent_removed.push(RemovedPlayer {
+            id: id.to_string(),
+            name: name.to_string(),
+            user_id: user_id.to_string(),
+        });
+        if self.recent_removed.len() > 8 {
+            self.recent_removed.remove(0);
+        }
+    }
+
+    /// 本局刚结束时把引擎的结算结果落账：累加积分（SQLite）、更新玩家积分、写战绩（JSONL）与日志。
+    /// 可以安全地重复调用：`take_outcome` 一次性取走，同一局不会重复结算。
+    pub fn settle_if_needed(&mut self, now_ms: u64) {
+        let Some(outcome) = self.game.take_outcome() else { return };
+        self.settle_outcome(outcome, now_ms);
+    }
+
+    fn settle_outcome(&mut self, outcome: MatchOutcome, now_ms: u64) {
+        let mut names: Vec<String> = Vec::new();
+        let mut point_rows: Vec<MatchPoint> = Vec::new();
+        let mut log_parts: Vec<String> = Vec::new();
+        for award in &outcome.awards {
+            // 玩家可能已在本局结束时离开房间（如五子棋中途离开判负）：从 recent_removed 里取昵称与用户
+            let (name, user_id, left) = if let Some(p) = self.players.iter().find(|p| p.id == award.player) {
+                (p.name.clone(), Some(p.user_id.clone()), false)
+            } else if let Some(r) = self.recent_removed.iter().find(|r| r.id == award.player) {
+                (r.name.clone(), Some(r.user_id.clone()), true)
+            } else {
+                (award.player.clone(), None, false)
+            };
+            let total = match (&self.store, user_id.as_deref()) {
+                (Some(store), Some(uid)) if !uid.is_empty() => store.add_points(uid, award.points).unwrap_or(-1),
+                _ => -1,
+            };
+            if !left {
+                if let Some(p) = self.players.iter_mut().find(|p| p.id == award.player) {
+                    let base = p.points.saturating_add(award.points);
+                    p.points = if total >= 0 { total } else { base };
+                }
+            }
+            names.push(name.clone());
+            point_rows.push(MatchPoint { name: name.clone(), points: award.points });
+            log_parts.push(format!("{name} {:+}", award.points));
+        }
+        let winner_name = outcome.winner.as_ref().and_then(|w| {
+            self.players
+                .iter()
+                .find(|p| &p.id == w)
+                .map(|p| p.name.clone())
+                .or_else(|| self.recent_removed.iter().find(|r| &r.id == w).map(|r| r.name.clone()))
+        });
+        let record = MatchRecord {
+            ts: now_ms,
+            game: self.kind(),
+            room: self.id.clone(),
+            players: names,
+            winner: winner_name,
+            points: point_rows,
+            detail: outcome.detail.clone(),
+        };
+        if let Some(store) = &self.store {
+            store.append_match(&record);
+        }
+        if !log_parts.is_empty() {
+            self.push_log(format!("本局积分：{}", log_parts.join("，")), now_ms);
+        }
+        self.recent_removed.clear();
     }
 
     pub fn name_of(&self, id: &str) -> Option<&str> {
@@ -162,6 +262,8 @@ impl Room {
     /// 队列已满（慢客户端）或已关闭的连接直接被踢下线：丢弃连接句柄并标记离线，
     /// 由客户端自动重连带 token 恢复后拿最新全量快照，避免状态永久落后。
     pub fn broadcast(&mut self, now_ms: u64) {
+        // 先结算刚结束的一局（加积分 / 写战绩 / 写日志），让随后的快照带上最新积分与日志
+        self.settle_if_needed(now_ms);
         let rev = self.game.strokes_rev();
         let mut kicked = Vec::new();
         for i in 0..self.players.len() {
@@ -203,6 +305,24 @@ impl Room {
             } else if let Some(c) = self.players[i].conn.as_mut() {
                 // 增量已送达：对方本地画布已包含这笔，与当前版本一致
                 c.synced_strokes_rev = Some(rev);
+            }
+        }
+        let n = kicked.len();
+        for i in kicked.into_iter().rev() {
+            self.players[i].conn = None;
+            self.players[i].offline_since = Some(Instant::now());
+        }
+        n
+    }
+
+    /// 给房间内所有在线连接发一条实时帧（含观战/已淘汰者）；队列满或断开的连接踢下线。
+    /// 返回被踢人数。
+    pub fn send_all(&mut self, msg: ServerMsg) -> usize {
+        let mut kicked = Vec::new();
+        for i in 0..self.players.len() {
+            let Some(conn) = self.players[i].conn.as_ref() else { continue };
+            if conn.out.0.try_send(OutMsg::Msg(msg.clone())).is_err() {
+                kicked.push(i);
             }
         }
         let n = kicked.len();
@@ -287,6 +407,8 @@ mod tests {
             id: id.to_string(),
             name: id.to_string(),
             token: format!("tok-{id}"),
+            user_id: format!("u-{id}"),
+            points: 0,
             conn: Some(Conn { id: 1, out: Outbox(tx.clone()), synced_strokes_rev: None }),
             offline_since: None,
         };

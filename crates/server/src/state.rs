@@ -10,6 +10,7 @@ use protocol::ROOM_CODE_ALPHABET;
 use tokio::sync::Mutex;
 
 use crate::room::Room;
+use crate::store::Store;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -19,6 +20,8 @@ pub struct Config {
     pub offline_keep_secs: u64,
     /// 全员离线且无操作超过该时长（秒）后回收房间
     pub room_idle_secs: u64,
+    /// 数据目录：SQLite（用户/积分）与 matches.jsonl（战绩）
+    pub data_dir: PathBuf,
 }
 
 impl Config {
@@ -33,7 +36,8 @@ impl Config {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1800);
-        Self { port, web_dir, offline_keep_secs, room_idle_secs }
+        let data_dir = std::env::var("DATA_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("data"));
+        Self { port, web_dir, offline_keep_secs, room_idle_secs, data_dir }
     }
 }
 
@@ -41,11 +45,18 @@ impl Config {
 pub struct AppState {
     pub rooms: Arc<Mutex<HashMap<String, Arc<Mutex<Room>>>>>,
     pub config: Arc<Config>,
+    /// 用户 / 积分（SQLite）与战绩（JSONL）存储
+    pub store: Arc<Store>,
 }
 
 impl AppState {
-    pub fn new(config: Config) -> Self {
-        Self { rooms: Arc::new(Mutex::new(HashMap::new())), config: Arc::new(config) }
+    pub fn new(config: Config) -> Result<Self, String> {
+        let store = Store::open(&config.data_dir)?;
+        Ok(Self {
+            rooms: Arc::new(Mutex::new(HashMap::new())),
+            config: Arc::new(config),
+            store: Arc::new(store),
+        })
     }
 
     pub async fn get_room(&self, id: &str) -> Option<Arc<Mutex<Room>>> {
@@ -101,13 +112,18 @@ pub fn next_conn_id() -> u64 {
 /// 房间内玩家被移除（主动离开或离线超时）后的统一处理。
 pub fn remove_player(room: &mut Room, pid: &str, now: u64) {
     let Some(pos) = room.players.iter().position(|p| p.id == pid) else { return };
-    room.players.remove(pos);
+    let slot = room.players.remove(pos);
+    // 记下离开者信息：若离开让本局立即结束，结算时还需要它的昵称与用户 id（算积分/写战绩）
+    room.note_removed(&slot.id, &slot.name, &slot.user_id);
     let seats = room.seats();
     let logs = room.game.on_player_removed(&seats, &pid.to_string(), now);
-    room.push_log(format!("@{pid} 离开了房间"), now);
+    // 玩家已经移出列表，这里直接写昵称，不用 @pid 占位（否则会渲染成「某位玩家」）
+    room.push_log(format!("{} 离开了房间", slot.name), now);
     room.push_logs(logs, now);
     if room.host == pid {
         room.host.clear();
     }
     room.ensure_host(now);
+    // 五子棋/坦克在玩家离开时会立即判对手胜：马上结算（含离场者的参与积分与战绩）
+    room.settle_if_needed(now);
 }

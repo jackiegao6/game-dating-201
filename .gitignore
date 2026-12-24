@@ -1,3 +1,6 @@
 /target/
 *.log
 .DS_Store
+
+# 运行时数据（用户 SQLite / 战绩 JSONL）
+data/

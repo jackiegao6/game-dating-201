@@ -1,6 +1,8 @@
 // 端到端冒烟测试：对真实运行中的 party-server 跑一遍
 //   五子棋：建房 → 加入 → 落子 → 断线 → 凭 token 重连恢复 → 五连判胜 → 再来一局换色
 //   你画我猜：3 人开局 → 选词 → 画笔同步 → 猜错/猜中计分 → 公布答案
+//   坦克大战：2 人开局 → 约 30Hz 实时帧 → 移动/停住/开火 → 中途加入观战 → 离开判胜停帧
+//   用户/积分/战绩：昵称唯一登录与 token 登录、对局积分结算与跨游戏累计、战绩列表
 //   错误路径：不存在的房间码
 // 用法：先启动服务端（默认 http://127.0.0.1:3000），再 `node scripts/smoke.mjs`
 // 环境变量：BASE_URL 覆盖服务地址（默认 http://127.0.0.1:3000）
@@ -744,6 +746,290 @@ async function testTimeControl() {
   b.close();
 }
 
+async function testTank() {
+  console.log('\n== 坦克大战：实时帧 / 移动 / 开火 / 观战 / 离开判胜 ==');
+  const host = new Client('K1');
+  const p2 = new Client('K2');
+  await Promise.all([host.opened, p2.opened]);
+
+  await host.create('tank', '坦克甲');
+  const lobby = (await host.waitState((s) => s.game.kind === 'tank', '坦克房创建')).state;
+  ok(lobby.game.phase === 'lobby', '建房后处于 lobby 阶段');
+  ok(lobby.game.map.length === 20 * 15, '视图带 20×15 地图');
+  ok(lobby.game.map.every((c) => c === 0 || c === 1 || c === 2), '地图格子只含空/砖墙/钢墙');
+  ok(lobby.game.can_start === false, '一人时不能开始');
+  ok(lobby.game.you_are_player === false && lobby.game.tanks.length === 0, '未开局没有参战坦克');
+
+  await p2.join(host.room, '坦克乙');
+  const ready = (await host.waitState((s) => s.players.length === 2 && s.game.can_start === true, '两人可开始')).state;
+  ok(ready.game.kind === 'tank' && ready.game.phase === 'lobby', '两人在大厅等待开始');
+  const p2Lobby = (await p2.waitState((s) => s.game.kind === 'tank' && s.players.length === 2, '乙进入大厅')).state;
+  ok(p2Lobby.game.can_start === false, '非房主不能开始');
+
+  // 非房主开局被拒、房主开局成功
+  p2.action({ type: 'start' });
+  await p2.waitFor((m) => m.type === 'error' && m.code === 'not_host', '非房主开局被拒');
+  host.action({ type: 'start' });
+  const started = (await host.waitState((s) => s.game.phase === 'playing', '房主开局')).state;
+  const g = started.game;
+  ok(g.tanks.length === 2 && g.tanks.every((t) => t.lives === 3 && t.alive), '开局 2 辆坦克，各 3 条命');
+  ok(g.tanks.every((t) => t.invulnerable === true), '开局处于出生保护');
+  const span = g.deadline_ms - started.now_ms;
+  ok(span > 170_000 && span <= 180_000, `总限时 3 分钟（剩余 ${Math.round(span / 1000)}s）`);
+  ok(g.you_are_player === true && g.can_start === false, '房主视角：参战中且不可重复开始');
+  ok(new Set(g.tanks.map((t) => t.player)).size === 2 && g.tanks.some((t) => t.player === host.playerId), '两辆坦克分属两人');
+  const st2 = (await p2.waitState((s) => s.game.phase === 'playing' && s.game.tanks.length === 2, '乙看到开局')).state;
+  ok(st2.game.you_are_player === true, '乙也是参战者');
+
+  // 实时帧：约 30Hz、seq 严格递增、帧里有双方坦克
+  let frames = [];
+  await until(() => {
+    frames = host.msgs.filter((m) => m.type === 'tank_tick').map((m) => m.tick);
+    return frames.length >= 12;
+  }, '收到 12 帧实时帧', 5000);
+  const first12 = frames.slice(0, 12);
+  ok(first12.every((f, i) => i === 0 || f.seq > first12[i - 1].seq), '实时帧 seq 严格递增');
+  ok(first12.every((f, i) => i === 0 || f.now_ms >= first12[i - 1].now_ms), '实时帧时间戳不减');
+  ok(
+    first12.every((f) => f.tanks.length === 2 && f.tanks.every((t) => Number.isFinite(t.x) && Number.isFinite(t.y))),
+    '每帧包含两辆坦克坐标'
+  );
+  const tickSpan = first12[11].now_ms - first12[0].now_ms;
+  ok(tickSpan > 150 && tickSpan < 2500, `实时帧约 30Hz（11 个间隔 ${tickSpan}ms）`);
+  ok(p2.msgs.some((m) => m.type === 'tank_tick'), '对手也收到实时帧');
+
+  // 向右按住 0.45 秒：x 增大、y 不变、朝向为右；松开后停住
+  const before = first12[11].tanks.find((t) => t.player === host.playerId);
+  host.send({ type: 'tank_input', dir: 1, fire: false });
+  await sleep(450);
+  host.send({ type: 'tank_input', dir: null, fire: false });
+  await sleep(120);
+  const moveTicks = host.msgs.filter((m) => m.type === 'tank_tick');
+  const moved = moveTicks[moveTicks.length - 1].tick.tanks.find((t) => t.player === host.playerId);
+  ok(moved.x > before.x + 0.5, `按住右键 0.45s 后 x 增大（${before.x.toFixed(2)} → ${moved.x.toFixed(2)}）`);
+  ok(Math.abs(moved.y - before.y) < 0.05, '向右移动时 y 不变');
+  ok(moved.dir === 1, '移动后朝向为右');
+  await sleep(320);
+  const stillTicks = host.msgs.filter((m) => m.type === 'tank_tick');
+  const still = stillTicks[stillTicks.length - 1].tick.tanks.find((t) => t.player === host.playerId);
+  ok(Math.abs(still.x - moved.x) < 0.02, `松开后停住（x=${still.x.toFixed(3)}）`);
+  // 静止时对方位置不应受影响
+  const other = stillTicks[stillTicks.length - 1].tick.tanks.find((t) => t.player === p2.playerId);
+  ok(Math.abs(other.x - 18) < 0.05 && Math.abs(other.y - 13) < 0.05, '对手坦克停在出生点');
+
+  // 开火：按住 fire 后应看到属于房主的炮弹，且对方帧里也能看到
+  host.send({ type: 'tank_input', dir: 1, fire: true });
+  let bulletSeen = null;
+  await until(() => {
+    const ticks = host.msgs.filter((m) => m.type === 'tank_tick');
+    for (let i = ticks.length - 1; i >= 0; i--) {
+      const b = ticks[i].tick.bullets.find((bl) => bl.owner === host.playerId);
+      if (b) {
+        bulletSeen = b;
+        return true;
+      }
+    }
+    return false;
+  }, '看到自己发射的炮弹', 2500);
+  host.send({ type: 'tank_input', dir: null, fire: false });
+  ok(
+    !!bulletSeen && Number.isFinite(bulletSeen.x) && Number.isFinite(bulletSeen.y) && bulletSeen.dir === 1,
+    '开火后实时帧出现己方炮弹'
+  );
+  ok(
+    p2.msgs.some((m) => m.type === 'tank_tick' && m.tick.bullets.some((b) => b.owner === host.playerId)),
+    '对手帧里也出现该炮弹'
+  );
+
+  // 进行中加入的玩家本局为观战：不占坦克位
+  const p3 = new Client('K3');
+  await p3.opened;
+  await p3.join(host.room, '观战丙');
+  const spec = (await p3.waitState((s) => s.game.kind === 'tank' && s.game.phase === 'playing', '观战者视角')).state;
+  ok(spec.game.you_are_player === false, '中途加入者本局为观战');
+  ok(spec.game.tanks.length === 2 && !spec.game.tanks.some((t) => t.player === p3.playerId), '观战者没有坦克');
+  const specTick = await p3.waitFor((m) => m.type === 'tank_tick', '观战者也收到实时帧');
+  ok(specTick.tick.tanks.length === 2, '观战者实时帧只含参战坦克');
+  p3.send({ type: 'leave' });
+  p3.close();
+
+  // 乙离开 → 只剩房主一辆存活 → 判房主获胜并停发实时帧
+  p2.send({ type: 'leave' });
+  const fin = (await host.waitState((s) => s.game.phase === 'finished', '乙离开后对局结束')).state;
+  ok(fin.game.winner === host.playerId, '对手离开后房主获胜');
+  ok(typeof fin.game.result_text === 'string' && fin.game.result_text.length > 0, `结束文案非空：${fin.game.result_text}`);
+  ok(fin.game.deadline_ms === 0 && fin.game.bullets.length === 0, '结束后停表并清空炮弹');
+  ok(fin.game.can_start === false, '不足 2 人时不能再开');
+  ok(fin.log.some((l) => l.text.includes('获胜')), '日志记录胜负');
+  ok(fin.game.you_are_player === true, '结束后仍保留参战标记');
+  await sleep(150);
+  const n1 = host.msgs.filter((m) => m.type === 'tank_tick').length;
+  await sleep(320);
+  const n2 = host.msgs.filter((m) => m.type === 'tank_tick').length;
+  ok(n1 === n2, `结束后实时帧停止（${n1} → ${n2}）`);
+  host.action({ type: 'start' });
+  await host.waitFor((m) => m.type === 'error' && m.code === 'not_enough_players', '不足 2 人不能再开');
+  host.close();
+}
+
+async function testUsersMatches() {
+  console.log('\n== 用户 / 跨游戏积分 / 战绩 ==');
+  const sfx = Date.now().toString(36).slice(-4);
+  const nameA = `积甲${sfx}`;
+  const nameB = `积乙${sfx}`;
+  const nameC = `积丙${sfx}`;
+  const a = new Client('U-A');
+  const b = new Client('U-B');
+  await Promise.all([a.opened, b.opened]);
+
+  // 1) 按昵称登录/注册：新昵称 0 分；同名再登录回到同一账户；凭 token 登录同一账户
+  a.send({ type: 'login', nickname: nameA });
+  const la = await a.waitFor((m) => m.type === 'logged_in', '按昵称登录');
+  ok(
+    la.user.nickname === nameA && la.user.points === 0 && typeof la.token === 'string' && la.token.length === 32,
+    `新用户注册 0 分（${nameA}，token ${la.token.length} 位）`
+  );
+  const uidA = la.user.id;
+  const tokA = la.token;
+  const markA = a.msgs.length;
+  a.send({ type: 'login', nickname: nameA });
+  const la2 = await a.waitFor((m) => m.type === 'logged_in' && a.msgs.indexOf(m) >= markA, '同名再次登录');
+  ok(la2.user.id === uidA && la2.token === tokA, '同名再登录回到同一用户（昵称唯一，不重复建号）');
+  const markA2 = a.msgs.length;
+  a.send({ type: 'login', token: tokA });
+  const la3 = await a.waitFor((m) => m.type === 'logged_in' && a.msgs.indexOf(m) >= markA2, '凭 token 登录');
+  ok(la3.user.id === uidA && la3.user.nickname === nameA && la3.user.points === 0, '凭缓存 token 登录同一用户');
+
+  // 2) 用 user_token 建房：welcome 回带用户资料与凭证；玩家列表带积分
+  a.send({ type: 'create', game: 'gomoku', name: nameA, user_token: tokA });
+  const wa = await a.waitFor((m) => m.type === 'welcome', 'welcome(用户房主)');
+  a.room = wa.room;
+  a.playerId = wa.player_id;
+  a.token = wa.token;
+  ok(wa.user && wa.user.id === uidA && wa.user.points === 0 && wa.user_token === tokA, 'welcome 回带绑定的用户资料与凭证');
+  const st1 = (await a.waitState((s) => s.players.length === 1 && s.players[0].points === 0, '房主快照')).state;
+  ok(st1.players[0].name === nameA && st1.players[0].points === 0, '快照里玩家名来自用户账户、积分初始为 0');
+
+  // 3) 另一个用户凭 token 加入
+  b.send({ type: 'login', nickname: nameB });
+  const lb = await b.waitFor((m) => m.type === 'logged_in', '乙登录');
+  ok(lb.user.nickname === nameB && lb.user.points === 0, '乙注册 0 分');
+  b.send({ type: 'join', room: wa.room, name: nameB, token: null, user_token: lb.token });
+  const wb = await b.waitFor((m) => m.type === 'welcome', 'welcome(乙)');
+  b.room = wa.room;
+  b.playerId = wb.player_id;
+  b.token = wb.token;
+  ok(wb.user && wb.user.id === lb.user.id && wb.resumed === false && wb.user_token === lb.token, '乙加入后 welcome 带自己的用户资料与凭证');
+  const both = (await a.waitState((s) => s.players.length === 2, '两人到齐')).state;
+  ok(both.players.every((p) => p.points === 0), '两人积分都为 0');
+  ok(both.players.some((p) => p.name === nameA) && both.players.some((p) => p.name === nameB), '玩家昵称来自用户账户');
+
+  // 4) 五子棋：房主（甲）认输 → 乙胜；甲 +10、乙 +30
+  a.action({ type: 'resign' });
+  const fin1 = await a.waitState((s) => typeof s.game.phase === 'object' && s.game.phase.won, '甲认输后对局结束');
+  ok(fin1.state.game.phase.won.winner === b.playerId, '乙（白方）获胜');
+  const pA = fin1.state.players.find((p) => p.name === nameA);
+  const pB = fin1.state.players.find((p) => p.name === nameB);
+  ok(pA.points === 10 && pB.points === 30, `结算后积分：甲 ${pA.points}（负 +10）、乙 ${pB.points}（胜 +30）`);
+  const logText = fin1.state.log.map((l) => l.text).join('\n');
+  ok(logText.includes('本局积分'), '日志记录本局积分');
+  ok(logText.includes(`${nameA} +10`) && logText.includes(`${nameB} +30`), '日志写明每人加减分');
+  const finB = await b.waitState(
+    (s) => typeof s.game.phase === 'object' && s.game.phase.won && s.players.some((p) => p.name === nameB && p.points === 30),
+    '乙视图同步到结算与积分'
+  );
+  ok(finB.state.players.find((p) => p.name === nameB).points === 30, '乙视图积分同步为 30');
+
+  // 5) 凭 token 再登录：积分已写入用户账户（不是只存在房间内存里）
+  const markA3 = a.msgs.length;
+  a.send({ type: 'login', token: tokA });
+  const la4 = await a.waitFor((m) => m.type === 'logged_in' && a.msgs.indexOf(m) >= markA3, '甲账户积分刷新');
+  ok(la4.user.points === 10, `甲的用户账户积分已持久化为 ${la4.user.points}`);
+  const markB = b.msgs.length;
+  b.send({ type: 'login', token: lb.token });
+  const lb2 = await b.waitFor((m) => m.type === 'logged_in' && b.msgs.indexOf(m) >= markB, '乙账户积分刷新');
+  ok(lb2.user.points === 30, `乙的用户账户积分已持久化为 ${lb2.user.points}`);
+
+  // 6) 最近战绩：返回本局（时间、游戏、房间、玩家、胜者、积分）
+  a.send({ type: 'list_matches' });
+  const ml = await a.waitFor(
+    (m) => m.type === 'match_list' && m.matches.some((x) => x.room === wa.room && x.game === 'gomoku'),
+    '战绩列表包含本局'
+  );
+  const rec = ml.matches.find((x) => x.room === wa.room && x.game === 'gomoku');
+  ok(typeof rec.ts === 'number' && rec.ts > 0, '战绩带时间戳');
+  ok(rec.players.includes(nameA) && rec.players.includes(nameB), '战绩记录两位玩家');
+  ok(rec.winner === nameB, `战绩记录胜者（${rec.winner}）`);
+  ok(
+    rec.points.length === 2 &&
+      rec.points.some((x) => x.name === nameB && x.points === 30) &&
+      rec.points.some((x) => x.name === nameA && x.points === 10),
+    '战绩记录每人本局积分'
+  );
+  ok(ml.matches[0].ts >= rec.ts, '最新战绩排在最前');
+  ok(rec.detail === '白方认输' || (typeof rec.detail === 'string' && rec.detail.length > 0), `战绩带结果说明（${rec.detail}）`);
+
+  // 7) 跨游戏累计：离开五子棋房后，甲用同一用户建坦克房；丙离开 → 甲胜 +30，累计 40
+  a.send({ type: 'leave' });
+  await a.waitFor((m) => m.type === 'notice' && m.text === '已离开房间', '甲离开五子棋房');
+  b.send({ type: 'leave' });
+  await b.waitFor((m) => m.type === 'notice' && m.text === '已离开房间', '乙离开五子棋房');
+
+  a.send({ type: 'create', game: 'tank', name: nameA, user_token: tokA });
+  const wa2 = await a.waitFor((m) => m.type === 'welcome', 'welcome(坦克房)');
+  a.room = wa2.room;
+  a.playerId = wa2.player_id;
+  a.token = wa2.token;
+  ok(wa2.user && wa2.user.points === 10, '再次进房时 welcome 带最新积分 10');
+
+  const c = new Client('U-C');
+  await c.opened;
+  c.send({ type: 'login', nickname: nameC });
+  const lc = await c.waitFor((m) => m.type === 'logged_in', '丙登录');
+  c.send({ type: 'join', room: wa2.room, name: nameC, token: null, user_token: lc.token });
+  const wc = await c.waitFor((m) => m.type === 'welcome', 'welcome(丙)');
+  c.room = wa2.room;
+  c.playerId = wc.player_id;
+  c.token = wc.token;
+  await a.waitState((s) => s.players.length === 2 && s.game.kind === 'tank', '坦克房两人');
+  a.action({ type: 'start' });
+  await a.waitState((s) => s.game.phase === 'playing', '坦克开局');
+  c.send({ type: 'leave' });
+  const finTank = await a.waitState((s) => s.game.phase === 'finished', '坦克对局结束');
+  ok(finTank.state.game.winner === a.playerId, '丙离开后甲获胜');
+  const pA2 = finTank.state.players.find((p) => p.name === nameA);
+  ok(pA2.points === 40, `跨游戏累计：甲 10 + 30 = ${pA2.points}`);
+  ok(finTank.state.log.some((l) => l.text.includes('本局积分') && l.text.includes(`${nameA} +30`)), '坦克局日志记录积分');
+
+  a.send({ type: 'list_matches' });
+  const ml2 = await a.waitFor(
+    (m) => m.type === 'match_list' && m.matches.some((x) => x.room === wa2.room && x.game === 'tank'),
+    '战绩列表包含坦克局'
+  );
+  ok(ml2.matches[0].game === 'tank' && ml2.matches[0].winner === nameA, '最新战绩为坦克局（甲胜）');
+  ok(ml2.matches[0].points.some((x) => x.name === nameA && x.points === 30), '坦克局战绩带积分 +30');
+
+  // 8) 不带 user_token 的旧路径：服务端按昵称隐式注册并在 welcome 回带凭证
+  const d = new Client('U-D');
+  await d.opened;
+  const implicitName = `隐式${sfx}`;
+  d.send({ type: 'create', game: 'gomoku', name: implicitName });
+  const wd = await d.waitFor((m) => m.type === 'welcome', 'welcome(隐式用户)');
+  ok(
+    wd.user && wd.user.nickname === implicitName && typeof wd.user_token === 'string' && wd.user_token.length === 32,
+    '不带用户凭证时按昵称自动创建用户并回带凭证'
+  );
+  const markD = d.msgs.length;
+  d.send({ type: 'login', token: wd.user_token });
+  const ld = await d.waitFor((m) => m.type === 'logged_in' && d.msgs.indexOf(m) >= markD, '隐式用户凭 token 登录');
+  ok(ld.user.id === wd.user.id && ld.user.points === 0, '隐式用户可用 welcome 的凭证自动登录');
+
+  a.close();
+  b.close();
+  c.close();
+  d.close();
+}
+
 async function testErrors() {
   console.log('\n== 错误路径 ==');
   const c = new Client('E');
@@ -791,6 +1077,8 @@ try {
   await testDrawRounds();
   await testWordBankNoRepeat();
   await testTimeControl();
+  await testTank();
+  await testUsersMatches();
   await testErrors();
   console.log(`\n全部通过（${passed} 项断言）`);
   process.exit(0);

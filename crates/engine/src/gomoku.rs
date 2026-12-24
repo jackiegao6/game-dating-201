@@ -2,7 +2,7 @@
 //!
 //! 座位约定：房间玩家顺序前两位入座（第 0 位执黑、第 1 位执白），其余为观战。
 
-use crate::{Game, GameError};
+use crate::{Game, GameError, MatchOutcome, PlayerAward, POINTS_DRAW, POINTS_LOSE, POINTS_WIN};
 use protocol::*;
 
 pub const SIZE: i32 = 15;
@@ -38,6 +38,8 @@ pub struct Gomoku {
     move_deadline_ms: u64,
     /// 悔棋请求等待回应期间暂停计时的起点（毫秒时间戳）。
     paused_at: Option<u64>,
+    /// 最近一局结束的结算结果（胜 +30 / 负 +10 / 平 +15），由 server 通过 `take_outcome` 取走。
+    pending_outcome: Option<MatchOutcome>,
 }
 
 impl Default for Gomoku {
@@ -64,6 +66,7 @@ impl Gomoku {
             total_deadline_ms: 0,
             move_deadline_ms: 0,
             paused_at: None,
+            pending_outcome: None,
         }
     }
 
@@ -85,6 +88,25 @@ impl Gomoku {
         } else {
             format!("{label} {secs} 秒")
         }
+    }
+
+    /// 本局结束（五连 / 认输 / 超时 / 和棋 / 对手离开）：生成结算结果（只保留最近一局，供 server 取走）。
+    /// 胜者 +30、败者 +10；平局各 +15。必须在 `result_text` 设置之后调用。
+    fn record_outcome(&mut self, winner: Option<&PlayerId>) {
+        let mut awards = Vec::new();
+        for p in [self.black.clone(), self.white.clone()].into_iter().flatten() {
+            let points = match winner {
+                Some(w) if w == &p => POINTS_WIN,
+                Some(_) => POINTS_LOSE,
+                None => POINTS_DRAW,
+            };
+            awards.push(PlayerAward { player: p, points });
+        }
+        self.pending_outcome = Some(MatchOutcome {
+            winner: winner.cloned(),
+            awards,
+            detail: self.result_text.clone(),
+        });
     }
 
     /// 新开一局时根据当前时限设置计算截止时间。
@@ -130,6 +152,7 @@ impl Gomoku {
         self.undo_request = None;
         self.stop_clocks();
         self.result_text = Some(format!("{}超时判负（{reason}）", Self::stone_name(loser_stone)));
+        self.record_outcome(Some(&winner));
         vec![format!("@{loser} 超时（{reason}），@{winner} 获胜")]
     }
 
@@ -262,6 +285,7 @@ impl Game for Gomoku {
                     self.undo_request = None;
                     self.stop_clocks();
                     self.result_text = Some(format!("{}五连获胜", Self::stone_name(stone)));
+                    self.record_outcome(Some(actor));
                     return Ok(vec![format!(
                         "@{actor} 用{}五连获胜！",
                         Self::stone_name(stone)
@@ -273,6 +297,7 @@ impl Game for Gomoku {
                     self.undo_request = None;
                     self.stop_clocks();
                     self.result_text = Some("棋盘已满，和棋".to_string());
+                    self.record_outcome(None);
                     return Ok(vec!["棋盘已满，和棋".to_string()]);
                 }
                 self.turn = 3 - self.turn;
@@ -298,6 +323,7 @@ impl Game for Gomoku {
                 self.undo_request = None;
                 self.stop_clocks();
                 self.result_text = Some(format!("{}认输", Self::stone_name(stone)));
+                self.record_outcome(Some(&winner));
                 Ok(vec![format!("@{actor} 认输，@{winner} 获胜")])
             }
             GameAction::SetTimeControl { total_secs, move_secs } => {
@@ -482,6 +508,7 @@ impl Game for Gomoku {
                 self.phase = GomokuPhase::Won { winner: winner.clone(), line: Vec::new() };
                 self.turn = 0;
                 self.result_text = Some("对手已离开房间".to_string());
+                self.record_outcome(Some(&winner));
                 logs.push(format!("@{player} 离开了房间，@{winner} 获胜"));
                 // 剩余玩家足够时直接开新局，否则腾出空位等人
                 if seats.len() >= 2 && seats.contains(&winner) {
@@ -508,6 +535,10 @@ impl Game for Gomoku {
             GomokuPhase::Playing => "playing",
             GomokuPhase::Won { .. } | GomokuPhase::Draw => "ended",
         }
+    }
+
+    fn take_outcome(&mut self) -> Option<MatchOutcome> {
+        self.pending_outcome.take()
     }
 
     fn view_for(&self, _seats: &[PlayerId], _host: &PlayerId, actor: &PlayerId) -> GameView {
@@ -990,5 +1021,50 @@ mod tests {
             .unwrap();
         assert_eq!(g2.total_secs, 0);
         assert_eq!(g2.move_secs, MAX_MOVE_SECS);
+    }
+
+    #[test]
+    fn outcome_awards_win_loss_and_leave_then_taken_once() {
+        let seats: Vec<PlayerId> = vec!["p1".into(), "p2".into()];
+        // 五连：胜者 +30、败者 +10，只能取一次
+        let mut g = Gomoku::new();
+        g.on_seats_changed(&seats, 0);
+        let mut t = 1_000;
+        for c in 3..8u8 {
+            g.handle(&seats, &seats[0], &"p1".into(), GameAction::Place { r: 7, c }, t).unwrap();
+            if c < 7 {
+                g.handle(&seats, &seats[0], &"p2".into(), GameAction::Place { r: 8, c }, t).unwrap();
+            }
+            t += 10;
+        }
+        assert!(matches!(g.phase, GomokuPhase::Won { .. }));
+        let out = g.take_outcome().expect("五连后应有结算");
+        assert_eq!(out.winner.as_deref(), Some("p1"));
+        assert_eq!(
+            out.awards.iter().map(|a| (a.player.as_str(), a.points)).collect::<Vec<_>>(),
+            vec![("p1", 30), ("p2", 10)]
+        );
+        assert!(out.detail.as_deref().unwrap_or("").contains("五连"));
+        assert!(g.take_outcome().is_none(), "同一局只结算一次");
+
+        // 认输：认输方 +10、对手 +30
+        let mut g2 = Gomoku::new();
+        g2.on_seats_changed(&seats, 0);
+        g2.handle(&seats, &seats[0], &"p1".into(), GameAction::Resign, 2_000).unwrap();
+        let out2 = g2.take_outcome().expect("认输后应有结算");
+        assert_eq!(out2.winner.as_deref(), Some("p2"));
+        assert!(out2.awards.iter().any(|a| a.player == "p1" && a.points == 10));
+        assert!(out2.awards.iter().any(|a| a.player == "p2" && a.points == 30));
+
+        // 中途离开判对手胜：离场者同样计参与分（+10），胜者 +30
+        let mut g3 = Gomoku::new();
+        g3.on_seats_changed(&seats, 0);
+        g3.handle(&seats, &seats[0], &"p1".into(), GameAction::Place { r: 7, c: 7 }, 3_000).unwrap();
+        let logs = g3.on_player_removed(&["p1".into()], &"p2".into(), 3_100);
+        assert!(logs.iter().any(|l| l.contains("获胜")), "logs: {logs:?}");
+        let out3 = g3.take_outcome().expect("离开判胜后应有结算");
+        assert_eq!(out3.winner.as_deref(), Some("p1"));
+        assert!(out3.awards.iter().any(|a| a.player == "p1" && a.points == 30));
+        assert!(out3.awards.iter().any(|a| a.player == "p2" && a.points == 10));
     }
 }

@@ -2,7 +2,8 @@
 // 前置：1) 启动 party-server（BASE_URL，默认 http://127.0.0.1:3100）
 //       2) 启动无头 Chrome：chrome --headless=new --remote-debugging-port=9333 --user-data-dir=F:/tmp/chrome-e2e about:blank
 // 运行：node scripts/ui-e2e.mjs
-// 覆盖：首页创建 → 加入 → 五子棋点击落子/胜负/刷新重连/再来一局换色；你画我猜 3 人开局/选词/画板同步/猜词计分/公布答案。
+// 覆盖：首页创建 → 加入 → 五子棋点击落子/胜负/刷新重连/再来一局换色；你画我猜 3 人开局/选词/画板同步/猜词计分/公布答案；
+//       公开房间/密码/快速加入；坦克大战键盘移动/开火/画布渲染/离开结算；记住用户/积分组件/最近战绩。
 
 const CDP_HTTP = process.env.CDP_HTTP || 'http://127.0.0.1:9333';
 const APP = process.env.BASE_URL || 'http://127.0.0.1:3100';
@@ -668,10 +669,325 @@ async function testRoomsUi() {
   quick.close();
 }
 
+// 统计坦克 canvas 上接近指定 RGB 的像素：数量、质心、横向范围（相对 canvas 尺寸的比例）
+async function tankColorStats(page, r, g, b, tol = 28) {
+  return page.eval(`(() => {
+    const cv = document.querySelector('#tk-canvas');
+    if (!cv) return null;
+    const g2 = cv.getContext('2d');
+    const d = g2.getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0, sx = 0, sy = 0;
+    for (let y = 0; y < cv.height; y++) {
+      for (let x = 0; x < cv.width; x++) {
+        const i = (y * cv.width + x) * 4;
+        if (Math.abs(d[i] - ${r}) < ${tol} && Math.abs(d[i + 1] - ${g}) < ${tol} && Math.abs(d[i + 2] - ${b}) < ${tol}) {
+          n++; sx += x; sy += y;
+        }
+      }
+    }
+    return { n, cx: n ? sx / n : -1, cy: n ? sy / n : -1, w: cv.width, h: cv.height };
+  })()`);
+}
+
+// 记录页面发出的 tank_input（挂在 WebSocket.prototype.send 上，先重置再收集）
+async function hookTankInputs(page) {
+  await page.eval(`(() => {
+    window.__tkInputs = [];
+    if (!WebSocket.prototype.__tkHook) {
+      const orig = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        try {
+          const m = JSON.parse(data);
+          if (m && m.type === 'tank_input') window.__tkInputs.push({ dir: m.dir, fire: m.fire });
+        } catch (e) { /* ignore */ }
+        return orig.call(this, data);
+      };
+      WebSocket.prototype.__tkHook = true;
+    }
+    return true;
+  })()`);
+}
+
+async function tankKey(page, type, code, keyName, vk) {
+  await page.send('Input.dispatchKeyEvent', {
+    type,
+    code,
+    key: keyName,
+    windowsVirtualKeyCode: vk,
+    nativeVirtualKeyCode: vk,
+  });
+}
+
+async function testTankUi() {
+  console.log('\n== 浏览器 · 坦克大战 ==');
+  const p1 = await Page.open(APP + '/');
+  await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（坦克）');
+  ok((await p1.eval(`!!document.querySelector('[data-create="tank"]')`)) === true, '首页有坦克大战入口');
+  ok((await p1.eval(`document.querySelector('[data-create="tank"]').innerText.includes('2–4 人实时对战')`)) === true, '坦克卡片文案正确');
+  await setInput(p1, '#name-input', '坦克甲');
+  await p1.eval(`document.querySelector('[data-create="tank"]').click()`);
+  const room = await p1.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '创建坦克房'
+  );
+  ok(room.length === 6, `创建成功，房间码 ${room}`);
+  await p1.wait(`${txt('#game-title')} === '坦克大战'`, '标题为坦克大战');
+  await p1.wait(`!!document.querySelector('#tk-canvas') && !!document.querySelector('#tk-overlay')`, '战场与浮层已挂载');
+  ok((await p1.eval(`document.querySelector('#tk-wrap').dataset.phase`)) === 'lobby', '大厅阶段 data-phase=lobby');
+  const ov1 = await p1.eval(`${txt('#tk-overlay')}`);
+  ok(ov1.includes('坦克大战') && ov1.includes('至少 2 人'), '一人时浮层提示至少 2 人');
+  ok((await p1.eval(`!!document.querySelector('[data-tk-start]')`)) === false, '一人时没有开始按钮');
+  ok((await p1.eval(`document.querySelector('#tk-hud').textContent.includes('准备中')`)) === true, 'HUD 显示准备中');
+  ok((await p1.eval(`document.querySelector('#tk-panel').textContent.includes('每人 3 条命')`)) === true, '大厅右侧展示玩法说明');
+
+  // 第二人通过 /r/CODE 加入
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '加入页');
+  await setInput(p2, '#join-name', '坦克乙');
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('#tk-canvas')`, '乙进入战场');
+  await p2.wait(`document.querySelector('#tk-wrap').dataset.phase === 'lobby' && document.body.innerText.includes('等待房主开始')`, '乙看到等待房主开始');
+  await p1.wait(`!!document.querySelector('#tk-overlay [data-tk-start]')`, '房主看到开始按钮');
+  ok((await p2.eval(`!!document.querySelector('[data-tk-start]')`)) === false, '非房主没有开始按钮');
+
+  await hookTankInputs(p1);
+  await hookTankInputs(p2);
+  await p1.send('Page.bringToFront');
+  await sleep(100);
+  await p1.eval(`document.querySelector('#tk-overlay [data-tk-start]').click()`);
+  await p1.wait(`document.querySelector('#tk-wrap').dataset.phase === 'playing'`, '甲进入对局');
+  await p2.wait(`document.querySelector('#tk-wrap').dataset.phase === 'playing'`, '乙进入对局');
+  ok((await p1.eval(`document.querySelector('#tk-overlay').hidden`)) === true, '开局后浮层隐藏');
+  await p1.wait(`${txt('#tk-phase-label')} === '对局中'`, 'HUD 阶段为对局中');
+  await p1.wait(`/^0[23]:[0-5][0-9]$/.test(${txt('#tk-timer')})`, 'HUD 显示 3 分钟倒计时');
+  await p1.wait(`document.querySelectorAll('#tk-board .tk-row').length === 2`, '参战名单显示两辆坦克');
+  const board1 = await p1.eval(`document.querySelector('#tk-board').innerText`);
+  ok(board1.includes('坦克甲') && board1.includes('坦克乙'), '名单含两位玩家昵称');
+  ok((board1.match(/♥♥♥/g) || []).length === 2, '两辆坦克都显示 3 条命');
+  ok(board1.includes('击毁 0'), '击毁数从 0 开始');
+  await p1.wait(`document.querySelector('#tk-score').textContent.includes('3 命')`, 'HUD 显示自己的命数');
+  await p1.wait(`/^[1-9][0-9]*$/.test(document.querySelector('#tk-wrap').dataset.seq || '')`, '已收到实时帧（data-seq 在增长）');
+  await p1.wait(`/^(0[23]:[0-5][0-9])$/.test(${txt('#tk-timer')})`, '倒计时持续刷新');
+
+  // 画面渲染：天蓝色己方坦克在左上出生点，红粉色对手坦克在右下出生点
+  await p1.wait(`(() => {
+    const cv = document.querySelector('#tk-canvas');
+    const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (Math.abs(d[i] - 15) > 12 || Math.abs(d[i + 1] - 21) > 12 || Math.abs(d[i + 2] - 32) > 12) n++;
+    }
+    return n > 1500;
+  })()`, '画布已绘制地图与坦克（非纯背景）');
+  const blue0 = await tankColorStats(p1, 56, 189, 248);
+  ok(!!blue0 && blue0.n > 80, `画布上渲染出己方坦克（天蓝色像素 ${blue0?.n}）`);
+  ok(
+    blue0.cx / blue0.w > 0.04 && blue0.cx / blue0.w < 0.18 && blue0.cy / blue0.h > 0.06 && blue0.cy / blue0.h < 0.24,
+    `己方坦克初始位置在左上出生点（${(blue0.cx / blue0.w).toFixed(2)}, ${(blue0.cy / blue0.h).toFixed(2)}）`
+  );
+  const red0 = await tankColorStats(p1, 251, 113, 133);
+  ok(!!red0 && red0.n > 80 && red0.cx / red0.w > 0.8 && red0.cy / red0.h > 0.7, `对手坦克渲染在右下出生点（红色像素 ${red0?.n}）`);
+
+  // 键盘方向键：按住 → 发送 dir=1；画布上己方坦克向右移动；松开 → 发送 dir=null
+  await tankKey(p1, 'rawKeyDown', 'ArrowRight', 'ArrowRight', 39);
+  await sleep(500);
+  await tankKey(p1, 'keyUp', 'ArrowRight', 'ArrowRight', 39);
+  await sleep(220);
+  const inputs1 = await p1.eval(`window.__tkInputs`);
+  ok(inputs1.some((x) => x.dir === 1), `按住右方向键发送了 dir=1 的输入（共 ${inputs1.length} 条）`);
+  ok(inputs1[inputs1.length - 1].dir === null && inputs1[inputs1.length - 1].fire === false, '松开方向键后发送 dir=null');
+  const blue1 = await tankColorStats(p1, 56, 189, 248);
+  ok(
+    blue1.n > 80 && blue1.cx > blue0.cx + 0.03 * blue0.w,
+    `按住右键后画布上的己方坦克向右移动（横向 ${(blue0.cx / blue0.w).toFixed(2)} → ${(blue1.cx / blue1.w).toFixed(2)}）`
+  );
+  ok(Math.abs(blue1.cy - blue0.cy) < 0.03 * blue0.h, '右移后纵向位置基本不变');
+  ok(true, '键盘移动：输入 → 服务端模拟 → 客户端插值渲染位移');
+
+  // 空格开火：按住期间发送 fire=true、画布出现黄色炮弹；松开发送 fire=false
+  await p1.eval(`window.__tkInputs = []`);
+  await tankKey(p1, 'rawKeyDown', 'Space', ' ', 32);
+  let sawShell = false;
+  for (let i = 0; i < 8 && !sawShell; i++) {
+    await sleep(45);
+    const shot = await tankColorStats(p1, 254, 240, 138, 36);
+    if (shot && shot.n >= 6) sawShell = true;
+  }
+  await tankKey(p1, 'keyUp', 'Space', ' ', 32);
+  await sleep(160);
+  const inputs2 = await p1.eval(`window.__tkInputs`);
+  ok(inputs2.some((x) => x.fire === true), '按住空格发送了 fire=true');
+  ok(inputs2[inputs2.length - 1].fire === false, '松开空格后发送 fire=false');
+  ok(sawShell, '按住空格后画布上出现炮弹（黄色像素）');
+
+  // 切到乙：WASD 也能移动（按住 A 向左 → dir=3），画布上对手坦克向左移动
+  await p2.send('Page.bringToFront');
+  await sleep(120);
+  await p2.wait(`document.querySelector('#tk-wrap').dataset.phase === 'playing' && ${txt('#tk-phase-label')} === '对局中'`, '乙的 HUD 也显示对局中');
+  await p2.wait(`/^0[23]:[0-5][0-9]$/.test(${txt('#tk-timer')})`, '乙也看到倒计时');
+  const board2 = await p2.eval(`document.querySelector('#tk-board').innerText`);
+  ok(board2.includes('坦克甲') && board2.includes('坦克乙'), '乙的计分板也显示双方');
+  await p2.wait(`document.querySelector('#tk-score').textContent.includes('3 命')`, '乙的 HUD 显示自己的命数');
+  await p2.eval(`window.__tkInputs = []`);
+  await tankKey(p2, 'rawKeyDown', 'KeyA', 'a', 65);
+  await sleep(420);
+  await tankKey(p2, 'keyUp', 'KeyA', 'a', 65);
+  await sleep(220);
+  const p2Inputs = await p2.eval(`window.__tkInputs`);
+  ok(p2Inputs.some((x) => x.dir === 3), 'WASD：按住 A 发送 dir=3（左）');
+  ok(p2Inputs[p2Inputs.length - 1].dir === null, '松开 A 后停止');
+  const red1 = await tankColorStats(p2, 251, 113, 133);
+  ok(red1.n > 80 && red1.cx < red0.cx - 0.02 * red0.w, `乙的坦克在画布上向左移动（横向 ${(red0.cx / red0.w).toFixed(2)} → ${(red1.cx / red1.w).toFixed(2)}）`);
+
+  // 乙点「离开」→ 只剩房主存活 → 房主看到结算浮层与「再来一局」
+  await p2.eval(`document.querySelector('#leave-btn').click()`);
+  await p2.wait(`!!document.querySelector('#name-input')`, '乙离开回到首页');
+  await p1.wait(`document.querySelector('#tk-wrap').dataset.phase === 'finished'`, '甲看到对局结束');
+  await p1.send('Page.bringToFront');
+  await sleep(120);
+  await p1.wait(`document.querySelector('#tk-overlay').hidden === false && ${txt('#tk-overlay')}.includes('你赢了')`, '结算浮层显示你赢了');
+  ok((await p1.eval(`document.querySelector('#tk-overlay').textContent.includes('其他坦克全部被淘汰')`)) === true, '结算浮层显示结束原因');
+  ok((await p1.eval(`!!document.querySelector('#tk-overlay [data-tk-start]')`)) === true, '房主看到再来一局按钮');
+  ok((await p1.eval(`${txt('#tk-phase-label')} === '已结束'`)) === true, 'HUD 阶段变为已结束');
+  ok((await p1.eval(`document.querySelector('#tk-timer').textContent.trim() === ''`)) === true, '结束后倒计时清空');
+  ok((await p1.eval(`document.querySelector('#log').innerText.includes('获胜')`)) === true, '日志记录获胜');
+  const seqA = await p1.eval(`document.querySelector('#tk-wrap').dataset.seq`);
+  await sleep(420);
+  const seqB = await p1.eval(`document.querySelector('#tk-wrap').dataset.seq`);
+  ok(seqA === seqB, `结束后不再收到实时帧（seq 停在 ${seqB}）`);
+
+  ok(p1.errors.length === 0, `坦克甲页无 JS 异常${p1.errors.length ? ': ' + p1.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `坦克乙页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  p1.close();
+  p2.close();
+}
+
+async function testUserPointsUi() {
+  console.log('\n== 浏览器 · 记住用户 / 积分组件 / 最近战绩 ==');
+  const sfx = Date.now().toString(36).slice(-3);
+  const nameA = `积分甲${sfx}`;
+  const nameB = `积分乙${sfx}`;
+
+  // 干净起点：清掉之前用例在浏览器里留下的用户缓存与房间会话
+  const p1 = await Page.open(APP + '/');
+  await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（用户用例）');
+  await p1.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
+  await p1.send('Page.reload');
+  await p1.wait(
+    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
+    '清空缓存后回到未登录状态'
+  );
+  ok((await p1.eval(`${txt('#user-bar')}.includes('自动记住你')`)) === true, '未登录时提示会自动记住用户');
+
+  // 输入昵称 → 点创建：先自动登录/注册（无密码，昵称唯一）再建房
+  await setInput(p1, '#name-input', nameA);
+  await p1.eval(`document.querySelector('[data-create="gomoku"]').click()`);
+  const room = await p1.wait(
+    `(() => { const t = ${txt('#room-code')}; return /^[A-Z0-9]{6}$/.test(t) ? t : ''; })()`,
+    '自动登录并创建五子棋房'
+  );
+  ok(room.length === 6, `自动登录并建房成功（${room}）`);
+  await p1.wait(`!!document.querySelector('#gm-canvas')`, '进入棋盘');
+  await p1.wait(`document.querySelector('#points-chip')?.textContent.includes('0')`, '顶栏积分组件显示 0');
+  ok(
+    (await p1.eval(`document.querySelector('#points-chip').classList.contains('points-badge') && document.querySelector('#points-chip').textContent.includes('积分')`)) === true,
+    '房间顶栏有积分组件（积分 0）'
+  );
+  const chipA0 = await p1.eval(`document.querySelector('#players .chip.me')?.innerText || ''`);
+  ok(chipA0.includes(nameA) && chipA0.includes('0'), `玩家列表显示昵称与积分（${chipA0.replace(/\s+/g, ' ')}）`);
+  const stored = await p1.eval(`JSON.parse(localStorage.getItem('party.user') || 'null')`);
+  ok(
+    !!stored && stored.nickname === nameA && typeof stored.token === 'string' && stored.token.length === 32,
+    '登录后用户凭证写入浏览器缓存（localStorage）'
+  );
+
+  // 第二个页面直接打开房间链接：加入页自动带出已记住的昵称（跨标签页记住用户）
+  const p2 = await Page.open(`${APP}/r/${room}`);
+  await p2.wait(`!!document.querySelector('#join-name')`, '加入页');
+  ok((await p2.eval(`document.querySelector('#join-name').value`)) === nameA, '新标签页的加入页自动带出已记住的昵称');
+  await setInput(p2, '#join-name', nameB);
+  await p2.eval(`document.querySelector('#join-go').click()`);
+  await p2.wait(`!!document.querySelector('#gm-canvas')`, '乙进入棋盘');
+  await p2.wait(`${txt('#gm-status')}.includes('等待对手落子')`, '乙执白等待');
+  ok(
+    (await p2.eval(`localStorage.getItem('party.user') && JSON.parse(localStorage.getItem('party.user')).nickname`)) === nameB,
+    '加入页改昵称会切换并记住新用户'
+  );
+  await p1.wait(`document.querySelectorAll('#players .chip').length === 2`, '甲看到两人');
+
+  // 甲认输 → 乙胜：结算积分 甲 +10、乙 +30，顶栏积分组件与玩家列表同步更新
+  await p1.eval(`window.confirm = () => true; document.querySelector('#gm-actions button[data-act="resign"]').click(); 1`);
+  await p1.wait(`${txt('#gm-status')}.includes('你输了')`, '甲看到认输结果');
+  await p2.wait(`${txt('#gm-status')}.includes('你赢了')`, '乙看到获胜结果');
+  await p1.wait(`document.querySelector('#points-chip')?.textContent.includes('10')`, '甲的顶栏积分组件更新为 10');
+  await p2.wait(`document.querySelector('#points-chip')?.textContent.includes('30')`, '乙的顶栏积分组件更新为 30');
+  const chipsA = await p1.eval(
+    `[...document.querySelectorAll('#players .chip')].map((c) => c.innerText.replace(/\\s+/g, ' '))`
+  );
+  ok(
+    chipsA.some((t) => t.includes(nameA) && t.includes('10')) && chipsA.some((t) => t.includes(nameB) && t.includes('30')),
+    `玩家列表积分同步（${chipsA.join(' | ')}）`
+  );
+  await p1.wait(`document.querySelector('#log').innerText.includes('本局积分')`, '房间日志记录本局积分');
+  const logTxt = await p1.eval(`document.querySelector('#log').innerText`);
+  ok(logTxt.includes(`${nameA} +10`) && logTxt.includes(`${nameB} +30`), '日志写明每人本局加减分');
+
+  // 关掉乙的页面，甲点「离开」回首页 → 首页显示记住的用户与积分、最近战绩
+  p2.close();
+  await p1.eval(`document.querySelector('#leave-btn').click()`);
+  await p1.wait(`!!document.querySelector('#name-input') && !!document.querySelector('#user-bar')`, '甲离开回到首页');
+  await p1.wait(`document.querySelector('#user-bar')?.textContent.includes(${JSON.stringify(nameA)})`, '首页显示记住的用户昵称');
+  ok(
+    (await p1.eval(`document.querySelector('#user-bar .points-badge')?.textContent.replace(/\\s+/g, '') || ''`)) === '积分10',
+    '首页积分组件显示甲 10 分'
+  );
+  ok((await p1.eval(`document.querySelector('#name-input').value`)) === nameA, '首页昵称框自动填入已记住的昵称');
+  await p1.wait(
+    `[...document.querySelectorAll('#matches-list .match-row')].some((r) => r.innerText.includes(${JSON.stringify(room)}))`,
+    '首页最近战绩出现刚结束的一局'
+  );
+  const mr = await p1.eval(
+    `(() => { const rows = [...document.querySelectorAll('#matches-list .match-row')]; const hit = rows.find((r) => r.innerText.includes(${JSON.stringify(room)})); return hit ? hit.innerText.replace(/\\s+/g, ' ') : ''; })()`
+  );
+  ok(mr.includes('五子棋') && mr.includes(nameA) && mr.includes(nameB), `最近战绩展示游戏与玩家：${mr}`);
+  ok(mr.includes('胜者') && mr.includes(nameB), '最近战绩展示胜者');
+  ok(mr.includes('+10') && mr.includes('+30'), '最近战绩展示每人本局积分');
+  ok(/\d{2}:\d{2}/.test(mr), '最近战绩带时间');
+
+  // 切换账号：清掉记住的用户；再输入已存在的昵称 → 回到同一账户（积分 10 还在）
+  await p1.eval(`document.querySelector('#switch-user').click()`);
+  await p1.wait(
+    `document.querySelector('#user-bar')?.classList.contains('guest') && document.querySelector('#name-input').value === ''`,
+    '切换账号后回到未登录、昵称框清空'
+  );
+  await setInput(p1, '#name-input', nameA);
+  await p1.eval(`document.querySelector('[data-create="gomoku"]').click()`);
+  await p1.wait(`/^[A-Z0-9]{6}$/.test(${txt('#room-code')}) && !!document.querySelector('#gm-canvas')`, '以已存在昵称再次建房');
+  await p1.wait(`document.querySelector('#points-chip')?.textContent.includes('10')`, '同名昵称找回同一账户：顶栏积分仍是 10');
+  const chipAgain = await p1.eval(`document.querySelector('#players .chip.me')?.innerText || ''`);
+  ok(chipAgain.includes(nameA) && chipAgain.includes('10'), `玩家列表沿用账户积分（${chipAgain.replace(/\s+/g, ' ')}）`);
+  await p1.eval(`document.querySelector('#leave-btn').click()`);
+  await p1.wait(`!!document.querySelector('#name-input')`, '第二次离开回到首页');
+
+  // 刷新首页：凭浏览器缓存自动登录并记住昵称（不用重新输入）
+  await p1.send('Page.reload');
+  await p1.wait(`!!document.querySelector('#name-input') && document.querySelector('#name-input').value === ${JSON.stringify(nameA)}`, '刷新后自动记住昵称');
+  await p1.wait(`document.querySelector('#user-bar')?.textContent.includes('已记住你')`, '刷新后显示已记住用户');
+  await p1.wait(`document.querySelector('#user-bar .points-badge')?.textContent.replace(/\\s+/g, '') === '积分10'`, '刷新后自动登录并显示积分 10');
+  ok(true, '刷新页面后凭 localStorage 自动登录，无需重新输入昵称');
+
+  ok(p1.errors.length === 0, `用户用例页无 JS 异常${p1.errors.length ? ': ' + p1.errors.join(' | ') : ''}`);
+  ok(p2.errors.length === 0, `乙页无 JS 异常${p2.errors.length ? ': ' + p2.errors.join(' | ') : ''}`);
+  p1.close();
+  p2.close();
+}
+
 try {
   await testGomokuUi();
   await testDrawGuessUi();
   await testRoomsUi();
+  await testTankUi();
+  await testUserPointsUi();
   console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

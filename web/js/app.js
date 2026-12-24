@@ -4,15 +4,21 @@
 import { Connection } from './net.js';
 import { createGomoku } from './games/gomoku.js';
 import { createDrawGuess } from './games/draw_guess.js';
+import { createTank } from './games/tank.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
+
+const USER_KEY = 'party.user';
 
 const state = {
   screen: 'home', // home | join | room
   code: '',
   view: null,
   session: loadSession(),
+  user: loadUser(), // 记住的用户 { id, nickname, points, token }（localStorage）
+  matches: null, // 最近战绩（list_matches）
+  pendingAuth: null, // 等待登录成功后再执行的操作 { name, run }
   status: 'idle',
   clockOffset: 0,
   pending: null,
@@ -50,6 +56,22 @@ function lastName() {
 function saveName(n) {
   try { localStorage.setItem('party.name', n); } catch { /* ignore */ }
 }
+// 记住的用户（浏览器缓存）：下次打开页面自动以该身份登录，不用重新输入昵称。
+// 积分跨游戏共用，随登录/房间快照更新；昵称在服务端全局唯一（无密码，暂不支持加密）。
+function loadUser() {
+  try {
+    const u = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
+    return u && u.token && u.nickname ? u : null;
+  } catch {
+    return null;
+  }
+}
+function saveUser(u) {
+  try {
+    if (u) localStorage.setItem(USER_KEY, JSON.stringify(u));
+    else localStorage.removeItem(USER_KEY);
+  } catch { /* ignore */ }
+}
 
 // ---------------------------------------------------------------------------
 // 工具
@@ -72,7 +94,79 @@ function fmtTs(ts) {
 }
 
 function gameTitle(kind) {
-  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : '游戏';
+  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : kind === 'tank' ? '坦克大战' : '游戏';
+}
+
+/** 昵称输入框的默认值：优先已记住的用户，其次上次输入的昵称。 */
+function displayName() {
+  return state.user?.nickname || lastName() || '';
+}
+
+function pointsBadgeHtml(points) {
+  return `<span class="points-badge"><span class="pb-label">积分</span><b class="pb-num">${Number(points) || 0}</b></span>`;
+}
+
+/** 已登录用户条：显示记住的昵称 + 积分徽章 + 切换账号。 */
+function userBarHtml() {
+  if (!state.user) {
+    return `<div class="user-bar guest" id="user-bar">输入昵称后会自动记住你，下次打开不用再填；积分三个游戏通用。</div>`;
+  }
+  return `<div class="user-bar" id="user-bar">
+    <span class="ub-hi">已记住你</span>
+    <b class="ub-name" id="user-nick">${esc(state.user.nickname)}</b>
+    ${pointsBadgeHtml(state.user.points)}
+    <span class="grow"></span>
+    <button class="btn small ghost" id="switch-user" type="button">切换账号</button>
+  </div>`;
+}
+
+function bindUserBar() {
+  const sw = document.getElementById('switch-user');
+  if (!sw) return;
+  sw.addEventListener('click', () => {
+    state.user = null;
+    state.pendingAuth = null;
+    saveUser(null);
+    try { localStorage.removeItem('party.name'); } catch { /* ignore */ }
+    render();
+    (document.getElementById('name-input') || document.getElementById('join-name'))?.focus();
+  });
+}
+
+/** 用服务端返回的用户资料 + 凭证更新本地缓存（记住用户）。 */
+function adoptUser(user, token) {
+  if (!user || !token) return;
+  state.user = { id: user.id, nickname: user.nickname, points: Number(user.points) || 0, token };
+  saveUser(state.user);
+  saveName(user.nickname);
+}
+
+/** 房间快照里自己的积分变化时同步到本地记住的用户（返回首页/重连后立即是最新值）。 */
+function syncUserPoints(points) {
+  if (!state.user || !Number.isFinite(points)) return;
+  if (state.user.points === points) return;
+  state.user.points = points;
+  saveUser(state.user);
+}
+
+/**
+ * 确保以 `name` 身份登录成功再执行 `run(user)`：
+ * 已记住的就是这个昵称直接用缓存凭证；否则请求服务端按昵称登录/注册（昵称唯一，同名回到同一账户与积分）。
+ */
+function ensureLogin(name, run) {
+  if (state.user && state.user.token && state.user.nickname === name) {
+    run(state.user);
+    return;
+  }
+  state.pendingAuth = { name, run };
+  sendOrQueue({ type: 'login', nickname: name });
+}
+
+function createGame(kind, stage, ctx) {
+  if (kind === 'gomoku') return createGomoku(stage, ctx);
+  if (kind === 'draw_guess') return createDrawGuess(stage, ctx);
+  if (kind === 'tank') return createTank(stage, ctx);
+  return createDrawGuess(stage, ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -107,18 +201,28 @@ const conn = new Connection({
       conn.send(msg);
       return;
     }
+    if (state.pendingAuth) {
+      // 上次等待登录时断线了：重连后补发登录
+      conn.send({ type: 'login', nickname: state.pendingAuth.name });
+      return;
+    }
     if (state.screen === 'room' && state.session && state.session.room === state.code) {
-      conn.send({
+      const msg = {
         type: 'join',
         room: state.session.room,
         name: state.session.name || lastName() || '玩家',
         token: state.session.token,
-      });
+      };
+      if (state.user?.token) msg.user_token = state.user.token;
+      conn.send(msg);
       return;
     }
-    // 首页每次连上就拉一次公开房间列表
+    // 有缓存的用户凭证时静默登录，刷新昵称与积分（响应 logged_in）
+    if (state.user?.token) conn.send({ type: 'login', token: state.user.token });
+    // 首页每次连上就拉一次公开房间列表与最近战绩
     if (state.screen === 'home') {
       conn.send({ type: 'list_rooms' });
+      conn.send({ type: 'list_matches' });
     }
   },
 });
@@ -150,7 +254,9 @@ const ctx = {
 function handleMessage(msg) {
   switch (msg.type) {
     case 'welcome': {
-      const name = state.pendingName || state.session?.name || lastName() || '玩家';
+      // 服务端在 welcome 里回传座位绑定的用户资料与凭证（浏览器缓存里还没有用户时也能记住）
+      if (msg.user && msg.user_token) adoptUser(msg.user, msg.user_token);
+      const name = msg.user?.nickname || state.pendingName || state.session?.name || lastName() || '玩家';
       state.session = { room: msg.room, token: msg.token, playerId: msg.player_id, name };
       saveSession(state.session);
       state.code = msg.room;
@@ -162,10 +268,38 @@ function handleMessage(msg) {
       if (!state.roomShell) render();
       break;
     }
+    case 'logged_in': {
+      const prev = state.user;
+      adoptUser(msg.user, msg.token);
+      const pending = state.pendingAuth;
+      state.pendingAuth = null;
+      if (pending) {
+        // 登录成功后继续之前的创建/加入操作（用最新凭证）
+        pending.run(state.user);
+        return;
+      }
+      // 自动登录回来时若资料没变就不重绘，避免打断正在输入昵称
+      const changed = !prev || prev.nickname !== state.user.nickname || prev.points !== state.user.points;
+      if (changed) {
+        if (state.screen === 'home') renderHome();
+        else if (state.screen === 'join') renderJoin();
+      }
+      break;
+    }
+    case 'match_list': {
+      state.matches = msg.matches || [];
+      if (state.screen === 'home') {
+        const box = document.getElementById('matches-list');
+        if (box) box.innerHTML = matchesListHtml(state.matches);
+      }
+      break;
+    }
     case 'room_state': {
       const v = msg.state;
       state.view = v;
       state.clockOffset = Date.now() - v.now_ms;
+      const mine = v.players?.find((p) => p.id === v.you);
+      if (mine) syncUserPoints(mine.points);
       if (state.screen !== 'room') {
         state.screen = 'room';
         state.roomShell = null;
@@ -176,6 +310,10 @@ function handleMessage(msg) {
     }
     case 'draw': {
       if (state.game && state.game.onDraw) state.game.onDraw(msg.event);
+      break;
+    }
+    case 'tank_tick': {
+      if (state.game && state.game.onTick) state.game.onTick(msg.tick);
       break;
     }
     case 'room_list': {
@@ -209,6 +347,16 @@ const FATAL_ERRORS = new Set([
 ]);
 
 function handleError(code, message) {
+  if (code === 'unknown_user') {
+    // 浏览器缓存里的用户凭证已失效（例如数据被清空）：清掉记住的用户，按昵称重新登录
+    state.user = null;
+    state.pendingAuth = null;
+    saveUser(null);
+    if (state.screen === 'home') renderHome();
+    else if (state.screen === 'join') renderJoin();
+    else toast('登录已失效，请重新输入昵称');
+    return;
+  }
   if (FATAL_ERRORS.has(code)) {
     // 加入 / 重连阶段失败：清掉失效会话，回到对应入口并展示原因
     const joining = state.screen === 'join' || (state.screen === 'room' && !state.view);
@@ -299,16 +447,20 @@ function createRoom(game) {
   state.pendingName = name;
   saveName(name);
   state.homeError = '';
-  const msg = { type: 'create', game, name };
-  if (game === 'gomoku') {
-    msg.time = {
-      total_secs: Number(document.getElementById('home-total')?.value ?? 600),
-      move_secs: Number(document.getElementById('home-move')?.value ?? 30),
-    };
-  }
+  const time =
+    game === 'gomoku'
+      ? {
+          total_secs: Number(document.getElementById('home-total')?.value ?? 600),
+          move_secs: Number(document.getElementById('home-move')?.value ?? 30),
+        }
+      : null;
   const password = (document.getElementById('home-password')?.value || '').trim();
-  if (password) msg.password = password;
-  sendOrQueue(msg);
+  ensureLogin(name, (user) => {
+    const msg = { type: 'create', game, name, user_token: user.token };
+    if (time) msg.time = time;
+    if (password) msg.password = password;
+    sendOrQueue(msg);
+  });
 }
 
 function joinByCode() {
@@ -351,10 +503,12 @@ function joinRoomByCode(code, password, nameFromInput) {
   clearGame();
   state.screen = 'room';
   go('/r/' + code);
-  const msg = { type: 'join', room: code, name, token: null };
-  if (password && password.trim()) msg.password = password.trim();
-  sendOrQueue(msg);
   render();
+  ensureLogin(name, (user) => {
+    const msg = { type: 'join', room: code, name, token: null, user_token: user.token };
+    if (password && password.trim()) msg.password = password.trim();
+    sendOrQueue(msg);
+  });
 }
 
 /** 快速加入：让服务端挑一个可加入的公开房间。 */
@@ -374,7 +528,9 @@ function quickJoin() {
   state.screen = 'room';
   state.view = null;
   render();
-  sendOrQueue({ type: 'quick_join', name });
+  ensureLogin(name, (user) => {
+    sendOrQueue({ type: 'quick_join', name, user_token: user.token });
+  });
 }
 
 function requestRoomList() {
@@ -383,6 +539,44 @@ function requestRoomList() {
   } else {
     conn.ensureOpen();
   }
+}
+
+function requestMatches() {
+  if (conn.isOpen) {
+    conn.send({ type: 'list_matches' });
+  } else {
+    conn.ensureOpen();
+  }
+}
+
+function fmtMatchTime(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const sameDay =
+    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? `${hh}:${mm}` : `${d.getMonth() + 1}-${d.getDate()} ${hh}:${mm}`;
+}
+
+function matchesListHtml(matches) {
+  if (!matches) return '<div class="muted rooms-empty">加载中…</div>';
+  if (!matches.length) return '<div class="muted rooms-empty">还没有战绩，开一局吧</div>';
+  return matches
+    .map((m) => {
+      const players = (m.players || []).map(esc).join(' vs ');
+      const win = m.winner ? `胜者 ${esc(m.winner)}` : '平局';
+      const pts = (m.points || []).map((x) => `${esc(x.name)} ${x.points >= 0 ? '+' : ''}${x.points}`).join(' · ');
+      return `<div class="match-row" data-game="${esc(m.game)}">
+        <span class="mono mr-time">${fmtMatchTime(m.ts)}</span>
+        <strong class="mr-game">${esc(gameTitle(m.game))}</strong>
+        <span class="mono muted mr-room">${esc(m.room)}</span>
+        <span class="mr-players">${players}</span>
+        <span class="mr-winner${m.winner ? '' : ' draw'}">${win}</span>
+        ${pts ? `<span class="muted mr-pts">本局积分：${pts}</span>` : ''}
+      </div>`;
+    })
+    .join('');
 }
 
 function phaseLabel(phase) {
@@ -421,7 +615,8 @@ function renderHome() {
         <p class="sub">建房，把链接丢进群里，点开就能一起玩。</p>
         <div class="field">
           <label for="name-input">你的昵称</label>
-          <input id="name-input" class="input" maxlength="16" placeholder="例如：小明" value="${esc(lastName())}" autocomplete="nickname">
+          <input id="name-input" class="input" maxlength="16" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
+          ${userBarHtml()}
         </div>
         <div class="field">
           <label>创建房间</label>
@@ -433,6 +628,10 @@ function renderHome() {
             <button class="pick-btn" data-create="draw_guess" type="button">
               <strong>你画我猜</strong>
               <span>3–8 人，每轮 90 秒，轮数可设</span>
+            </button>
+            <button class="pick-btn" data-create="tank" type="button">
+              <strong>坦克大战</strong>
+              <span>2–4 人实时对战，每人 3 条命</span>
             </button>
           </div>
           <div class="time-opts">
@@ -471,8 +670,17 @@ function renderHome() {
           </div>
           <div id="rooms-list" class="rooms-list">${roomsListHtml(state.roomList || [])}</div>
         </div>
+
+        <div class="rooms-block matches-block">
+          <div class="rooms-head">
+            <span class="rooms-title">最近战绩</span>
+            <span class="grow"></span>
+            <button id="matches-refresh" class="btn small ghost" type="button">刷新</button>
+          </div>
+          <div id="matches-list" class="matches-list">${matchesListHtml(state.matches)}</div>
+        </div>
       </div>
-      <div class="home-foot">规则由服务端判定 · 掉线自动重连回原座位 · 无需注册</div>
+      <div class="home-foot">规则由服务端判定 · 掉线自动重连回原座位 · 无需密码，昵称自动记住</div>
     </div>`;
 
   app.querySelectorAll('[data-create]').forEach((btn) => btn.addEventListener('click', () => createRoom(btn.dataset.create)));
@@ -484,6 +692,13 @@ function renderHome() {
     if (e.key === 'Enter') document.getElementById('code-input')?.focus();
   });
   document.getElementById('quick-join').addEventListener('click', quickJoin);
+  document.getElementById('matches-refresh').addEventListener('click', () => {
+    state.matches = null;
+    const box = document.getElementById('matches-list');
+    if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
+    requestMatches();
+  });
+  bindUserBar();
   document.getElementById('rooms-refresh').addEventListener('click', () => {
     state.roomList = null;
     const box = document.getElementById('rooms-list');
@@ -518,6 +733,7 @@ function renderHome() {
   });
 
   requestRoomList();
+  requestMatches();
 }
 
 function renderJoin() {
@@ -528,7 +744,8 @@ function renderJoin() {
         <p class="sub">房间码 <strong style="letter-spacing:3px">${esc(state.code)}</strong></p>
         <div class="field">
           <label for="join-name">你的昵称</label>
-          <input id="join-name" class="input" maxlength="16" placeholder="例如：小明" value="${esc(lastName())}" autocomplete="nickname">
+          <input id="join-name" class="input" maxlength="16" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
+          ${userBarHtml()}
         </div>
         <div class="field">
           <label for="join-password">房间密码（如果房间设了密码）</label>
@@ -562,6 +779,7 @@ function renderJoin() {
     e.preventDefault();
     leaveToHomeLocal('');
   });
+  bindUserBar();
   document.getElementById('join-name').focus();
 }
 
@@ -576,6 +794,7 @@ function buildRoomShell() {
         <div class="title"><span id="game-title">房间</span></div>
         <div class="roomcode"><span id="room-code">------</span><button id="copy-btn" class="btn small ghost" type="button">复制链接</button></div>
         <div class="spacer"></div>
+        <span id="points-chip" class="points-badge" title="我的累计积分（三个游戏通用）"></span>
         <span id="conn-badge" class="conn-badge"></span>
         <button id="leave-btn" class="btn small" type="button">离开</button>
       </div>
@@ -597,6 +816,7 @@ function buildRoomShell() {
     code: document.getElementById('room-code'),
     copy: document.getElementById('copy-btn'),
     badge: document.getElementById('conn-badge'),
+    points: document.getElementById('points-chip'),
     leave: document.getElementById('leave-btn'),
     stage: document.getElementById('stage'),
     players: document.getElementById('players'),
@@ -636,13 +856,28 @@ function buildPlayersHtml(v) {
   return v.players
     .map((p) => {
       const cls = ['chip', p.online ? '' : 'off', p.id === v.you ? 'me' : ''].filter(Boolean).join(' ');
-      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span>${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
+      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
     })
     .join('');
 }
 
+/** 顶栏积分组件：显示当前用户的累计积分（随房间快照更新）。 */
+function updatePointsBadge(v) {
+  const el = state.roomShell?.points;
+  if (!el) return;
+  const mine = v?.players?.find((p) => p.id === v.you);
+  const pts = mine ? mine.points : state.user?.points;
+  if (pts === undefined || pts === null) {
+    el.innerHTML = '';
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = `<span class="pb-label">积分</span><b class="pb-num">${Number(pts) || 0}</b>`;
+}
+
 function chatMode(v) {
-  if (v.game_kind === 'gomoku') return { enabled: true, placeholder: '说点什么…' };
+  if (v.game_kind === 'gomoku' || v.game_kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
   const g = v.game;
   if (g.phase === 'drawing') {
     if (g.you_are_drawer) return { enabled: false, placeholder: '你在作画…' };
@@ -687,11 +922,13 @@ function renderRoom() {
   const v = state.view;
   if (!v) {
     shell.stage.innerHTML = `<div class="waiting-panel"><div class="spinner"></div><div>正在连接房间…</div></div>`;
+    updatePointsBadge(null);
     return;
   }
   shell.title.textContent = gameTitle(v.game_kind);
   shell.code.textContent = v.room;
   shell.players.innerHTML = buildPlayersHtml(v);
+  updatePointsBadge(v);
   updateLog(shell, v);
 
   const mode = chatMode(v);
@@ -703,7 +940,7 @@ function renderRoom() {
     if (state.game) {
       try { state.game.destroy(); } catch { /* ignore */ }
     }
-    state.game = v.game_kind === 'gomoku' ? createGomoku(shell.stage, ctx) : createDrawGuess(shell.stage, ctx);
+    state.game = createGame(v.game_kind, shell.stage, ctx);
     state.gameKey = v.game_kind;
   }
   state.game.update(v.game, v);
@@ -733,7 +970,9 @@ function enterRoomPath(code) {
     state.screen = 'room';
     clearGame();
     render();
-    sendOrQueue({ type: 'join', room: code, name: s.name || lastName() || '玩家', token: s.token });
+    const msg = { type: 'join', room: code, name: s.name || lastName() || '玩家', token: s.token };
+    if (state.user?.token) msg.user_token = state.user.token;
+    sendOrQueue(msg);
   } else {
     state.screen = 'join';
     clearGame();
