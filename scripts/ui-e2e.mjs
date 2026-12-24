@@ -130,6 +130,18 @@ async function checkThemeResult(page, selector, expectedColor, label) {
   }
 }
 
+async function resetToGuest(page, label) {
+  const { identifier } = await page.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: 'try { localStorage.clear(); sessionStorage.clear(); } catch {}',
+  });
+  try {
+    await page.send('Page.reload');
+    await page.wait("!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')", label);
+  } finally {
+    await page.send('Page.removeScriptToEvaluateOnNewDocument', {identifier});
+  }
+}
+
 const txt = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent || '').trim()`;
 
 async function setInput(page, sel, value) {
@@ -917,12 +929,7 @@ async function testUserPointsUi() {
   // 干净起点：清掉之前用例在浏览器里留下的用户缓存与房间会话
   const p1 = await Page.open(APP + '/');
   await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（用户用例）');
-  await p1.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
-  await p1.send('Page.reload');
-  await p1.wait(
-    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
-    '清空缓存后回到未登录状态'
-  );
+  await resetToGuest(p1, '清空缓存后回到未登录状态');
   ok((await p1.eval(`${txt('#user-bar')}.includes('自动记住你')`)) === true, '未登录时提示会自动记住用户');
 
   // 输入昵称 → 点创建：先自动登录/注册（无密码，昵称唯一）再建房
@@ -1076,12 +1083,7 @@ async function testKickOtherTabUi() {
   const name = `接管${sfx}`;
   const p1 = await Page.open(APP + '/');
   await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（接管用例）');
-  await p1.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
-  await p1.send('Page.reload');
-  await p1.wait(
-    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
-    '清缓存后未登录'
-  );
+  await resetToGuest(p1, '清缓存后未登录');
   await setInput(p1, '#name-input', name);
   await p1.eval(`document.querySelector('[data-create="gomoku"]').click()`);
   const room = await p1.wait(
@@ -1123,12 +1125,7 @@ async function testTankRulesUi() {
   const sfx = Date.now().toString(36).slice(-3);
   const p1 = await Page.open(APP + '/');
   await p1.wait(`!!document.querySelector('#name-input')`, '首页加载（坦克规则）');
-  await p1.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
-  await p1.send('Page.reload');
-  await p1.wait(
-    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
-    '清缓存后未登录（坦克规则）'
-  );
+  await resetToGuest(p1, '清缓存后未登录（坦克规则）');
   await setInput(p1, '#name-input', `规则主${sfx}`);
   await p1.eval(`document.querySelector('[data-create="tank"]').click()`);
   const room = await p1.wait(
@@ -1191,12 +1188,7 @@ async function testDrawGuessSaveUi() {
   const sfx = Date.now().toString(36).slice(-3);
   const host = await Page.open(APP + '/');
   await host.wait(`!!document.querySelector('#name-input')`, '首页加载（保存画作）');
-  await host.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
-  await host.send('Page.reload');
-  await host.wait(
-    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
-    '清缓存后未登录（保存画作）'
-  );
+  await resetToGuest(host, '清缓存后未登录（保存画作）');
   await setInput(host, '#name-input', `画档主${sfx}`);
   await host.eval(`document.querySelector('[data-create="draw_guess"]').click()`);
   const room = await host.wait(
@@ -1360,12 +1352,7 @@ async function testUndercoverUi() {
   const sfx = Date.now().toString(36).slice(-3);
   const host = await Page.open(APP + '/');
   await host.wait(`!!document.querySelector('#name-input')`, '首页加载（谁是卧底）');
-  await host.eval(`localStorage.clear(); sessionStorage.clear(); 1`);
-  await host.send('Page.reload');
-  await host.wait(
-    `!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')`,
-    '清缓存后未登录（谁是卧底）'
-  );
+  await resetToGuest(host, '清缓存后未登录（谁是卧底）');
   const hostName = `卧底主${sfx}`;
   await setInput(host, '#name-input', hostName);
   ok((await host.eval(`!!document.querySelector('[data-create="undercover"]')`)) === true, '首页有「谁是卧底」入口卡片');
@@ -1532,9 +1519,7 @@ async function testTabletopRooms() {
     const page = await Page.open(APP + '/');
     try {
       await page.wait("!!document.querySelector('#name-input')", 'lobby ready');
-      await page.eval("localStorage.clear(); sessionStorage.clear(); 1");
-      await page.send('Page.reload');
-      await page.wait("!!document.querySelector('#name-input') && document.querySelector('#user-bar')?.classList.contains('guest')", 'guest ready');
+      // Creating with a unique nickname switches identity; no storage reset is needed.
       await setInput(page, '#name-input', `Theme-${kind.slice(0,3)}-${sfx}`);
       await page.eval(`document.querySelector('[data-create="${kind}"]').click()`);
       await page.wait(`!!document.querySelector(${JSON.stringify(gameSelector)}) && document.querySelector('.room')?.dataset.gameKind === ${JSON.stringify(kind)}`, `${kind} room ready`);
@@ -1594,7 +1579,61 @@ async function testTabletopRooms() {
   }
 }
 
+
+async function testPlayerReadyUi() {
+  console.log('\n== Player readiness UI ==');
+  const host = await Page.open(APP);
+  let guest;
+  try {
+    await host.wait("!!document.querySelector('#home-wait-ready')", 'ready option exists');
+    await resetToGuest(host, 'clean ready lobby');
+    await setInput(host, '#name-input', 'ReadyHost');
+    await host.eval("document.querySelector('#home-wait-ready').checked = true; document.querySelector('[data-create=tank]').click()");
+    await host.wait("document.querySelector('#ready-toggle') && !document.querySelector('#ready-strip').hidden", 'ready panel visible');
+    const code = await host.eval(txt('#room-code'));
+    guest = await Page.open(APP + '/r/' + code);
+    await guest.wait("!!document.querySelector('#join-name')", 'guest can join');
+    await setInput(guest, '#join-name', 'ReadyGuest');
+    await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('.ready-tag.pending').length === 2", 'both seats unready');
+    ok(await host.eval("document.querySelector('[data-tk-start]').disabled"), 'host start disabled until everyone ready');
+    await host.eval("document.querySelector('#ready-toggle').click()");
+    await guest.wait("document.querySelectorAll('.ready-tag.ready').length === 1", 'host ready synced');
+    ok(await host.eval("document.querySelector('#ready-toggle').getAttribute('aria-pressed') === 'true'"), 'host ready button pressed');
+    await guest.eval("document.querySelector('#ready-toggle').click()");
+    await host.wait("document.querySelectorAll('.ready-tag.ready').length === 2 && !document.querySelector('[data-tk-start]').disabled", 'both ready start enabled');
+    ok(true, 'ready enables start');
+    await guest.eval("document.querySelector('#ready-toggle').click()");
+    await host.wait("document.querySelectorAll('.ready-tag.pending').length === 1 && document.querySelector('[data-tk-start]').disabled", 'cancel ready disables start');
+    ok(true, 'cancel ready syncs');
+    await guest.send('Emulation.setDeviceMetricsOverride', {width:320,height:900,deviceScaleFactor:1,mobile:true});
+    ok(await guest.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && !document.querySelector('#ready-strip').hidden"), 'ready controls fit 320px');
+    ok(await guest.eval("document.querySelectorAll('#ready-roster .ready-mini').length === 2 && document.querySelectorAll('#ready-roster .ready-mini.done').length === 1 && getComputedStyle(document.querySelector('#ready-roster')).display !== 'none'"), 'mobile roster shows who is prepared without scrolling');
+    if (process.env.UI_SCREENSHOT_DIR) {
+      const {writeFile} = await import('node:fs/promises');
+      const {join} = await import('node:path');
+      await guest.send('Page.bringToFront');
+      const {data} = await guest.send('Page.captureScreenshot', {format:'png'});
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR,'ready-mobile.png'), Buffer.from(data,'base64'));
+    }
+    await guest.eval("document.querySelector('#ready-toggle').click()");
+    await host.wait("!document.querySelector('[data-tk-start]').disabled", 'ready restored');
+    await host.eval("document.querySelector('[data-tk-start]').click()");
+    await host.wait("document.querySelector('#ready-strip').hidden && document.querySelector('#tk-wrap').dataset.phase === 'playing'", 'playing hides readiness');
+    ok(true, 'active match hides readiness');
+    await guest.eval("document.querySelector('#leave-btn').click()");
+    await host.wait("document.querySelector('#tk-wrap').dataset.phase === 'finished' && !document.querySelector('#ready-strip').hidden && document.querySelectorAll('.ready-tag.pending').length === 1", 'new round resets prep');
+    ok(true, 'next round displays fresh unready state');
+    ok(host.errors.length === 0 && guest.errors.length === 0, 'no readiness JS errors');
+  } finally { host.close(); guest?.close(); }
+}
+
 try {
+  await testPlayerReadyUi();
+  if (process.env.UI_READY_ONLY === '1') {
+    console.log(`\nPlayer ready UI checks passed: ${passed}`);
+    process.exit(0);
+  }
   await testLobbyResponsive();
   if (process.env.UI_ROOM_THEME_ONLY === '1') {
     await testTabletopRooms();

@@ -126,16 +126,18 @@ async fn detach(state: &AppState, s: &Session) {
     }
     if let Some(slot) = r.slot_mut(&s.player) {
         slot.conn = None;
+        slot.ready = false;
         slot.offline_since = Some(Instant::now());
     }
     r.push_log(format!("@{} 掉线了，等待重连", s.player), now);
     r.broadcast(now);
 }
 
-fn new_game(kind: GameKind, time: Option<TimeControl>) -> Box<dyn Game> {
+fn new_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bool) -> Box<dyn Game> {
     match kind {
         GameKind::Gomoku => {
             let mut g = Gomoku::new();
+            g.set_auto_start(!wait_ready);
             if let Some(t) = time {
                 g.configure(t.total_secs, t.move_secs);
             }
@@ -165,7 +167,7 @@ async fn handle_text(
     };
 
     match msg {
-        ClientMsg::Create { game, name, time, password, user_token } => {
+        ClientMsg::Create { game, name, time, password, user_token, wait_ready } => {
             if session.is_some() {
                 out.send(err("already_in_room", "你已经在房间里了"));
                 return;
@@ -188,7 +190,8 @@ async fn handle_text(
                 }
                 code = gen_room_code();
             }
-            let mut room = Room::with_store(code.clone(), new_game(game, time), state.store.clone());
+            let mut room = Room::with_store(code.clone(), new_game(game, time, wait_ready), state.store.clone());
+            room.wait_ready = wait_ready;
             let locked = password.is_some();
             room.password = password;
             let pid: PlayerId = format!("p{}", room.next_pid);
@@ -200,6 +203,7 @@ async fn handle_text(
                 token: token.clone(),
                 user_id: user.id.clone(),
                 points: user.points,
+                ready: false,
                 conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
                 offline_since: None,
             });
@@ -323,6 +327,19 @@ async fn handle_text(
             join_room(state, conn_id, out, session, code, name, None, None, user_token).await;
         }
 
+        ClientMsg::Ready { ready } => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let now = now_ms();
+            let mut r = arc.lock().await;
+            if !is_current_conn(&r, &pid, conn_id) { return; }
+            r.last_active = Instant::now();
+            match r.set_ready(&pid, ready, now) {
+                Ok(()) => r.broadcast(now),
+                Err(e) => out.send(err(e.code, &e.message)),
+            }
+        }
+
         ClientMsg::Action { action } => {
             let Some(arc) = current_room(state, session, out).await else { return };
             let pid = session.as_ref().unwrap().player.clone();
@@ -334,8 +351,14 @@ async fn handle_text(
             }
             let seats = r.seats();
             let host = r.host.clone();
+            let readiness = r.readiness();
+            if matches!(&action, GameAction::Start) && readiness.enforced && readiness.open && !readiness.all_ready {
+                out.send(err("players_not_ready", "请等全部参与玩家在线且准备后再开始"));
+                return;
+            }
             match r.game.handle(&seats, &host, &pid, action, now) {
                 Ok(logs) => {
+                    if r.game.phase_label() == "playing" { r.clear_ready(); }
                     r.push_logs(logs, now);
                     r.broadcast(now);
                 }
@@ -624,6 +647,7 @@ async fn join_room(
         token: tok.clone(),
         user_id: user.id.clone(),
         points: user.points,
+        ready: false,
         conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
         offline_since: None,
     });

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use engine::{Game, MatchOutcome};
+use engine::{Game, GameError, MatchOutcome};
 use protocol::*;
 use tokio::sync::mpsc;
 
@@ -46,6 +46,7 @@ pub struct PlayerSlot {
     pub user_id: String,
     /// 用户当前累计积分（房间内展示；结算时与数据库同步）。
     pub points: i64,
+    pub ready: bool,
     pub conn: Option<Conn>,
     pub offline_since: Option<Instant>,
 }
@@ -69,6 +70,7 @@ pub struct Room {
     pub host: PlayerId,
     pub players: Vec<PlayerSlot>,
     pub game: Box<dyn Game>,
+    pub wait_ready: bool,
     pub log: VecDeque<LogEntry>,
     pub next_pid: u32,
     pub last_active: Instant,
@@ -89,6 +91,7 @@ impl Room {
             host: String::new(),
             players: Vec::new(),
             game,
+            wait_ready: false,
             log: VecDeque::new(),
             next_pid: 1,
             last_active: Instant::now(),
@@ -126,14 +129,70 @@ impl Room {
         self.players.iter().map(|p| p.id.clone()).collect()
     }
 
+    fn ready_seat_count(&self) -> usize {
+        if self.kind() == GameKind::Gomoku { self.players.len().min(2) } else { self.players.len() }
+    }
+
+    fn ready_open(&self) -> bool {
+        match self.game.phase_label() {
+            "waiting" => true,
+            "ended" => self.kind() != GameKind::Gomoku,
+            _ => false,
+        }
+    }
+
+    pub fn readiness(&self) -> ReadinessView {
+        let open = self.ready_open();
+        let required = if open { self.ready_seat_count() } else { 0 };
+        let ready_count = self.players.iter().take(required).filter(|p| p.online() && p.ready).count();
+        let minimum = self.kind().min_players();
+        ReadinessView {
+            enforced: self.wait_ready,
+            open,
+            ready_count,
+            required,
+            minimum,
+            all_ready: open && required >= minimum && ready_count == required,
+        }
+    }
+
+    pub fn clear_ready(&mut self) {
+        for p in &mut self.players { p.ready = false; }
+    }
+
+    pub fn set_ready(&mut self, pid: &str, ready: bool, now: u64) -> Result<(), GameError> {
+        if !self.ready_open() {
+            return Err(GameError::new("wrong_phase", "对局中不能更改准备状态"));
+        }
+        let required = self.ready_seat_count();
+        let Some(slot) = self.players.iter_mut().take(required).find(|p| p.id == pid && p.online()) else {
+            return Err(GameError::new("spectator", "观战玩家无需准备"));
+        };
+        if slot.ready != ready {
+            slot.ready = ready;
+            self.push_log(format!("@{pid} {}", if ready { "已准备" } else { "取消准备" }), now);
+        }
+        if self.wait_ready && self.kind() == GameKind::Gomoku && self.readiness().all_ready {
+            let seats = self.seats();
+            let host = self.host.clone();
+            let logs = self.game.handle(&seats, &host, &host, GameAction::Start, now)?;
+            self.push_logs(logs, now);
+            self.clear_ready();
+        }
+        Ok(())
+    }
+
     pub fn player_views(&self) -> Vec<PlayerView> {
+        let ready_seats = if self.ready_open() { self.ready_seat_count() } else { 0 };
         self.players
             .iter()
-            .map(|p| PlayerView {
+            .enumerate()
+            .map(|(i, p)| PlayerView {
                 id: p.id.clone(),
                 name: p.name.clone(),
                 online: p.online(),
                 is_host: p.id == self.host,
+                ready: (i < ready_seats).then_some(p.online() && p.ready),
                 points: p.points,
             })
             .collect()
@@ -273,6 +332,7 @@ impl Room {
             host: self.host.clone(),
             you: pid.to_string(),
             players: self.player_views(),
+            readiness: self.readiness(),
             game_kind: self.kind(),
             game,
             log: self.log.iter().cloned().collect(),
@@ -284,6 +344,7 @@ impl Room {
     /// 队列已满（慢客户端）或已关闭的连接直接被踢下线：丢弃连接句柄并标记离线，
     /// 由客户端自动重连带 token 恢复后拿最新全量快照，避免状态永久落后。
     pub fn broadcast(&mut self, now_ms: u64) {
+        if self.game.phase_label() == "playing" { self.clear_ready(); }
         // 先结算刚结束的一局（加积分 / 写战绩 / 写日志），让随后的快照带上最新积分与日志
         self.settle_if_needed(now_ms);
         let rev = self.game.strokes_rev();
@@ -305,6 +366,7 @@ impl Room {
         }
         for i in kicked.into_iter().rev() {
             self.players[i].conn = None;
+            self.players[i].ready = false;
             self.players[i].offline_since = Some(Instant::now());
         }
     }
@@ -332,6 +394,7 @@ impl Room {
         let n = kicked.len();
         for i in kicked.into_iter().rev() {
             self.players[i].conn = None;
+            self.players[i].ready = false;
             self.players[i].offline_since = Some(Instant::now());
         }
         n
@@ -350,6 +413,7 @@ impl Room {
         let n = kicked.len();
         for i in kicked.into_iter().rev() {
             self.players[i].conn = None;
+            self.players[i].ready = false;
             self.players[i].offline_since = Some(Instant::now());
         }
         n
@@ -378,6 +442,7 @@ impl Room {
             }
         } else {
             slot.conn = None;
+            slot.ready = false;
             slot.offline_since = Some(Instant::now());
         }
     }
@@ -431,10 +496,62 @@ mod tests {
             token: format!("tok-{id}"),
             user_id: format!("u-{id}"),
             points: 0,
+            ready: false,
             conn: Some(Conn { id: 1, out: Outbox(tx.clone()), synced_strokes_rev: None }),
             offline_since: None,
         };
         (slot, tx, rx)
+    }
+
+    #[test]
+    fn ready_gomoku_waits_for_two_and_excludes_spectators() {
+        let mut game = Gomoku::new();
+        game.set_auto_start(false);
+        let mut room = Room::new("READY1".into(), Box::new(game));
+        room.wait_ready = true;
+        let (a, _, _rx1) = seat("p1", 8);
+        let (b, _, _rx2) = seat("p2", 8);
+        let (c, _, _rx3) = seat("p3", 8);
+        room.players.extend([a, b, c]);
+        room.host = "p1".into();
+        let seats = room.seats();
+        room.game.on_seats_changed(&seats, 0);
+        assert_eq!(room.game.phase_label(), "waiting");
+        assert_eq!(room.readiness().required, 2);
+        assert_eq!(room.player_views()[2].ready, None);
+        assert_eq!(room.set_ready("p3", true, 0).unwrap_err().code, "spectator");
+        room.set_ready("p1", true, 0).unwrap();
+        assert_eq!(room.readiness().ready_count, 1);
+        room.set_ready("p1", true, 1).unwrap();
+        assert_eq!(room.readiness().ready_count, 1);
+        room.set_ready("p1", false, 2).unwrap();
+        assert_eq!(room.readiness().ready_count, 0);
+        room.set_ready("p2", true, 3).unwrap();
+        assert_eq!(room.game.phase_label(), "waiting");
+        room.set_ready("p1", true, 4).unwrap();
+        assert_eq!(room.game.phase_label(), "playing");
+        assert!(!room.readiness().open);
+        assert!(room.players.iter().all(|p| !p.ready));
+        assert_eq!(room.set_ready("p1", true, 5).unwrap_err().code, "wrong_phase");
+    }
+
+    #[test]
+    fn readiness_counts_only_online_players_and_clears_for_new_round() {
+        let mut room = Room::new("READY2".into(), Box::new(engine::draw_guess::DrawGuess::new(123)));
+        let (a, _, _rx1) = seat("p1", 8);
+        let (b, _, _rx2) = seat("p2", 8);
+        let (c, _, _rx3) = seat("p3", 8);
+        room.players.extend([a, b, c]);
+        for p in ["p1", "p2", "p3"] {
+            room.set_ready(p, true, 0).unwrap();
+        }
+        assert!(room.readiness().all_ready);
+        room.slot_mut("p2").unwrap().conn = None;
+        assert!(!room.readiness().all_ready);
+        assert_eq!(room.readiness().ready_count, 2);
+        assert_eq!(room.player_views()[1].ready, Some(false));
+        room.clear_ready();
+        assert_eq!(room.readiness().ready_count, 0);
     }
 
     #[tokio::test]

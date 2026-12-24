@@ -288,3 +288,42 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .room .btn, .room .timer-fill, .join-card .btn { transition: none; }
 }
+
+/* Preparation controls are shared by all waiting rooms. */
+.lobby .ready-option { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 10px 12px; background: #f2f0e2; border: 1px dashed var(--rule); border-radius: 9px 12px; cursor: pointer; }
+.ready-option input { accent-color: var(--moss); width: 17px; height: 17px; flex: none; margin: 2px 0 0; }
+.ready-option span { min-width: 0; display: grid; gap: 3px; }
+.ready-option strong { color: var(--ink); font-size: 13px; }
+.ready-option small { color: var(--ink-muted); font-size: 12px; line-height: 1.5; }
+.room .ready-strip { width: min(100%, 1450px); align-self: center; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1.5px dashed #8d9985; border-radius: 12px 15px 10px 13px; background: var(--paper-light); }
+.room .ready-strip[hidden], .room #ready-toggle[hidden] { display: none; }
+.ready-strip-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
+.ready-strip-copy strong { display: inline-block; padding: 4px 9px; color: var(--ink); background: var(--game-tint); border-radius: 9px 11px; font-size: 14px; font-weight: 750; }
+.ready-strip-copy strong.all-ready { background: var(--leaf); color: var(--good); }
+.ready-strip-copy .muted { font-size: 13px; }
+.room #ready-toggle { min-height: 40px; flex: none; }
+.room #ready-toggle.is-ready { background: #e1ead4; color: var(--good); border-color: #6b8c69; }
+.ready-tag { font-size: 10px; border: 1px solid #b4bca8; border-radius: 8px 10px; padding: 1px 5px; color: var(--ink-muted); background: #f1eee3; white-space: nowrap; flex: none; }
+.ready-tag.ready { color: #315a38; background: #dce8cd; border-color: #80a075; }
+.ready-tag.pending { color: #785823; background: #faedcf; border-color: #c7af75; }
+.ready-tag.offline { background: #eee9db; color: #786045; }
+.ready-tag.spectator { background: #e7e5de; }
+.room .chip.is-ready { border-color: #759775; }
+@media (max-width: 520px) {
+  .room .ready-strip { padding: 9px; gap: 6px; }
+  .ready-strip-copy { gap: 4px; display: grid; }
+  .ready-strip-copy .muted { font-size: 11px; }
+  .room #ready-toggle { padding: 7px 10px; font-size: 13px; }
+  .room .chip { flex-wrap: wrap; }
+}
+
+.ready-roster { display: none; }
+@media (max-width: 900px) {
+  .room .ready-strip { flex-wrap: wrap; }
+  .ready-roster { display: flex; gap: 5px; flex-wrap: wrap; width: 100%; padding-top: 7px; border-top: 1px dashed var(--rule-light); }
+  .ready-mini { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; color: var(--ink); padding: 3px 6px; background: #f3f0e3; border: 1px solid #b4bca8; border-radius: 8px 10px; font-size: 11px; }
+  .ready-mini b { max-width: 105px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ready-mini small { font-size: 10px; color: #785823; white-space: nowrap; }
+  .ready-mini.done { background: #dce8cd; border-color: #80a075; }
+  .ready-mini.done small { color: #315a38; }
+}

@@ -24,6 +24,7 @@ pub struct Gomoku {
     white: Option<PlayerId>,
     turn: u8,
     phase: GomokuPhase,
+    auto_start: bool,
     last_move: Option<u8>,
     rematch: Vec<PlayerId>,
     result_text: Option<String>,
@@ -57,6 +58,7 @@ impl Gomoku {
             white: None,
             turn: 0,
             phase: GomokuPhase::Waiting,
+            auto_start: true,
             last_move: None,
             rematch: Vec::new(),
             result_text: None,
@@ -68,6 +70,11 @@ impl Gomoku {
             paused_at: None,
             pending_outcome: None,
         }
+    }
+
+    /// Ready-gated rooms reserve seats, but start explicitly once both players are ready.
+    pub fn set_auto_start(&mut self, auto_start: bool) {
+        self.auto_start = auto_start;
     }
 
     pub fn board(&self) -> &[u8] {
@@ -253,7 +260,13 @@ impl Game for Gomoku {
                 if self.phase != GomokuPhase::Waiting {
                     return Err(GameError::new("wrong_phase", "对局不能重复开始"));
                 }
-                Ok(self.on_seats_changed(seats, now_ms))
+                if self.auto_start {
+                    Ok(self.on_seats_changed(seats, now_ms))
+                } else if let (Some(b), Some(w)) = (seats.first(), seats.get(1)) {
+                    Ok(vec![self.begin(b, w, now_ms)])
+                } else {
+                    Err(GameError::new("not_enough_players", "至少需要 2 名玩家"))
+                }
             }
             GameAction::Place { r, c } => {
                 if self.phase != GomokuPhase::Playing {
@@ -463,7 +476,7 @@ impl Game for Gomoku {
         self.black = black.clone();
         self.white = white.clone();
         match (black, white) {
-            (Some(b), Some(w)) => {
+            (Some(b), Some(w)) if self.auto_start => {
                 let log = self.begin(&b, &w, now_ms);
                 vec![log]
             }
@@ -512,7 +525,7 @@ impl Game for Gomoku {
                 self.record_outcome(Some(&winner));
                 logs.push(format!("@{player} 离开了房间，@{winner} 获胜"));
                 // 剩余玩家足够时直接开新局，否则腾出空位等人
-                if seats.len() >= 2 && seats.contains(&winner) {
+                if self.auto_start && seats.len() >= 2 && seats.contains(&winner) {
                     let other = seats.iter().find(|p| **p != winner).cloned().unwrap_or_default();
                     self.reset_to_waiting();
                     logs.push(self.begin(&winner, &other, now_ms));

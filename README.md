@@ -29,6 +29,14 @@
 
 规划与需求见 [`docs/PLAN.md`](docs/PLAN.md)。
 
+
+## 玩家准备
+
+- 等待开局时，参战者可切换「我准备好了」/「取消准备」，房间同步每个玩家的状态和准备人数。
+- 建房时可选「全员准备后开局」：逻辑由服务端校验，五子棋两人准备后自动开局，其余游戏全员准备后由房主开局。未勾选则保留原有快速开局流程。
+- 观战者不计入五子棋准备人数，断线会清除准备，开局后清空准备状态；五子棋复赛仍保留原有双方同意流程。
+- WebSocket: `create.wait_ready` (default false), `{"type":"ready","ready":true}`, `room_state.state.readiness`, `players[].ready` (optional boolean).
+
 ## 目录结构
 
 ```

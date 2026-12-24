@@ -83,6 +83,9 @@ pub enum ClientMsg {
         name: String,
         #[serde(default)]
         time: Option<TimeControl>,
+        /// Optional room-level ready gate; older clients keep quick-start behavior.
+        #[serde(default)]
+        wait_ready: bool,
         #[serde(default)]
         password: Option<String>,
         /// 用户身份凭证（`logged_in` / `welcome` 返回的 token）。不带时服务端按昵称自动查找或创建用户。
@@ -126,6 +129,8 @@ pub enum ClientMsg {
     },
     /// 游戏内动作（落子、认输、选词、开始等）。
     Action { action: GameAction },
+    /// Set the caller's own preparation state (idempotent).
+    Ready { ready: bool },
     /// 你画我猜：画手的高频绘制增量（不进全量快照广播）。
     Draw(DrawEvent),
     /// 房间聊天 / 你画我猜猜词。
@@ -259,6 +264,9 @@ pub struct PlayerView {
     pub name: String,
     pub online: bool,
     pub is_host: bool,
+    /// None for spectators or while the game is in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
     /// 该玩家在所有游戏共用的累计积分（实时取自用户账户）。
     #[serde(default)]
     pub points: i64,
@@ -328,12 +336,24 @@ pub struct LogEntry {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReadinessView {
+    pub enforced: bool,
+    pub open: bool,
+    pub ready_count: usize,
+    pub required: usize,
+    pub minimum: usize,
+    pub all_ready: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomView {
     pub room: String,
     pub host: PlayerId,
     pub you: PlayerId,
     pub players: Vec<PlayerView>,
+    #[serde(default)]
+    pub readiness: ReadinessView,
     pub game_kind: GameKind,
     pub game: GameView,
     /// 最近的事件日志（服务端截断到 40 条）。

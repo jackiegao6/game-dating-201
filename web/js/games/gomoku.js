@@ -248,7 +248,10 @@ export function createGomoku(stage, ctx) {
     const meId = ctx.me();
     const name = (id) => ctx.nameOf(id);
     let html = '';
-    if (v.phase === 'waiting') {
+    if (v.phase === 'waiting' && ctx.view()?.readiness?.enforced && (ctx.view()?.players?.length || 0) >= 2) {
+      html = `<span class="turn-pill">等待双方准备，准备完成自动开局</span>`
+        + `<span class="turn-pill muted">总限时 ${limitLabel(v.total_secs)} / 每步 ${limitLabel(v.move_secs)}</span>`;
+    } else if (v.phase === 'waiting') {
       html = `<span class="turn-pill">等待另一位玩家加入（把链接发给朋友）</span>`
         + `<span class="turn-pill muted">总限时 ${limitLabel(v.total_secs)} · 每步 ${limitLabel(v.move_secs)}</span>`;
     } else if (v.phase === 'playing') {

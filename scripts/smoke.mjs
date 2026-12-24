@@ -110,8 +110,8 @@ class Client {
     return m.state;
   }
 
-  async create(game, name) {
-    this.send({ type: 'create', game, name });
+  async create(game, name, waitReady = false) {
+    this.send({ type: 'create', game, name, wait_ready: waitReady });
     const w = await this.waitFor((m) => m.type === 'welcome', 'welcome(create)');
     this.room = w.room;
     this.playerId = w.player_id;
@@ -1462,7 +1462,82 @@ async function testErrors() {
   c.close();
 }
 
+
+async function testPlayerReadiness() {
+  console.log('\n== Room preparation / ready gate ==');
+  const stamp = Date.now().toString(36).slice(-5);
+  for (const [game, minimum] of [['gomoku', 2], ['draw_guess', 3], ['tank', 2], ['undercover', 4]]) {
+    const clients = [];
+    try {
+      const host = new Client(`ready-${game}-host`); clients.push(host);
+      await host.opened;
+      await host.create(game, `R${game[0]}${stamp}0`, true);
+      for (let i = 1; i < minimum; i++) {
+        const guest = new Client(`ready-${game}-${i}`); clients.push(guest);
+        await guest.opened;
+        await guest.join(host.room, `R${game[0]}${stamp}${i}`);
+      }
+      const state = () => host.state()?.readiness;
+      await until(() => state()?.open && state().required === minimum, `${game} room waiting`);
+      ok(state().enforced && state().ready_count === 0, `${game} starts unready`);
+      host.action({type:'start'});
+      await host.waitFor(m => m.type === 'error' && m.code === 'players_not_ready', `${game} server blocks early start`);
+      ok(true, `${game} server blocks early start`);
+
+      host.send({type:'ready', ready:true});
+      await until(() => state()?.ready_count === 1, `${game} host ready`);
+      host.send({type:'ready', ready:true});
+      await sleep(100);
+      ok(state().ready_count === 1, `${game} idempotent ready`);
+      host.send({type:'ready', ready:false});
+      await until(() => state()?.ready_count === 0, `${game} cancel ready`);
+      ok(true, `${game} undo readiness`);
+
+      if (game === 'gomoku') {
+        const spectator = new Client('ready-spectator'); clients.push(spectator);
+        await spectator.opened;
+        await spectator.join(host.room, `Spec${stamp}`);
+        await until(() => host.state()?.players.length === 3, 'spectator joined');
+        ok(state().required === 2, 'Gomoku readiness excludes spectator');
+        spectator.send({type:'ready',ready:true});
+        await spectator.waitFor(m => m.type === 'error' && m.code === 'spectator', 'spectator rejected');
+        const departing = clients[1];
+        departing.send({type:'ready', ready:true});
+        await until(() => state().ready_count === 1, 'guest ready before disconnect');
+        departing.close(); await departing.closed;
+        await until(() => host.state()?.players.some(p => p.id === departing.playerId && !p.online), 'guest offline');
+        ok(state().ready_count === 0, 'disconnect cancels ready');
+        const resumed = new Client('ready-resumed'); clients[1] = resumed;
+        await resumed.opened;
+        const welcome = await resumed.join(host.room, `R${game[0]}${stamp}1`, departing.token);
+        ok(welcome.resumed, 'ready seat reconnects');
+        await until(() => host.state()?.players.find(p => p.id === departing.playerId)?.online === true, 'guest returned');
+        ok(state().ready_count === 0, 'reconnect does not auto-ready');
+      }
+      for (const p of clients.slice(0,minimum)) { p.send({type:'ready',ready:true}); }
+      if (game === 'gomoku') {
+        await until(() => host.state()?.game.phase === 'playing', 'Gomoku auto start');
+      } else {
+        await until(() => state()?.all_ready === true, `${game} all ready`);
+        const g = host.state().game;
+        ok(['lobby', 'finished'].includes(g.phase), `${game} waits for host`);
+        host.action({type:'start'});
+        await until(() => host.state()?.readiness?.open === false, `${game} host starts`);
+      }
+      ok(state().open === false && state().ready_count === 0, `${game} clears readiness on start`);
+      host.send({type:'ready',ready:true});
+      await host.waitFor(m => m.type === 'error' && m.code === 'wrong_phase', 'active game cannot ready');
+      ok(true, `${game} rejects readiness in active game`);
+    } finally { for (const c of clients) c.close(); }
+  }
+}
+
 try {
+  await testPlayerReadiness();
+  if (process.env.READY_ONLY === '1') {
+    console.log(`\nReadiness checks passed: ${passed}`);
+    process.exit(0);
+  }
   await testStaticHeaders();
   await testRoomsAndPassword();
   await testGomoku();

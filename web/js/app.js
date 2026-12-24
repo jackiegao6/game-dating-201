@@ -197,6 +197,7 @@ const conn = new Connection({
   onStatus: (st) => {
     state.status = st;
     updateConnBadge();
+    if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = st !== 'open';
   },
   onKicked: handleKicked,
   onOpen: () => {
@@ -496,8 +497,9 @@ function createRoom(game) {
         }
       : null;
   const password = (document.getElementById('home-password')?.value || '').trim();
+  const waitReady = document.getElementById('home-wait-ready')?.checked === true;
   ensureLogin(name, (user) => {
-    const msg = { type: 'create', game, name, user_token: user.token };
+    const msg = { type: 'create', game, name, user_token: user.token, wait_ready: waitReady };
     if (time) msg.time = time;
     if (password) msg.password = password;
     sendOrQueue(msg);
@@ -780,6 +782,10 @@ function renderHome() {
                   <option value="60">每步 60 秒</option>
                 </select>
               </div>
+              <label class="ready-option" for="home-wait-ready">
+                <input id="home-wait-ready" type="checkbox">
+                <span><strong>&#x5168;&#x5458;&#x51C6;&#x5907;&#x540E;&#x5F00;&#x5C40;</strong><small>&#x52FE;&#x9009;&#x540E;&#x7B49;&#x6240;&#x6709;&#x53C2;&#x6218;&#x73A9;&#x5BB6;&#x5728;&#x7EBF;&#x4E14;&#x51C6;&#x5907;&#xFF0C;&#x4E0D;&#x52FE;&#x9009;&#x4FDD;&#x7559;&#x5FEB;&#x901F;&#x5F00;&#x5C40;&#x3002;</small></span>
+              </label>
               <div class="password-row">
                 <input id="home-password" class="input" type="password" maxlength="32" placeholder="房间密码（可选，留空为公开房间）" autocomplete="new-password">
               </div>
@@ -952,6 +958,14 @@ function buildRoomShell() {
         <span id="conn-badge" class="conn-badge"></span>
         <button id="leave-btn" class="btn small" type="button">离开</button>
       </div>
+      <div id="ready-strip" class="ready-strip" hidden>
+        <div class="ready-strip-copy">
+          <strong id="ready-summary"></strong>
+          <span id="ready-hint" class="muted"></span>
+        </div>
+        <button id="ready-toggle" class="btn primary" type="button" aria-pressed="false" hidden></button>
+        <div id="ready-roster" class="ready-roster" aria-label="&#x53C2;&#x6218;&#x73A9;&#x5BB6;&#x51C6;&#x5907;&#x72B6;&#x6001;"></div>
+      </div>
       <div class="room-main">
         <section class="stage" id="stage"></section>
         <aside class="side" aria-label="&#x623F;&#x95F4;&#x4EA4;&#x6D41;">
@@ -978,6 +992,11 @@ function buildRoomShell() {
     players: document.getElementById('players'),
     playerCount: document.getElementById('room-player-count'),
     room: app.querySelector('.room'),
+    readyStrip: document.getElementById('ready-strip'),
+    readySummary: document.getElementById('ready-summary'),
+    readyHint: document.getElementById('ready-hint'),
+    readyToggle: document.getElementById('ready-toggle'),
+    readyRoster: document.getElementById('ready-roster'),
     log: document.getElementById('log'),
     form: document.getElementById('chat-form'),
     input: document.getElementById('chat-input'),
@@ -996,6 +1015,12 @@ function buildRoomShell() {
     }
   });
   shell.leave.addEventListener('click', clientLeave);
+  shell.readyToggle.addEventListener('click', () => {
+    const v = state.view;
+    const mine = v?.players?.find(p => p.id === v.you);
+    if (!v?.readiness?.open || !mine?.online || typeof mine.ready !== 'boolean') return;
+    ctx.send({ type: 'ready', ready: !mine.ready });
+  });
   shell.form.addEventListener('submit', (e) => {
     e.preventDefault();
     if (shell.input.disabled) return;
@@ -1013,8 +1038,16 @@ function buildRoomShell() {
 function buildPlayersHtml(v) {
   return v.players
     .map((p) => {
-      const cls = ['chip', p.online ? '' : 'off', p.id === v.you ? 'me' : ''].filter(Boolean).join(' ');
-      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
+      const cls = ['chip', p.online ? '' : 'off', p.id === v.you ? 'me' : '', p.ready === true ? 'is-ready' : ''].filter(Boolean).join(' ');
+      const readiness = v.readiness;
+      const badge = !p.online
+        ? '<span class="ready-tag offline">离线</span>'
+        : readiness?.open && typeof p.ready === 'boolean'
+          ? '<span class="ready-tag ' + (p.ready ? 'ready">已准备' : 'pending">未准备') + '</span>'
+          : readiness?.open && v.game_kind === 'gomoku'
+            ? '<span class="ready-tag spectator">观战</span>'
+            : '';
+      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${badge}${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
     })
     .join('');
 }
@@ -1086,6 +1119,32 @@ function updateConnBadge() {
   }
 }
 
+function renderReadiness(shell, v) {
+  const r = v.readiness;
+  shell.readyStrip.hidden = !r?.open;
+  if (!r?.open) return;
+  const mine = v.players.find(p => p.id === v.you);
+  const eligible = typeof mine?.ready === 'boolean' && mine.online;
+  shell.readySummary.textContent = '准备 ' + r.ready_count + ' / ' + r.required + ' 人';
+  shell.readySummary.classList.toggle('all-ready', r.all_ready);
+  shell.readyHint.textContent = r.required < r.minimum
+    ? '至少 ' + r.minimum + ' 人可开局'
+    : r.enforced
+      ? r.all_ready ? '全员已准备' : '等全员在线并准备后开局'
+      : '准备仅作提示，可照常开局';
+  shell.readyToggle.hidden = !eligible;
+  shell.readyToggle.disabled = state.status !== 'open';
+  shell.readyToggle.classList.toggle('primary', mine?.ready !== true);
+  shell.readyToggle.classList.toggle('is-ready', mine?.ready === true);
+  shell.readyToggle.setAttribute('aria-pressed', String(mine?.ready === true));
+  shell.readyToggle.textContent = mine?.ready ? '取消准备' : '我准备好了';
+  shell.readyRoster.innerHTML = v.players.filter(p => typeof p.ready === 'boolean').map(p => {
+    const ready = p.online && p.ready;
+    const status = !p.online ? '离线' : ready ? '已准备' : '未准备';
+    return `<span class="ready-mini ${ready ? 'done' : ''}"><b>${esc(p.name)}</b><small>${status}</small></span>`;
+  }).join('');
+}
+
 function renderRoom() {
   if (!state.roomShell) buildRoomShell();
   const shell = state.roomShell;
@@ -1101,6 +1160,7 @@ function renderRoom() {
   shell.playerCount.textContent = String(v.players.length);
   shell.code.textContent = v.room;
   shell.players.innerHTML = buildPlayersHtml(v);
+  renderReadiness(shell, v);
   updatePointsBadge(v);
   updateLog(shell, v);
 
@@ -1117,6 +1177,12 @@ function renderRoom() {
     state.gameKey = v.game_kind;
   }
   state.game.update(v.game, v);
+  if (v.readiness?.enforced && v.readiness.open) {
+    for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start]')) {
+      btn.disabled = !v.readiness.all_ready;
+      btn.title = btn.disabled ? '等全员在线并准备' : '';
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
