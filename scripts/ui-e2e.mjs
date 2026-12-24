@@ -1263,7 +1263,55 @@ async function testDrawGuessSaveUi() {
   p3.close();
 }
 
+
+async function testLobbyResponsive() {
+  console.log('\n== Lobby responsive layout ==');
+  const page = await Page.open(APP);
+  try {
+    await page.wait("!!document.querySelector('.lobby .game-pick .pick-btn')", 'lobby loaded');
+    for (const width of [1280, 820, 390, 320]) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 500 });
+      await sleep(120);
+      const result = await page.eval(`(() => {
+        const play = document.querySelector('.lobby-play').getBoundingClientRect();
+        const activity = document.querySelector('.lobby-activity').getBoundingClientRect();
+        const games = [...document.querySelectorAll('.game-pick [data-create]')];
+        const viewport = document.documentElement.clientWidth;
+        return {
+          viewport,
+          noOverflow: document.documentElement.scrollWidth <= viewport + 1,
+          columns: Math.abs(play.top - activity.top) < 2,
+          stacked: activity.top > play.bottom,
+          games: games.length === 3 && games.every(el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.left >= -1 && r.right <= viewport + 1;
+          }),
+          join: !!document.querySelector('#join-btn'),
+          community: !!document.querySelector('#rooms-list') && !!document.querySelector('#leaderboard-list') && !!document.querySelector('#matches-list')
+        };
+      })()`);
+      ok(result.noOverflow && result.games, `lobby fits viewport ${width}px`);
+      ok(width > 820 ? result.columns : result.stacked, `lobby adapts to ${width}px`);
+      ok(result.join && result.community, `lobby controls preserved at ${width}px`);
+      if (process.env.UI_SCREENSHOT_DIR && (width === 1280 || width === 390)) {
+        const { writeFile } = await import('node:fs/promises');
+        const { join } = await import('node:path');
+        const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(process.env.UI_SCREENSHOT_DIR, `lobby-${width}.png`), Buffer.from(data, 'base64'));
+      }
+    }
+    ok(page.errors.length === 0, 'lobby has no JS errors');
+  } finally {
+    page.close();
+  }
+}
+
 try {
+  await testLobbyResponsive();
+  if (process.env.UI_LOBBY_ONLY === '1') {
+    console.log(`\nLobby checks passed: ${passed}`);
+    process.exit(0);
+  }
   await testGomokuUi();
   await testDrawGuessUi();
   await testRoomsUi();
