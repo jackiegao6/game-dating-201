@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use engine::{Game, GameError, MatchOutcome};
 use protocol::*;
@@ -83,6 +83,8 @@ pub struct Room {
 }
 
 const MAX_LOG: usize = 40;
+/// 房主短暂掉线时保留管理权，超出此时间后让在线好友接管。
+pub const HOST_TRANSFER_GRACE: Duration = Duration::from_secs(15);
 
 impl Room {
     pub fn new(id: String, game: Box<dyn Game>) -> Self {
@@ -115,18 +117,84 @@ impl Room {
             game_kind: self.kind(),
             host: self.slot(&self.host).map(|p| p.name.clone()).unwrap_or_default(),
             players: self.players.len(),
+            online_players: self.players.iter().filter(|p| p.online()).count(),
+            readiness: self.readiness(),
             max_players: self.kind().max_players(),
             phase: self.game.phase_label().to_string(),
             locked: self.password.is_some(),
         }
     }
 
-    fn can_switch_game(&self, actor: &str) -> bool {
-        actor == self.host && matches!(self.game.phase_label(), "waiting" | "ended")
+    fn can_manage_room(&self, actor: &str) -> bool {
+        actor == self.host && self.slot(actor).is_some_and(|p| p.online())
+            && matches!(self.game.phase_label(), "waiting" | "ended")
+    }
+
+    fn require_idle_host(&self, actor: &str) -> Result<(), GameError> {
+        if actor != self.host || !self.slot(actor).is_some_and(|p| p.online()) {
+            return Err(GameError::new("not_host", "只有在线房主可以管理房间"));
+        }
+        if !matches!(self.game.phase_label(), "waiting" | "ended") {
+            return Err(GameError::new("wrong_phase", "请在等待或结算阶段管理房间"));
+        }
+        Ok(())
+    }
+
+    pub fn transfer_host(&mut self, actor: &str, target: &str, now: u64) -> Result<(), GameError> {
+        self.require_idle_host(actor)?;
+        if actor == target {
+            return Err(GameError::new("same_host", "当前已经是房主"));
+        }
+        if !self.slot(target).is_some_and(|p| p.online()) {
+            return Err(GameError::new("target_offline", "请选择一位在线玩家"));
+        }
+        self.host = target.to_string();
+        self.push_log(format!("@{actor} 将房主移交给 @{target}"), now);
+        self.last_active = Instant::now();
+        Ok(())
+    }
+
+    pub fn remove_offline(&mut self, actor: &str, target: &str, now: u64) -> Result<(), GameError> {
+        self.require_idle_host(actor)?;
+        let Some(slot) = self.slot(target) else {
+            return Err(GameError::new("player_not_found", "该座位已不存在"));
+        };
+        if slot.online() || target == self.host {
+            return Err(GameError::new("target_online", "只能移除离线玩家的座位"));
+        }
+        // 五子棋结算后移除棋手不能意外开新局。
+        self.game.require_manual_start();
+        self.push_log(format!("房主释放了 @{target} 的离线座位"), now);
+        crate::state::remove_player(self, target, now);
+        self.last_active = Instant::now();
+        Ok(())
+    }
+
+    pub fn set_ready_gate(&mut self, actor: &str, wait_ready: bool, now: u64) -> Result<(), GameError> {
+        self.require_idle_host(actor)?;
+        if self.wait_ready == wait_ready { return Ok(()); }
+        self.wait_ready = wait_ready;
+        self.clear_ready();
+        self.game.require_manual_start();
+        self.push_log(if wait_ready { "房主开启全员准备后开局，准备状态已重置" }
+            else { "房主关闭全员准备限制，准备状态已重置" }, now);
+        self.last_active = Instant::now();
+        Ok(())
+    }
+
+    /// 离线超时仍保留原玩家的座位/凭证，仅把管理权交给在线好友。
+    pub fn transfer_offline_host(&mut self, now: u64) -> bool {
+        let expired = self.slot(&self.host).is_some_and(|p|
+            !p.online() && p.offline_since.is_some_and(|t| t.elapsed() >= HOST_TRANSFER_GRACE));
+        if !expired { return false; }
+        let Some(next) = self.players.iter().find(|p| p.online()).map(|p| p.id.clone()) else { return false };
+        self.host = next.clone();
+        self.push_log(format!("原房主长时间离线，房主自动移交给 @{next}"), now);
+        true
     }
 
     fn switch_options(&self, actor: &str) -> Vec<SwitchGameOption> {
-        if !self.can_switch_game(actor) {
+        if !self.can_manage_room(actor) {
             return Vec::new();
         }
         GameKind::ALL.iter().copied().filter(|g| *g != self.kind()).map(|game_kind| SwitchGameOption {
@@ -141,7 +209,7 @@ impl Room {
         if actor != self.host {
             return Err(GameError::new("not_host", "只有房主可以切换游戏"));
         }
-        if !self.can_switch_game(actor) {
+        if !self.can_manage_room(actor) {
             return Err(GameError::new("wrong_phase", "请等本局结束后再切换游戏"));
         }
         let old = self.kind();
@@ -386,6 +454,7 @@ impl Room {
             players: self.player_views(),
             readiness: self.readiness(),
             switch_games: self.switch_options(pid),
+            can_manage_room: self.can_manage_room(pid),
             game_kind: self.kind(),
             game,
             log: self.log.iter().cloned().collect(),
@@ -504,31 +573,18 @@ impl Room {
         self.players.iter().any(|p| p.online())
     }
 
-    /// 房主离开或正离线时，把房主移交给下一个在线玩家（找不到则给第一个玩家）。
+    /// 房主座位已离开时立即移交；短暂离线由定时清扫中的宽限期处理。
     pub fn ensure_host(&mut self, now_ms: u64) {
-        let host_ok = self.slot(&self.host).is_some();
-        let host_online = self.slot(&self.host).map(|s| s.online()).unwrap_or(false);
-        if host_ok && host_online {
-            return;
-        }
-        // 房主仍然存在但离线：只在没有在线成员时才换（避免掉线就丢房主）
-        if host_ok && self.has_online() {
-            return;
-        }
-        let next = self
-            .players
-            .iter()
-            .find(|p| p.online())
-            .or_else(|| self.players.first())
-            .map(|p| p.id.clone());
+        if self.slot(&self.host).is_some() { return; }
+        let next = self.players.iter().find(|p| p.online())
+            .or_else(|| self.players.first()).map(|p| p.id.clone());
         if let Some(next) = next {
-            if next != self.host {
-                let old = self.host.clone();
-                self.host = next.clone();
-                if !old.is_empty() {
-                    self.push_log(format!("房主变更为 @{next}"), now_ms);
-                }
+            let old = std::mem::replace(&mut self.host, next.clone());
+            if !old.is_empty() {
+                self.push_log(format!("房主变更为 @{next}"), now_ms);
             }
+        } else {
+            self.host.clear();
         }
     }
 }
@@ -554,6 +610,82 @@ mod tests {
             offline_since: None,
         };
         (slot, tx, rx)
+    }
+
+    #[test]
+    fn room_management_permissions_and_offline_seats() {
+        let mut room = Room::new("MANAGE".into(), Box::new(engine::tank::TankGame::new(5)));
+        let (a, _, _rx1) = seat("p1", 8);
+        let (b, _, _rx2) = seat("p2", 8);
+        let (c, _, _rx3) = seat("p3", 8);
+        room.players.extend([a, b, c]);
+        room.host = "p1".into();
+        room.set_ready("p1", true, 0).unwrap();
+        assert_eq!(room.set_ready_gate("p2", true, 1).unwrap_err().code, "not_host");
+        assert_eq!(room.transfer_host("p2", "p3", 1).unwrap_err().code, "not_host");
+        assert_eq!(room.remove_offline("p2", "p3", 1).unwrap_err().code, "not_host");
+        room.set_ready_gate("p1", true, 2).unwrap();
+        assert!(room.wait_ready);
+        assert_eq!(room.readiness().ready_count, 0);
+        assert_eq!(room.remove_offline("p1", "p2", 3).unwrap_err().code, "target_online");
+        room.slot_mut("p3").unwrap().conn = None;
+        assert_eq!(room.transfer_host("p1", "p3", 3).unwrap_err().code, "target_offline");
+        room.transfer_host("p1", "p2", 4).unwrap();
+        assert_eq!(room.host, "p2");
+        assert!(room.switch_options("p1").is_empty());
+        assert_eq!(room.remove_offline("p1", "p3", 5).unwrap_err().code, "not_host");
+        room.remove_offline("p2", "p3", 6).unwrap();
+        assert_eq!(room.seats(), vec!["p1", "p2"]);
+        assert_eq!(room.summary().online_players, 2);
+        room.set_ready_gate("p2", false, 7).unwrap();
+        let seats = room.seats();
+        room.game.handle(&seats, &"p2".into(), &"p2".into(), GameAction::Start, 8).unwrap();
+        assert_eq!(room.transfer_host("p2", "p1", 9).unwrap_err().code, "wrong_phase");
+        assert_eq!(room.remove_offline("p2", "p1", 9).unwrap_err().code, "wrong_phase");
+        assert_eq!(room.set_ready_gate("p2", true, 9).unwrap_err().code, "wrong_phase");
+    }
+
+    #[test]
+    fn host_offline_grace_preserves_seat_and_token() {
+        let mut room = Room::new("MANAGE".into(), Box::new(engine::undercover::Undercover::new(5)));
+        let (a, _, _rx1) = seat("p1", 8);
+        let (b, _, _rx2) = seat("p2", 8);
+        room.players.extend([a, b]);
+        room.host = "p1".into();
+        let p = room.slot_mut("p1").unwrap();
+        p.conn = None;
+        p.offline_since = Some(Instant::now());
+        assert!(!room.transfer_offline_host(0));
+        assert_eq!(room.host, "p1");
+        room.slot_mut("p1").unwrap().offline_since = Some(Instant::now() - HOST_TRANSFER_GRACE);
+        assert!(room.transfer_offline_host(1));
+        assert_eq!(room.host, "p2");
+        assert_eq!(room.players.len(), 2);
+        assert_eq!(room.slot("p1").unwrap().token, "tok-p1");
+        assert!(!room.transfer_offline_host(2));
+        assert!(room.log.iter().any(|l| l.text.contains("自动移交")));
+    }
+
+    #[test]
+    fn changing_gomoku_ready_rule_never_accidentally_starts() {
+        let mut room = Room::new("MANAGE".into(), Box::new(Gomoku::new()));
+        let (a, _, _rx1) = seat("p1", 8);
+        room.players.push(a);
+        room.host = "p1".into();
+        room.set_ready_gate("p1", true, 0).unwrap();
+        let (b, _, _rx2) = seat("p2", 8);
+        room.players.push(b);
+        let seats = room.seats();
+        room.game.on_seats_changed(&seats, 1);
+        assert_eq!(room.game.phase_label(), "waiting");
+        room.set_ready("p1", true, 2).unwrap();
+        room.set_ready_gate("p1", false, 3).unwrap();
+        assert_eq!(room.readiness().ready_count, 0);
+        assert_eq!(room.game.phase_label(), "waiting");
+        let GameView::Gomoku(g) = room.game.view_for(&seats, &"p1".into(), &"p1".into()) else { panic!() };
+        assert!(g.manual_start);
+        room.game.handle(&seats, &"p1".into(), &"p1".into(), GameAction::Start, 4).unwrap();
+        assert_eq!(room.game.phase_label(), "playing");
     }
 
     #[test]

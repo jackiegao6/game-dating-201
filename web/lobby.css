@@ -153,3 +153,12 @@
   .lobby .pick-btn, .lobby .btn { transition: none; }
   .lobby .pick-btn:hover { transform: none; }
 }
+
+.lobby .room-filter-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 9px; font-size: 12px; }
+.lobby .room-filter-row label { color: var(--ink); font-weight: 700; }
+.lobby #room-filter { min-height: 32px; min-width: 0; max-width: 100%; font-size: 12px; }
+.room-live-status { color: var(--moss); margin-left: auto; font-size: 11px; }
+.room-live-status::before { content: ''; display: inline-block; background: #70916b; border-radius: 50%; width: 7px; height: 7px; margin-right: 5px; }
+.room-seat-badge { font-size: 11px; padding: 2px 5px; border: 1px solid #b5bda9; border-radius: 6px 8px; color: var(--ink-muted); background: var(--paper-light); }
+.room-seat-badge.available { color: #315a38; background: #e1e9d5; }
+.room-seat-badge.full { color: #7e5140; background: #f4e0d5; }

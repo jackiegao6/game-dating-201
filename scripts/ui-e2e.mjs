@@ -1717,7 +1717,86 @@ async function testSwitchGameUi() {
   } finally { host.close(); guest?.close(); }
 }
 
+async function testRoomManagementUi() {
+  console.log('\n== Browser room management / live lobby ==');
+  const suffix = Date.now().toString(36).slice(-5);
+  const host = await Page.open(APP);
+  let guest, finder, locked, visitor;
+  try {
+    await host.wait("!!document.querySelector('#name-input')", 'manage home');
+    await resetToGuest(host,'clean management lobby');
+    await setInput(host,'#name-input','ManageH' + suffix);
+    await host.eval("document.querySelector('[data-create=tank]').click()");
+    await host.wait("document.querySelector('#manage-room') && !document.querySelector('#manage-room').hidden", 'management panel available');
+    const code = await host.eval(txt('#room-code'));
+    guest = await Page.open(APP + '/r/' + code);
+    await guest.wait("!!document.querySelector('#join-name')",'manage guest join');
+    await setInput(guest,'#join-name','ManageG' + suffix);
+    await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('#players .chip').length === 2",'both seats');
+    await guest.wait("document.querySelector('#manage-room')?.hidden",'guest has no manager');
+    ok(true,'only host sees management panel');
+    await host.eval("document.querySelector('#manage-room').open = true; document.querySelector('#manage-ready-gate').click()");
+    await host.wait("document.querySelector('#manage-ready-gate').checked && document.querySelector('#ready-hint').innerText.includes('全员') && document.querySelector('[data-tk-start]').disabled",'gate enforced');
+    await guest.wait("document.querySelector('#ready-hint').innerText.includes('全员')",'gate change syncs');
+    ok(true,'gate syncs and restricts start');
+    await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
+    ok(await host.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.querySelector('#manage-remove-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"),'320px management layout fits');
+    await host.eval("document.querySelector('#manage-transfer').selectedIndex = 1; document.querySelector('#manage-transfer').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#manage-transfer-btn').click()");
+    await host.wait("document.querySelector('#manage-room').hidden",'old owner panel hidden');
+    await guest.wait("!document.querySelector('#manage-room').hidden",'new owner panel shows');
+    ok(true,'room ownership controls transfer live');
+    host.close();
+    await guest.wait("document.querySelectorAll('.ready-tag.offline').length === 1",'old host offline');
+    await guest.eval("document.querySelector('#manage-room').open = true; document.querySelector('#manage-remove').selectedIndex = 1; document.querySelector('#manage-remove').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#manage-remove-btn').click()");
+    await guest.wait("document.querySelectorAll('#players .chip').length === 1",'offline seat released');
+    ok(true,'new owner releases offline seat');
+    // Finder starts before a second room exists. With focus restored, lobby
+    // discovers room changes automatically and preserves in-progress password.
+    finder = await Page.open(APP);
+    await finder.wait("!!document.querySelector('#room-filter')",'live room filter');
+    await resetToGuest(finder,'clean finder lobby');
+    await finder.wait("!!document.querySelector('.room-row[data-room=\\'" + code + "\\']')",'existing public tank listed');
+    locked = await Page.open(APP);
+    await locked.wait("!!document.querySelector('#name-input')",'locked lobby');
+    await setInput(locked,'#name-input','ManageLock' + suffix);
+    await setInput(locked,'#home-password','local-test-pass');
+    await locked.eval("document.querySelector('[data-create=undercover]').click()");
+    const lockCode = await locked.wait("(() => {const t=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(t||'')?t:''})()",'locked code');
+    await finder.send('Page.bringToFront');
+    await finder.wait("!!document.querySelector('.room-row[data-room=\\'" + lockCode + "\\']')",'auto discovers new locked room',12000);
+    ok(true,'lobby discovers new rooms without refresh button');
+    await setSelect(finder,'#room-filter','undercover');
+    await finder.wait("document.querySelectorAll('.room-row').length > 0 && [...document.querySelectorAll('.room-row')].every(r => r.dataset.gameKind === 'undercover')",'filter to undercover');
+    ok(true,'lobby game filter');
+    const pwSel = '.room-row[data-room="' + lockCode + '"] [data-pw]';
+    await setInput(finder,pwSel,'unfinished-pass');
+    await finder.eval("document.querySelector(" + JSON.stringify(pwSel) + ").focus()");
+    visitor = await Page.open(APP + '/r/' + lockCode);
+    await visitor.wait("!!document.querySelector('#join-name')",'visitor join');
+    await setInput(visitor,'#join-name','MVisitor' + suffix);
+    await setInput(visitor,'#join-password','local-test-pass');
+    await visitor.eval("document.querySelector('#join-go').click()");
+    await locked.wait("document.querySelectorAll('#players .chip').length === 2",'locked roster changed');
+    await finder.send('Page.bringToFront');
+    await finder.wait("document.querySelector('.room-row[data-room=\\'" + lockCode + "\\'] .rr-meta')?.innerText.includes('2/8')",'lobby polls updated count',12000);
+    ok(await finder.eval("document.querySelector(" + JSON.stringify(pwSel) + ").value === 'unfinished-pass' && document.activeElement === document.querySelector(" + JSON.stringify(pwSel) + ")"),'live update preserves password and focus');
+    await setSelect(finder,'#room-filter','tank');
+    await finder.wait("!!document.querySelector('.room-row[data-room=\\'" + code + "\\']') && [...document.querySelectorAll('.room-row')].every(r=>r.dataset.gameKind==='tank')",'filter to tank');
+    await setInput(finder,'#name-input','MFinder' + suffix);
+    await finder.eval("document.querySelector('#quick-join').click()");
+    await finder.wait("document.querySelector('.room')?.dataset.gameKind === 'tank' && location.pathname.endsWith('/" + code + "')",'quick join honors game filter');
+    ok(true,'quick join follows selected game');
+    ok(guest.errors.length === 0 && finder.errors.length === 0 && locked.errors.length === 0,'management and live lobby JS error free');
+  } finally { for (const p of [host,guest,finder,locked,visitor]) p?.close(); }
+}
+
 try {
+  await testRoomManagementUi();
+  if (process.env.UI_MANAGEMENT_ONLY === '1') {
+    console.log('Management UI checks passed: ' + passed);
+    process.exit(0);
+  }
   await testSwitchGameUi();
   if (process.env.UI_SWITCH_ONLY === '1') {
     console.log('Switch UI checks passed: ' + passed);

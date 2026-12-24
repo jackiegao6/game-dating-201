@@ -114,7 +114,10 @@ pub enum ClientMsg {
         token: Option<String>,
     },
     /// 拉取公开房间列表（无需先加入房间）。
-    ListRooms,
+    ListRooms {
+        #[serde(default)]
+        game: Option<GameKind>,
+    },
     /// 拉取最近战绩（无需先加入房间）。
     ListMatches,
     /// 拉取积分榜（全服累计积分前 N 名，无需先加入房间）。
@@ -135,6 +138,12 @@ pub enum ClientMsg {
     Ready { ready: bool },
     /// 房主在等待或结算期间切换游戏；from 防止过时的操作误切当前游戏。
     SwitchGame { from: GameKind, game: GameKind },
+    /// 等待/结算时房主可移交给在线玩家。
+    TransferHost { target: PlayerId },
+    /// 等待/结算时释放离线席位，不封禁该用户。
+    RemoveOffline { target: PlayerId },
+    /// 等待/结算时修改房间准备规则，变更时重新准备。
+    SetReadyGate { wait_ready: bool },
     /// 你画我猜：画手的高频绘制增量（不进全量快照广播）。
     Draw(DrawEvent),
     /// 房间聊天 / 你画我猜猜词。
@@ -258,7 +267,11 @@ pub enum ServerMsg {
     /// 坦克大战实时帧（约 30Hz），发给房间内所有在线连接（含观战/已淘汰）。
     TankTick { tick: TankTick },
     /// 公开房间列表（响应 `list_rooms`）。
-    RoomList { rooms: Vec<RoomSummary> },
+    RoomList {
+        rooms: Vec<RoomSummary>,
+        #[serde(default)]
+        game: Option<GameKind>,
+    },
     /// 一次性提示（toast），不进日志。
     Notice { text: String },
     Error { code: String, message: String },
@@ -331,7 +344,11 @@ pub struct RoomSummary {
     pub game_kind: GameKind,
     pub host: String,
     pub players: usize,
+    #[serde(default)]
+    pub online_players: usize,
     pub max_players: usize,
+    #[serde(default)]
+    pub readiness: ReadinessView,
     /// waiting（等人/等待开始）| playing（进行中）| ended（一局结束）
     pub phase: String,
     pub locked: bool,
@@ -371,6 +388,8 @@ pub struct RoomView {
     /// 非房主、对局进行中为空。人数超限的选项由客户端禁用，服务端仍检查。
     #[serde(default)]
     pub switch_games: Vec<SwitchGameOption>,
+    #[serde(default)]
+    pub can_manage_room: bool,
     pub game_kind: GameKind,
     pub game: GameView,
     /// 最近的事件日志（服务端截断到 40 条）。

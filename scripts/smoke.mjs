@@ -1664,7 +1664,94 @@ async function testSwitchGame() {
   } finally { a.close(); b.close(); }
 }
 
+async function testRoomManagement() {
+  console.log('\n== Room management and lobby filtering ==');
+  const stamp = Date.now().toString(36).slice(-5);
+  const host = new Client('manage-host'), b = new Client('manage-b'), c = new Client('manage-c'), finder = new Client('manage-finder');
+  const clients = [host,b,c,finder];
+  async function reject(cl, request, code) {
+    const mark = cl.msgs.length;
+    cl.send(request);
+    await cl.waitFor(m => m.type === 'error' && m.code === code && cl.msgs.indexOf(m) >= mark, code);
+    ok(true, 'management rejects ' + code);
+  }
+  try {
+    await Promise.all(clients.map(cl => cl.opened));
+    await host.create('tank','ManageH' + stamp);
+    await b.join(host.room,'ManageB' + stamp);
+    await c.join(host.room,'ManageC' + stamp);
+    await host.waitState(s => s.players.length === 3, 'three seats');
+    ok(host.state().can_manage_room && !b.state().can_manage_room, 'only host receives management permission');
+    await reject(b,{type:'set_ready_gate',wait_ready:true},'not_host');
+    await reject(b,{type:'transfer_host',target:c.playerId},'not_host');
+    await reject(b,{type:'remove_offline',target:c.playerId},'not_host');
+    host.send({type:'ready',ready:true});
+    await host.waitState(s => s.readiness.ready_count === 1,'ready before gate changes');
+    host.send({type:'set_ready_gate',wait_ready:true});
+    const gated = (await host.waitState(s => s.readiness.enforced,'gate enabled')).state;
+    ok(gated.readiness.ready_count === 0, 'changing gate resets readiness');
+    await reject(host,{type:'remove_offline',target:c.playerId},'target_online');
+    c.close(); await c.closed;
+    await host.waitState(s => s.players.some(p => p.id === c.playerId && !p.online),'third seat offline');
+    finder.send({type:'list_rooms',game:'tank'});
+    const list = await finder.waitFor(m => m.type === 'room_list' && m.game === 'tank','filtered tank rooms');
+    const listed = list.rooms.find(r => r.room === host.room);
+    ok(list.rooms.every(r => r.game_kind === 'tank') && listed.players === 3 && listed.online_players === 2, 'filtered lobby shows occupied and online counts');
+    ok(listed.readiness.enforced && listed.readiness.required === 3, 'lobby shows ready rule and occupied seats');
+    finder.send({type:'list_rooms',game:'gomoku'});
+    const other = await finder.waitFor(m => m.type === 'room_list' && m.game === 'gomoku','filtered gomoku rooms');
+    ok(!other.rooms.some(r => r.room === host.room), 'other game excludes tank room');
+    await reject(host,{type:'transfer_host',target:c.playerId},'target_offline');
+    host.send({type:'transfer_host',target:b.playerId});
+    const transferred = (await b.waitState(s => s.host === b.playerId && s.can_manage_room,'new host')).state;
+    await host.waitState(s => s.host === b.playerId && !s.can_manage_room,'old host loses controls');
+    ok(transferred.players.length === 3, 'transfer preserves seats');
+    await reject(host,{type:'set_ready_gate',wait_ready:false},'not_host');
+    b.send({type:'remove_offline',target:c.playerId});
+    const removed = (await b.waitState(s => s.players.length === 2,'offline seat released')).state;
+    ok(removed.players.every(p => p.id !== c.playerId) && removed.readiness.required === 2, 'offline seat removal unblocks readiness');
+    const rejoin = new Client('manage-rejoin'); clients.push(rejoin);
+    await rejoin.opened;
+    const w = await rejoin.join(host.room,'ManageC' + stamp,c.token);
+    ok(!w.resumed && w.player_id !== c.playerId, 'released player can rejoin as new seat');
+    rejoin.send({type:'leave'});
+    await b.waitState(s => s.players.length === 2,'guest leaves again');
+    b.send({type:'set_ready_gate',wait_ready:false});
+    await b.waitState(s => !s.readiness.enforced,'disable gate');
+    b.action({type:'start'});
+    await b.waitState(s => s.game.phase === 'playing','host starts');
+    await reject(b,{type:'set_ready_gate',wait_ready:true},'wrong_phase');
+    await reject(b,{type:'transfer_host',target:host.playerId},'wrong_phase');
+    await reject(b,{type:'remove_offline',target:host.playerId},'wrong_phase');
+  } finally { for (const cl of clients) cl.close(); }
+
+  // Test real cleanup loop, not just a direct method call. A disconnected host
+  // retains the seat/token, while management is handed off after the grace.
+  const a = new Client('grace-host'), next = new Client('grace-next');
+  let resumed;
+  try {
+    await Promise.all([a.opened,next.opened]);
+    await a.create('draw_guess','GraceA' + stamp);
+    await next.join(a.room,'GraceB' + stamp);
+    await next.waitState(s => s.players.length === 2,'grace seats');
+    a.close(); await a.closed;
+    const initial = (await next.waitState(s => s.players.some(p => p.id === a.playerId && !p.online),'original host offline')).state;
+    ok(initial.host === a.playerId, 'short disconnect preserves host during grace');
+    const takeover = (await next.waitState(s => s.host === next.playerId && s.can_manage_room,'automatic host handoff',25000)).state;
+    ok(takeover.players.length === 2, 'automatic handoff preserves offline seat');
+    resumed = new Client('grace-resumed'); await resumed.opened;
+    const w = await resumed.join(a.room,'GraceA' + stamp,a.token);
+    await resumed.waitState(s => s.host === next.playerId,'old host reconnected');
+    ok(w.resumed && w.player_id === a.playerId && !resumed.state().can_manage_room, 'old host can reconnect without reclaiming ownership');
+  } finally {a.close();next.close();resumed?.close();}
+}
+
 try {
+  await testRoomManagement();
+  if (process.env.MANAGEMENT_ONLY === '1') {
+    console.log('Room management checks passed: ' + passed);
+    process.exit(0);
+  }
   await testSwitchGame();
   if (process.env.SWITCH_ONLY === '1') {
     console.log('Switch checks passed: ' + passed);

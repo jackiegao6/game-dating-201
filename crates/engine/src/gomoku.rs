@@ -543,6 +543,10 @@ impl Game for Gomoku {
         logs
     }
 
+    fn require_manual_start(&mut self) {
+        self.set_auto_start(false);
+    }
+
     fn phase_label(&self) -> &'static str {
         match self.phase {
             GomokuPhase::Waiting => "waiting",

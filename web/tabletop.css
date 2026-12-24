@@ -407,3 +407,26 @@ body {
   .switch-game-strip label { display: flex; align-items: baseline; gap: 8px; }
   .switch-game-strip select { width: 100%; }
 }
+
+/* Collapsible room controls keep the mobile game board in focus. */
+.room .manage-room {
+  width: min(100%, 1450px); align-self: center; padding: 10px 14px;
+  background: var(--paper-light); border: 1.5px dashed var(--rule);
+  border-radius: 12px 15px 10px 13px;
+}
+.room .manage-room[hidden] { display: none; }
+.manage-room summary { color: var(--ink); font-weight: 750; font-size: 14px; cursor: pointer; }
+.manage-room summary .muted { font-weight: 400; font-size: 12px; padding-left: 5px; }
+.manage-content { display: grid; gap: 10px; padding-top: 12px; }
+.manage-ready { display: flex; align-items: flex-start; gap: 8px; cursor:pointer; }
+.manage-ready input { accent-color: var(--moss); margin-top: 3px; flex: none; }
+.manage-ready span { display: grid; gap: 2px; }
+.manage-ready small, .manage-content > small { font-size: 12px; color: var(--ink-muted); }
+.manage-action { display: grid; grid-template-columns: 85px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.manage-action label { font-size: 13px; font-weight: 650; }
+.manage-action select { min-width: 0; width: 100%; min-height: 36px; }
+@media (max-width: 520px) {
+  .room .manage-room { padding: 8px 10px; }
+  .manage-room summary .muted { display: none; }
+  .manage-action { grid-template-columns: 65px minmax(0, 1fr) auto; gap: 5px; }
+}

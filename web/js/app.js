@@ -32,6 +32,7 @@ const state = {
   game: null,
   gameKey: null,
   roomList: null,
+  roomFilter: '',
   joinFrom: 'home', // 'home' | 'join'：加入失败时回到哪个入口
 };
 
@@ -199,6 +200,11 @@ const conn = new Connection({
     updateConnBadge();
     if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = st !== 'open';
     if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell);
+    if (state.roomShell?.manageRoom && state.view) renderManagement(state.roomShell, state.view);
+    if (state.screen === 'home' && st !== 'open') {
+      const live = document.getElementById('rooms-live-status');
+      if (live) live.textContent = '连接中 · 等待同步';
+    }
   },
   onKicked: handleKicked,
   onOpen: () => {
@@ -228,7 +234,7 @@ const conn = new Connection({
     if (state.user?.token) conn.send({ type: 'login', token: state.user.token });
     // 首页每次连上就拉一次公开房间列表、积分榜与最近战绩
     if (state.screen === 'home') {
-      conn.send({ type: 'list_rooms' });
+      conn.send({ type: 'list_rooms', game: state.roomFilter || null });
       conn.send({ type: 'list_leaderboard' });
       conn.send({ type: 'list_matches' });
       if (state.playerPanel) conn.send({ type: 'list_player_matches', nickname: state.playerPanel.nickname });
@@ -359,12 +365,10 @@ function handleMessage(msg) {
       break;
     }
     case 'room_list': {
+      // 快速切换筛选时忽略上一个筛选的迟到响应。兼容旧服务器没有 game 字段的列表。
+      if (msg.game !== undefined && (msg.game || '') !== state.roomFilter) break;
       state.roomList = msg.rooms || [];
-      // 只更新首页的房间列表区域，避免整页重绘把输入框内容冲掉
-      if (state.screen === 'home') {
-        const box = document.getElementById('rooms-list');
-        if (box) box.innerHTML = roomsListHtml(state.roomList);
-      }
+      if (state.screen === 'home') renderRoomList();
       break;
     }
     case 'notice':
@@ -573,13 +577,13 @@ function quickJoin() {
   state.view = null;
   render();
   ensureLogin(name, (user) => {
-    sendOrQueue({ type: 'quick_join', name, user_token: user.token });
+    sendOrQueue({ type: 'quick_join', name, game: state.roomFilter || null, user_token: user.token });
   });
 }
 
 function requestRoomList() {
   if (conn.isOpen) {
-    conn.send({ type: 'list_rooms' });
+    conn.send({ type: 'list_rooms', game: state.roomFilter || null });
   } else {
     conn.ensureOpen();
   }
@@ -698,26 +702,62 @@ function phaseLabel(phase) {
   return '进行中';
 }
 
+function visibleRooms() {
+  return (state.roomList || []).filter(r => !state.roomFilter || r.game_kind === state.roomFilter);
+}
+
 function roomsListHtml(rooms) {
-  if (!rooms || rooms.length === 0) {
-    return `<div class="muted rooms-empty">暂时没有公开房间，建一个吧</div>`;
+  if (state.roomList === null) return '<div class="muted rooms-empty">同步房间中…</div>';
+  if (!rooms.length) return '<div class="muted rooms-empty">暂时没有' + (state.roomFilter ? esc(gameTitle(state.roomFilter)) : '公开') + '房间，建一个吧</div>';
+  return rooms.map(r => {
+    const count = Number(r.players) || 0;
+    const max = Number(r.max_players) || 0;
+    const spaces = Math.max(0, max - count);
+    const online = Number(r.online_players ?? count);
+    const active = r.phase === 'playing';
+    const spectate = active || (r.game_kind === 'gomoku' && count >= 2);
+    const seatText = spaces === 0 ? '已满' : spectate ? '剩 ' + spaces + ' 座位 · 可观战或候补'
+      : r.game_kind === 'gomoku' ? '剩 ' + Math.max(0, 2-count) + ' 对弈位'
+        : '剩 ' + spaces + ' 参战位';
+    const ready = r.readiness?.open && r.readiness?.enforced
+      ? '<span class="room-seat-badge">准备 ' + r.readiness.ready_count + '/' + r.readiness.required + '</span>' : '';
+    const pwInput = r.locked
+      ? '<input class="input small pw-input" type="password" maxlength="32" placeholder="房间密码" data-pw="' + esc(r.room) + '" aria-label="房间密码">'
+      : '';
+    return '<div class="room-row" data-room="' + esc(r.room) + '" data-game-kind="' + esc(r.game_kind) + '">' +
+      '<div class="rr-main"><strong>' + esc(gameTitle(r.game_kind)) + '</strong><span class="mono">' + esc(r.room) + '</span>' +
+      '<span class="muted rr-meta">房主 ' + esc(r.host || '—') + ' · ' + count + '/' + max + ' 人 · ' + online + ' 在线 · ' + phaseLabel(r.phase) + '</span>' +
+      '<span class="room-seat-badge ' + (spaces ? 'available' : 'full') + '">' + esc(seatText) + '</span>' + ready +
+      (r.locked ? '<span class="lock-tag">需密码</span>' : '') + '</div>' +
+      '<div class="rr-actions">' + pwInput + '<button class="btn small" type="button" data-join-room="' + esc(r.room) + '">' + (spaces ? '加入' : '进入/重连') + '</button></div></div>';
+  }).join('');
+}
+
+/** 自动刷新不能冲掉正在输入的房间密码、焦点或大厅滚动位置。 */
+function renderRoomList() {
+  const box = document.getElementById('rooms-list');
+  if (!box) return;
+  const rooms = visibleRooms();
+  const markup = roomsListHtml(rooms);
+  if (box.roomMarkup !== markup) {
+    const drafts = new Map([...box.querySelectorAll('[data-pw]')].map(el => [el.dataset.pw, el.value]));
+    const active = document.activeElement;
+    const focusKey = box.contains(active) ? active?.dataset?.pw : null;
+    const selection = focusKey ? [active.selectionStart, active.selectionEnd] : null;
+    const scroll = box.scrollTop;
+    box.innerHTML = markup;
+    box.roomMarkup = markup;
+    for (const el of box.querySelectorAll('[data-pw]')) {
+      if (drafts.has(el.dataset.pw)) el.value = drafts.get(el.dataset.pw);
+      if (focusKey === el.dataset.pw) {
+        el.focus({ preventScroll: true });
+        if (selection) el.setSelectionRange(...selection);
+      }
+    }
+    box.scrollTop = scroll;
   }
-  return rooms
-    .map((r) => {
-      const pwInput = r.locked
-        ? `<input class="input small pw-input" type="password" maxlength="32" placeholder="房间密码" data-pw="${esc(r.room)}">`
-        : '';
-      return `<div class="room-row" data-room="${esc(r.room)}">
-        <div class="rr-main">
-          <strong>${esc(gameTitle(r.game_kind))}</strong>
-          <span class="mono">${esc(r.room)}</span>
-          <span class="muted rr-meta">房主 ${esc(r.host || '—')} · ${r.players}/${r.max_players} 人 · ${phaseLabel(r.phase)}</span>
-          ${r.locked ? '<span class="lock-tag">需密码</span>' : ''}
-        </div>
-        <div class="rr-actions">${pwInput}<button class="btn small" type="button" data-join-room="${esc(r.room)}">加入</button></div>
-      </div>`;
-    })
-    .join('');
+  const status = document.getElementById('rooms-live-status');
+  if (status) status.textContent = state.roomList === null ? '正在同步' : rooms.length + ' 个房间 · 每 4 秒更新';
 }
 
 function renderHome() {
@@ -808,7 +848,12 @@ function renderHome() {
                 <button id="rooms-refresh" class="btn small ghost" type="button">刷新</button>
                 <button id="quick-join" class="btn small" type="button">快速加入</button>
               </div>
-              <div id="rooms-list" class="rooms-list">${roomsListHtml(state.roomList || [])}</div>
+              <div class="room-filter-row">
+                <label for="room-filter">游戏</label>
+                <select id="room-filter" aria-label="筛选房间游戏">${['', 'gomoku', 'draw_guess', 'tank', 'undercover'].map(g => '<option value="' + g + '"' + (g === state.roomFilter ? ' selected' : '') + '>' + (g ? gameTitle(g) : '全部游戏') + '</option>').join('')}</select>
+                <span id="rooms-live-status" class="room-live-status" aria-live="polite">正在同步</span>
+              </div>
+              <div id="rooms-list" class="rooms-list">${roomsListHtml(visibleRooms())}</div>
             </div>
 
             <div class="rooms-block leaderboard-block">
@@ -858,11 +903,15 @@ function renderHome() {
   });
   bindUserBar();
   document.getElementById('rooms-refresh').addEventListener('click', () => {
-    state.roomList = null;
-    const box = document.getElementById('rooms-list');
-    if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
     requestRoomList();
   });
+  document.getElementById('room-filter').addEventListener('change', (e) => {
+    state.roomFilter = e.target.value;
+    state.roomList = null;
+    renderRoomList();
+    requestRoomList();
+  });
+  renderRoomList();
   // 公开房间列表：点击行内「加入」（有锁的房间读同行密码框）
   const listBox = document.getElementById('rooms-list');
   listBox.addEventListener('click', (e) => {
@@ -973,6 +1022,15 @@ function buildRoomShell() {
         <button id="switch-game-btn" class="btn small" type="submit" disabled>切换游戏</button>
         <small id="switch-game-hint" class="muted" aria-live="polite"></small>
       </form>
+      <details id="manage-room" class="manage-room" hidden>
+        <summary>房主设置 <span class="muted">管理准备规则、房主和离线座位</span></summary>
+        <div class="manage-content">
+          <label class="manage-ready"><input id="manage-ready-gate" type="checkbox"><span><strong>全员准备后开局</strong><small>切换规则会重置当前准备状态，不会直接开局。</small></span></label>
+          <div class="manage-action"><label for="manage-transfer">移交房主</label><select id="manage-transfer"></select><button id="manage-transfer-btn" type="button" class="btn small" disabled>移交</button></div>
+          <div class="manage-action"><label for="manage-remove">离线座位</label><select id="manage-remove"></select><button id="manage-remove-btn" type="button" class="btn small" disabled>释放</button></div>
+          <small class="muted">仅等待或结算时可操作。释放离线座位不封禁好友，原房主长时间离线时管理权会自动移交。</small>
+        </div>
+      </details>
       <div class="room-main">
         <section class="stage" id="stage"></section>
         <aside class="side" aria-label="&#x623F;&#x95F4;&#x4EA4;&#x6D41;">
@@ -1009,6 +1067,13 @@ function buildRoomShell() {
     switchButton: document.getElementById('switch-game-btn'),
     switchHint: document.getElementById('switch-game-hint'),
     switchKey: '',
+    manageRoom: document.getElementById('manage-room'),
+    manageGate: document.getElementById('manage-ready-gate'),
+    manageTransfer: document.getElementById('manage-transfer'),
+    manageTransferButton: document.getElementById('manage-transfer-btn'),
+    manageRemove: document.getElementById('manage-remove'),
+    manageRemoveButton: document.getElementById('manage-remove-btn'),
+    manageKey: '',
     log: document.getElementById('log'),
     form: document.getElementById('chat-form'),
     input: document.getElementById('chat-input'),
@@ -1041,6 +1106,18 @@ function buildRoomShell() {
     const option = v?.switch_games?.find(x => x.game_kind === game);
     if (!option || v.players.length > option.max_players || shell.switchButton.disabled) return;
     ctx.send({ type: 'switch_game', from: v.game_kind, game });
+  });
+  shell.manageGate.addEventListener('change', () => {
+    if (state.view?.can_manage_room) ctx.send({ type:'set_ready_gate', wait_ready:shell.manageGate.checked });
+    shell.manageGate.checked = !!state.view?.readiness?.enforced;
+  });
+  shell.manageTransfer.addEventListener('change', () => updateManagementButtons(shell));
+  shell.manageRemove.addEventListener('change', () => updateManagementButtons(shell));
+  shell.manageTransferButton.addEventListener('click', () => {
+    if (!shell.manageTransferButton.disabled && state.view?.can_manage_room) ctx.send({ type:'transfer_host', target:shell.manageTransfer.value });
+  });
+  shell.manageRemoveButton.addEventListener('click', () => {
+    if (!shell.manageRemoveButton.disabled && state.view?.can_manage_room) ctx.send({ type:'remove_offline', target:shell.manageRemove.value });
   });
   shell.form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1201,7 +1278,9 @@ function renderReadiness(shell, v) {
   const eligible = typeof mine?.ready === 'boolean' && mine.online;
   shell.readySummary.textContent = '准备 ' + r.ready_count + ' / ' + r.required + ' 人';
   shell.readySummary.classList.toggle('all-ready', r.all_ready);
-  shell.readyHint.textContent = r.required < r.minimum
+  const hostAway = v.players.some(p => p.id === v.host && !p.online);
+  shell.readyHint.textContent = hostAway ? '房主离线，稍后自动移交'
+    : r.required < r.minimum
     ? '至少 ' + r.minimum + ' 人可开局'
     : r.enforced
       ? r.all_ready ? '全员已准备' : '等全员在线并准备后开局'
@@ -1252,6 +1331,42 @@ function renderSwitchGame(shell, v) {
   updateSwitchButton(shell);
 }
 
+function updateManagementButtons(shell) {
+  const v = state.view;
+  const enabled = state.status === 'open' && !!v?.can_manage_room;
+  const transfer = v?.players.find(p => p.id === shell.manageTransfer.value);
+  const remove = v?.players.find(p => p.id === shell.manageRemove.value);
+  shell.manageGate.disabled = !enabled;
+  shell.manageTransfer.disabled = !enabled || shell.manageTransfer.options.length < 2;
+  shell.manageRemove.disabled = !enabled || shell.manageRemove.options.length < 2;
+  shell.manageTransferButton.disabled = !enabled || !transfer?.online || transfer.id === v.host;
+  shell.manageRemoveButton.disabled = !enabled || !remove || remove.online || remove.id === v.host;
+}
+
+function renderManagement(shell, v) {
+  shell.manageRoom.hidden = !v.can_manage_room;
+  if (!v.can_manage_room) {
+    shell.manageRoom.open = false;
+    shell.manageKey = '';
+    return;
+  }
+  shell.manageGate.checked = !!v.readiness?.enforced;
+  const key = v.host + ':' + JSON.stringify(v.players.map(p => [p.id, p.name, p.online]));
+  if (key !== shell.manageKey) {
+    shell.manageKey = key;
+    const options = (el, players, empty) => {
+      const selected = el.value;
+      el.innerHTML = '<option value="">' + esc(players.length ? '请选择玩家' : empty) + '</option>' +
+        players.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
+      if (players.some(p => p.id === selected)) el.value = selected;
+    };
+    const others = v.players.filter(p => p.id !== v.host);
+    options(shell.manageTransfer, others.filter(p => p.online), '暂无其他在线玩家');
+    options(shell.manageRemove, others.filter(p => !p.online), '暂无离线座位');
+  }
+  updateManagementButtons(shell);
+}
+
 function renderRoom() {
   if (!state.roomShell) buildRoomShell();
   const shell = state.roomShell;
@@ -1269,6 +1384,7 @@ function renderRoom() {
   shell.players.innerHTML = buildPlayersHtml(v);
   renderReadiness(shell, v);
   renderSwitchGame(shell, v);
+  renderManagement(shell, v);
   updatePointsBadge(v);
   updateLog(shell, v);
 
@@ -1367,9 +1483,15 @@ function boot() {
   window.addEventListener('online', () => {
     if (state.screen === 'room' && state.session) conn.ensureOpen();
   });
+  const refreshVisibleLobby = () => {
+    if (!document.hidden && state.screen === 'home') requestRoomList();
+  };
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.screen === 'room' && state.session && state.status !== 'open') conn.ensureOpen();
+    refreshVisibleLobby();
   });
+  window.addEventListener('focus', refreshVisibleLobby);
+  setInterval(refreshVisibleLobby, 4000);
 }
 
 boot();

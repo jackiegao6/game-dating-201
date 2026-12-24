@@ -272,21 +272,24 @@ async fn handle_text(
             out.send(ServerMsg::PlayerMatches { nickname: clean, matches });
         }
 
-        ClientMsg::ListRooms => {
+        ClientMsg::ListRooms { game } => {
             let arcs = state.room_list().await;
             let mut rooms = Vec::new();
             for (_, arc) in arcs {
                 let r = arc.lock().await;
                 // 空房、以及全员离线（等待回收）的房间不展示，避免列表里出现"鬼房"
-                if r.players.is_empty() || !r.has_online() {
+                if r.players.is_empty() || !r.has_online() || game.is_some_and(|g| g != r.kind()) {
                     continue;
                 }
                 rooms.push(r.summary());
             }
-            // 人多的靠前，其次按房间码稳定排序
-            rooms.sort_by(|a, b| b.players.cmp(&a.players).then_with(|| a.room.cmp(&b.room)));
+            // 先展示还有座位、尚未开局的房间，再按在线人数与房间码排序。
+            rooms.sort_by(|a, b| (a.players >= a.max_players).cmp(&(b.players >= b.max_players))
+                .then_with(|| (a.phase == "playing").cmp(&(b.phase == "playing")))
+                .then_with(|| b.online_players.cmp(&a.online_players))
+                .then_with(|| a.room.cmp(&b.room)));
             rooms.truncate(60);
-            out.send(ServerMsg::RoomList { rooms });
+            out.send(ServerMsg::RoomList { rooms, game });
         }
 
         ClientMsg::QuickJoin { name, game, user_token } => {
@@ -316,7 +319,7 @@ async fn handle_text(
                 if r.players.len() >= r.game.kind().max_players() {
                     continue;
                 }
-                let pri = if r.game.phase_label() == "waiting" { 0u8 } else { 1u8 };
+                let pri = if r.game.phase_label() == "playing" { 1u8 } else { 0u8 };
                 candidates.push((pri, r.players.len(), code));
             }
             candidates.sort();
@@ -325,6 +328,35 @@ async fn handle_text(
                 return;
             };
             join_room(state, conn_id, out, session, code, name, None, None, user_token).await;
+        }
+
+        ClientMsg::TransferHost { ref target } | ClientMsg::RemoveOffline { ref target } => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let now = now_ms();
+            let mut r = arc.lock().await;
+            if !is_current_conn(&r, &pid, conn_id) { return; }
+            let result = if matches!(&msg, ClientMsg::TransferHost { .. }) {
+                r.transfer_host(&pid, target, now)
+            } else {
+                r.remove_offline(&pid, target, now)
+            };
+            match result {
+                Ok(()) => r.broadcast(now),
+                Err(e) => out.send(err(e.code, &e.message)),
+            }
+        }
+
+        ClientMsg::SetReadyGate { wait_ready } => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let now = now_ms();
+            let mut r = arc.lock().await;
+            if !is_current_conn(&r, &pid, conn_id) { return; }
+            match r.set_ready_gate(&pid, wait_ready, now) {
+                Ok(()) => r.broadcast(now),
+                Err(e) => out.send(err(e.code, &e.message)),
+            }
         }
 
         ClientMsg::SwitchGame { from, game } => {

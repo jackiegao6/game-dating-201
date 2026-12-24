@@ -126,6 +126,9 @@ pub trait Game: Send {
     /// 生成给 `actor` 的裁剪视图。
     fn view_for(&self, seats: &[PlayerId], host: &PlayerId, actor: &PlayerId) -> GameView;
 
+    /// 房间管理变更后不应意外自动开局（五子棋覆盖此方法）。
+    fn require_manual_start(&mut self) {}
+
     /// 房间列表用的阶段标签："waiting"（等人/等开局）| "playing" | "ended"（一局结束）。
     fn phase_label(&self) -> &'static str {
         "playing"

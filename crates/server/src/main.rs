@@ -163,6 +163,7 @@ async fn cleanup_loop(state: AppState) {
                 gc.push(id);
                 continue;
             }
+            changed |= r.transfer_offline_host(now);
             if changed {
                 r.broadcast(now);
             }

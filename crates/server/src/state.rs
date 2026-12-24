@@ -120,9 +120,6 @@ pub fn remove_player(room: &mut Room, pid: &str, now: u64) {
     // 玩家已经移出列表，这里直接写昵称，不用 @pid 占位（否则会渲染成「某位玩家」）
     room.push_log(format!("{} 离开了房间", slot.name), now);
     room.push_logs(logs, now);
-    if room.host == pid {
-        room.host.clear();
-    }
     room.ensure_host(now);
     // 五子棋/坦克在玩家离开时会立即判对手胜：马上结算（含离场者的参与积分与战绩）
     room.settle_if_needed(now);
