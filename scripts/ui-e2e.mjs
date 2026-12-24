@@ -110,8 +110,23 @@ async function checkThemeResult(page, selector, expectedColor, label) {
   if (process.env.UI_SCREENSHOT_DIR) {
     const { writeFile } = await import('node:fs/promises');
     const { join } = await import('node:path');
-    const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
-    await writeFile(join(process.env.UI_SCREENSHOT_DIR, `result-${label}.png`), Buffer.from(data, 'base64'));
+    // Background headless tabs may suspend painting. Activate the test tab and
+    // never allow an optional screenshot to stall the actual regression suite.
+    let timer;
+    try {
+      const { data } = await Promise.race([
+        (async () => {
+          await page.send('Page.bringToFront');
+          return page.send('Page.captureScreenshot', { format: 'png' });
+        })(),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('screenshot timed out')), 5000); }),
+      ]);
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR, `result-${label}.png`), Buffer.from(data, 'base64'));
+    } catch (error) {
+      console.warn(`  Screenshot skipped (${label}): ${error.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
