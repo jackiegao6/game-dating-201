@@ -273,7 +273,8 @@ const ctx = {
   serverNow: () => Date.now() - state.clockOffset,
   me: () => state.session?.playerId || '',
   view: () => state.view,
-  nameOf: (pid) => state.view?.players.find((p) => p.id === pid)?.name || '某玩家',
+  nameOf: (pid) => state.view?.players.find((p) => p.id === pid)?.name
+    || state.view?.replay_names?.find(p => p.player === pid)?.name || '某玩家',
 };
 
 // ---------------------------------------------------------------------------
@@ -1211,6 +1212,7 @@ function chatMode(v) {
       return { enabled: false, placeholder: `等待 ${g.speaker ? ctx.nameOf(g.speaker) : '下一位'} 描述…` };
     }
     if (g.phase === 'voting') {
+      if (!g.you_alive) return { enabled: false, placeholder: '出局或观战中，等待存活玩家投票…' };
       return {
         enabled: true,
         placeholder: g.blind_vote ? '讨论一下；盲投期间看不到别人的选择' : '讨论一下，投票点上面的投票按钮',

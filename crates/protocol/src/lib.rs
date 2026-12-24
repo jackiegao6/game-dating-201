@@ -230,6 +230,8 @@ pub enum GameAction {
     /// 谁是卧底：房主设置投票方式（`blind_vote = true` 先盲投，全部投完后在结算时统一亮票）。
     /// 仅等待开局或一局结束后可改，下一局生效。
     SetUndercoverRules { blind_vote: bool },
+    /// 谁是卧底：房主是否开启平票时一次加赛。
+    SetUndercoverRunoff { enabled: bool },
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +392,9 @@ pub struct RoomView {
     pub switch_games: Vec<SwitchGameOption>,
     #[serde(default)]
     pub can_manage_room: bool,
+    /// 本局结算时补全已离场玩家的昵称，进行中为空。
+    #[serde(default)]
+    pub replay_names: Vec<ReplayName>,
     pub game_kind: GameKind,
     pub game: GameView,
     /// 最近的事件日志（服务端截断到 40 条）。
@@ -671,6 +676,7 @@ pub const UNDERCOVER_REVEAL_MS: u64 = 6_000;
 pub const UNDERCOVER_DESCRIBE_MS: u64 = 25_000;
 /// 投票阶段时限（毫秒）。
 pub const UNDERCOVER_VOTE_MS: u64 = 25_000;
+pub const UNDERCOVER_RUNOFF_MS: u64 = 15_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -732,6 +738,8 @@ pub struct UnderVote {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnderVoteResult {
     pub round: u32,
+    #[serde(default)]
+    pub runoff: bool,
     /// 被淘汰的玩家；平票 / 无人投票时为 None。
     pub eliminated: Option<PlayerId>,
     /// 被淘汰者的身份（淘汰时公开）；未淘汰为 None。
@@ -756,6 +764,39 @@ pub struct UnderRoleView {
     pub role: UndercoverRole,
     /// 结束时是否仍存活（被淘汰或中途离开为 false）。
     pub alive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayName {
+    pub player: PlayerId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnderReplayRole {
+    pub player: PlayerId,
+    pub role: UndercoverRole,
+    pub alive: bool,
+    pub left: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnderRoundReplay {
+    pub round: u32,
+    pub descriptions: Vec<UnderDescription>,
+    pub skipped: Vec<PlayerId>,
+    pub attempts: Vec<UnderVoteResult>,
+    pub completed: bool,
+}
+
+/// 完整复盘只在本局结束后下发，不在游戏进行中泄露词或角色。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnderReplay {
+    pub civilian_word: String,
+    pub undercover_word: String,
+    pub roles: Vec<UnderReplayRole>,
+    pub rounds: Vec<UnderRoundReplay>,
+    pub omitted_rounds: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -793,6 +834,13 @@ pub struct UndercoverView {
     pub can_start: bool,
     /// 投票方式：false = 公开实时票型（默认），true = 盲投（全部投完再亮票）。
     pub blind_vote: bool,
+    #[serde(default)]
+    pub runoff_enabled: bool,
+    /// 加赛时仍可被选择的平票候选人（正常投票为空）。
+    #[serde(default)]
+    pub runoff_candidates: Vec<PlayerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<UnderReplay>,
     /// 本局卧底人数（进行中为实际人数；大厅里按当前人数预估：4–5 人 1 名，6–8 人 2 名）。
     pub undercover_count: u8,
     /// 获胜阵营（Finished 阶段）。

@@ -1406,6 +1406,11 @@ async function testUndercoverUi() {
   await host.wait(`document.querySelector('#uc-vote-mode').value === 'public' && document.querySelector('#log').innerText.includes('公开实时票型')`, '房主切回公开票型');
   await p2.wait(`document.querySelector('#uc-play').innerText.includes('公开实时票型')`, '非房主同步回公开票型');
 
+  await setSelect(host, '#uc-runoff-mode', 'on');
+  await host.wait("document.querySelector('#uc-runoff-mode').value === 'on' && document.querySelector('#log').innerText.includes('平票加赛')", 'host enables runoff');
+  await p2.wait("document.querySelector('#uc-play').innerText.includes('一次加赛')", 'guest sees runoff rule');
+  ok(true, 'runoff option synced to everyone');
+
   // 房主开局：先进入看词阶段（6 秒，不可发言），再开始第 1 轮描述；每人只拿到自己的词
   await host.eval(`document.querySelector('[data-uc-start]').click()`);
   const players = [
@@ -1471,9 +1476,16 @@ async function testUndercoverUi() {
   ok((await host.eval(`document.querySelector('#chat-input').disabled`)) === false, '投票阶段可讨论（输入框可用）');
 
   // 第 1 轮：全员投一名平民 → 平民出局，公开身份，进入第 2 轮
-  const civ0 = civPlayers[0];
+  const civ0 = civPlayers[0], civ1 = civPlayers[1];
+  const rest = players.filter(x => x.tag !== civ0.tag && x.tag !== civ1.tag);
   for (const pl of players) {
-    const targetName = pl.tag === civ0.tag ? players.find((x) => x.tag !== civ0.tag).name : civ0.name;
+    const targetName = pl.tag === civ0.tag || pl.tag === rest[0].tag ? civ1.name : civ0.name;
+    ok(await ucVote(pl.page, targetName), 'first tied vote: ' + pl.name);
+  }
+  for (const pl of players) await pl.page.wait("document.querySelector('#uc-phase').innerText.includes('平票加赛') && document.querySelectorAll('.uc-vote').length === 2", 'runoff candidates');
+  ok(await host.eval("document.querySelector('#uc-replay-panel').hidden && !document.querySelector('.uc-reveal-pair') && document.querySelectorAll('#uc-play .uc-desc-item').length === 4"), 'runoff retains descriptions without revealing both words');
+  for (const pl of players) {
+    const targetName = pl.tag === civ0.tag ? civ1.name : civ0.name;
     ok(await ucVote(pl.page, targetName), `${pl.name} 投票给 ${targetName}`);
   }
   await host.wait(`document.querySelector('#uc-banner').innerText.includes('第 2 轮') && !!document.querySelector('.uc-turn')`, '淘汰平民后进入第 2 轮');
@@ -1510,6 +1522,18 @@ async function testUndercoverUi() {
   ok((await host.eval(`!!document.querySelector('[data-uc-start]') && document.querySelector('[data-uc-start]').innerText.includes('再来一局')`)) === true, '房主有再来一局按钮');
   ok((await p2.eval(`!document.querySelector('[data-uc-start]')`)) === true, '非房主没有再来一局按钮');
 
+  const pairText = await host.eval("document.querySelector('.uc-reveal-pair')?.innerText || ''");
+  ok(pairText.includes(dw.find(w=>wc[w]===3)) && pairText.includes(ucWord), 'both words revealed at settlement');
+  ok(await host.eval("!document.querySelector('#uc-replay-panel').hidden && document.querySelectorAll('.uc-replay-round').length === 2 && document.querySelectorAll('.uc-replay-attempt').length === 3"), 'replay shows both rounds and three vote attempts');
+  await host.eval("document.querySelector('.uc-replay-round').open = true");
+  ok(await host.eval("document.querySelector('#uc-replay').innerText.includes('是一种常见的东西') && document.querySelector('#uc-replay').innerText.includes('加赛票型')"), 'replay shows first descriptions and runoff');
+  ok(await host.eval("!!document.querySelector('#uc-runoff-mode')"), 'host may configure runoff for next game on settlement');
+  await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
+  ok(await host.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.querySelector('.uc-reveal-pair').getBoundingClientRect().right <= document.documentElement.clientWidth"), 'replay and word reveal fit 320px');
+  await host.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await setSelect(host, '#uc-runoff-mode', 'off');
+  await host.wait("document.querySelector('#uc-runoff-mode').value === 'off' && document.querySelector('#log').innerText.includes('关闭平票加赛')", 'host disables runoff at settlement');
+
   // 积分组件按身份结算：平民 +30、卧底 +10
   for (const pl of players) {
     const expect = pl.tag === ucPlayer.tag ? 10 : 30;
@@ -1525,6 +1549,7 @@ async function testUndercoverUi() {
   await host.wait(`document.querySelector('#uc-phase').innerText.includes('轮到你描述')`, '新一局看词结束房主先描述', 12000);
   ok((await host.eval(`document.querySelector('#chat-input').placeholder.includes('轮到你描述')`)) === true, '新一局房主先描述');
   ok((await host.eval(`document.querySelectorAll('.uc-role-row').length`)) === 0, '新一局不显示上局身份揭晓');
+  ok(await host.eval("document.querySelector('#uc-replay-panel').hidden && !document.querySelector('.uc-reveal-pair')"), 'new match clears old replay and revealed words');
   ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('发言中'))`)) === true, '新一局玩家席重新标记发言中');
 
   for (const pl of players) {

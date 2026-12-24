@@ -18,6 +18,8 @@ use protocol::*;
 
 /// 词对文件：每行 `平民词|卧底词`，两个词都必须在 2–4 个汉字，且全文件不重复。
 const PAIRS_RAW: &str = include_str!("words_data/undercover_pairs.txt");
+/// 一局极端长时间平票时限制复盘快照大小（正常游戏均完整保留）。
+const MAX_REPLAY_ROUNDS: usize = 64;
 
 static PAIRS: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
     PAIRS_RAW
@@ -75,6 +77,16 @@ pub struct Undercover {
     last_vote: Option<UnderVoteResult>,
     /// 投票方式：false = 公开实时票型；true = 盲投（全部投完再亮票）。
     blind_vote: bool,
+    runoff_enabled: bool,
+    runoff_active: bool,
+    runoff_candidates: Vec<PlayerId>,
+    original_participants: Vec<PlayerId>,
+    skipped: Vec<PlayerId>,
+    attempts: Vec<UnderVoteResult>,
+    round_resolved: bool,
+    replay_rounds: Vec<UnderRoundReplay>,
+    omitted_rounds: u32,
+    finished_replay: Option<UnderReplay>,
     winner: Option<UndercoverTeam>,
     result_text: Option<String>,
     /// 词对使用记录：尽量不要连续两局抽到同一组词（全部用完后清空重来）。
@@ -100,6 +112,16 @@ impl Undercover {
             deadline_ms: 0,
             last_vote: None,
             blind_vote: false,
+            runoff_enabled: false,
+            runoff_active: false,
+            runoff_candidates: Vec::new(),
+            original_participants: Vec::new(),
+            skipped: Vec::new(),
+            attempts: Vec::new(),
+            round_resolved: false,
+            replay_rounds: Vec::new(),
+            omitted_rounds: 0,
+            finished_replay: None,
             winner: None,
             result_text: None,
             used_pairs: Vec::new(),
@@ -152,6 +174,15 @@ impl Undercover {
     fn start_game(&mut self, seats: &[PlayerId], now_ms: u64) -> Vec<String> {
         self.participants = seats.iter().take(UNDERCOVER_MAX_PLAYERS).cloned().collect();
         self.alive = self.participants.clone();
+        self.original_participants = self.participants.clone();
+        self.runoff_active = false;
+        self.runoff_candidates.clear();
+        self.skipped.clear();
+        self.attempts.clear();
+        self.round_resolved = false;
+        self.replay_rounds.clear();
+        self.omitted_rounds = 0;
+        self.finished_replay = None;
         let n = self.participants.len();
         let uc_count = planned_undercover_count(n) as usize;
         let idxs: Vec<usize> = (0..n).collect();
@@ -213,8 +244,52 @@ impl Undercover {
         )]
     }
 
+    fn record_vote(&mut self, result: UnderVoteResult) {
+        self.last_vote = Some(result.clone());
+        self.attempts.push(result);
+    }
+
+    fn archive_round(&mut self) {
+        if self.round == 0 || self.replay_rounds.last().is_some_and(|r| r.round == self.round) { return; }
+        if self.replay_rounds.len() >= MAX_REPLAY_ROUNDS {
+            self.replay_rounds.remove(0);
+            self.omitted_rounds = self.omitted_rounds.saturating_add(1);
+        }
+        self.replay_rounds.push(UnderRoundReplay {
+            round: self.round,
+            descriptions: self.descriptions.clone(),
+            skipped: self.skipped.clone(),
+            attempts: self.attempts.clone(),
+            completed: self.round_resolved,
+        });
+    }
+
+    fn finish_replay(&mut self) {
+        self.archive_round();
+        self.finished_replay = Some(UnderReplay {
+            civilian_word: self.civilian_word.clone(),
+            undercover_word: self.undercover_word.clone(),
+            roles: self.original_participants.iter().map(|p| UnderReplayRole {
+                player: p.clone(),
+                role: if self.undercovers.contains(p) { UndercoverRole::Undercover } else { UndercoverRole::Civilian },
+                alive: self.alive.contains(p),
+                left: !self.participants.contains(p),
+            }).collect(),
+            rounds: std::mem::take(&mut self.replay_rounds),
+            omitted_rounds: self.omitted_rounds,
+        });
+        self.runoff_active = false;
+        self.runoff_candidates.clear();
+    }
+
     fn begin_next_round(&mut self, now_ms: u64, logs: &mut Vec<String>) {
+        self.archive_round();
         self.round += 1;
+        self.skipped.clear();
+        self.attempts.clear();
+        self.round_resolved = false;
+        self.runoff_active = false;
+        self.runoff_candidates.clear();
         self.described.clear();
         self.descriptions.clear();
         self.votes.clear();
@@ -288,8 +363,10 @@ impl Undercover {
                 UndercoverRole::Civilian
             };
             self.alive.retain(|p| p != &target);
-            self.last_vote = Some(UnderVoteResult {
+            self.round_resolved = true;
+            self.record_vote(UnderVoteResult {
                 round,
+                runoff: self.runoff_active,
                 eliminated: Some(target.clone()),
                 role: Some(role),
                 tie: false,
@@ -310,13 +387,22 @@ impl Undercover {
                     top.iter().map(|p| format!("@{p}")).collect::<Vec<_>>().join("、")
                 )
             };
-            self.last_vote = Some(UnderVoteResult {
+            self.record_vote(UnderVoteResult {
                 round,
+                runoff: self.runoff_active,
                 eliminated: None,
                 role: None,
                 tie: true,
                 votes: final_votes,
             });
+            if self.runoff_enabled && !self.runoff_active && top.len() >= 2 {
+                self.runoff_active = true;
+                self.runoff_candidates = top;
+                self.deadline_ms = now_ms + UNDERCOVER_RUNOFF_MS;
+                logs.push(format!("投票结果：{why}，进入 15 秒平票加赛（只投平票候选人）"));
+                return;
+            }
+            self.round_resolved = true;
             logs.push(format!("投票结果：{why}，本轮无人淘汰"));
             if self.evaluate(now_ms, logs) {
                 return;
@@ -331,6 +417,7 @@ impl Undercover {
             return true;
         }
         if self.alive.is_empty() {
+            self.finish_replay();
             self.phase = UndercoverPhase::Finished;
             self.deadline_ms = 0;
             self.winner = None;
@@ -362,6 +449,7 @@ impl Undercover {
     }
 
     fn finish(&mut self, team: UndercoverTeam, reason: &str, logs: &mut Vec<String>) {
+        self.finish_replay();
         self.phase = UndercoverPhase::Finished;
         self.deadline_ms = 0;
         self.winner = Some(team);
@@ -417,6 +505,9 @@ impl Undercover {
         }
         if actor == target {
             return Err(GameError::new("self_vote", "不能投给自己"));
+        }
+        if self.runoff_active && !self.runoff_candidates.contains(target) {
+            return Err(GameError::new("runoff_target", "加赛只能投给平票候选人"));
         }
         // 投票过程不逐条写日志（票型 / 进度由视图展示）；只有改票本身保留一条，避免公开模式下误以为没改
         let changed = self.votes.iter().any(|v| &v.voter == actor);
@@ -554,6 +645,9 @@ impl Undercover {
             can_config,
             can_start,
             blind_vote: self.blind_vote,
+            runoff_enabled: self.runoff_enabled,
+            runoff_candidates: if in_voting && self.runoff_active { self.runoff_candidates.clone() } else { Vec::new() },
+            replay: if self.phase == UndercoverPhase::Finished { self.finished_replay.clone() } else { None },
             undercover_count,
             winner: self.winner,
             result_text: self.result_text.clone(),
@@ -619,6 +713,14 @@ impl Game for Undercover {
                     "房主设置投票方式：公开实时票型".to_string()
                 }])
             }
+            GameAction::SetUndercoverRunoff { enabled } => {
+                if actor != host { return Err(GameError::new("not_host", "只有房主可以修改规则")); }
+                if !matches!(self.phase, UndercoverPhase::Lobby | UndercoverPhase::Finished) {
+                    return Err(GameError::new("wrong_phase", "游戏进行中，下一局开始前再改规则"));
+                }
+                self.runoff_enabled = enabled;
+                Ok(vec![if enabled { "房主开启平票加赛（15 秒，仅一次）" } else { "房主关闭平票加赛（平票无人淘汰）" }.to_string()])
+            }
             _ => Err(GameError::new("wrong_game", "谁是卧底不支持该动作")),
         }
     }
@@ -638,6 +740,7 @@ impl Game for Undercover {
                     return logs;
                 };
                 self.described.push(sp.clone());
+                self.skipped.push(sp.clone());
                 logs.push(format!("@{sp} 描述超时，跳过"));
                 if self.all_described() {
                     logs.extend(self.enter_voting(now_ms));
@@ -681,6 +784,7 @@ impl Game for Undercover {
             self.alive.retain(|p| p != player);
             self.described.retain(|p| p != player);
             self.votes.retain(|v| &v.voter != player && &v.target != player);
+            self.runoff_candidates.retain(|p| p != player);
             self.words.remove(player);
             logs.push(format!("@{player} 离开了游戏（退出本局）"));
             if self.evaluate(now_ms, &mut logs) {
@@ -698,7 +802,11 @@ impl Game for Undercover {
                     }
                 }
                 UndercoverPhase::Voting => {
-                    if self
+                    if self.runoff_active && self.runoff_candidates.len() < 2 {
+                        self.votes.clear();
+                        logs.push("加赛候选人不足，本轮无人淘汰".to_string());
+                        self.tally_votes(now_ms, &mut logs);
+                    } else if self
                         .alive
                         .iter()
                         .all(|p| self.votes.iter().any(|v| &v.voter == p))
@@ -750,6 +858,9 @@ impl Game for Undercover {
                     return Err(GameError::new("not_your_turn", "还没轮到你描述"));
                 }
                 self.submit_description(actor, text, now_ms)
+            }
+            UndercoverPhase::Voting if !self.alive.contains(actor) => {
+                Err(GameError::new("not_alive", "观战或出局玩家不能参与本轮讨论"))
             }
             _ => {
                 let clean: String = text
@@ -1128,6 +1239,117 @@ mod tests {
         }
         // 结束时所有人身份公开
         assert_eq!(view(&g, &four, "p2").roles.len(), 4);
+    }
+
+    #[test]
+    fn runoff_and_replay_are_private_until_finished() {
+        let four = seats(4);
+        let mut g = Undercover::new(7);
+        assert_eq!(g.handle(&four, &pid(1), &pid(2), GameAction::SetUndercoverRunoff { enabled: true }, T0).unwrap_err().code, "not_host");
+        g.handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRunoff { enabled: true }, T0).unwrap();
+        g.handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRules { blind_vote: true }, T0).unwrap();
+        g.handle(&four, &pid(1), &pid(1), GameAction::Start, T0).unwrap();
+        let uc = g.undercovers[0].clone();
+        let civ = four.iter().find(|p| **p != uc).unwrap().clone();
+        let others: Vec<_> = four.iter().filter(|p| **p != uc && **p != civ).cloned().collect();
+        assert!(view(&g, &four, "p1").replay.is_none());
+        assert_eq!(g.handle(&four, &pid(1), &pid(1), GameAction::SetUndercoverRunoff { enabled: false }, T0).unwrap_err().code, "wrong_phase");
+        g.tick(&four, T0 + UNDERCOVER_REVEAL_MS);
+        describe_all(&mut g, &four, T0 + 8_000);
+        for (actor,target) in [(&uc,&civ),(&civ,&uc),(&others[0],&uc),(&others[1],&civ)] {
+            g.handle(&four, &pid(1), actor, GameAction::Vote { target: target.clone() }, T0 + 9_000).unwrap();
+        }
+        let v = view(&g, &four, "p1");
+        assert_eq!(v.round, 1);
+        assert_eq!(v.phase, UndercoverPhase::Voting);
+        assert_eq!(v.runoff_candidates.len(), 2);
+        assert!(v.runoff_candidates.contains(&uc) && v.runoff_candidates.contains(&civ));
+        assert_eq!(v.deadline_ms, T0 + 9_000 + UNDERCOVER_RUNOFF_MS);
+        assert_eq!(v.round_descriptions.len(), 4);
+        assert_eq!(v.last_vote.as_ref().unwrap().votes.len(), 4);
+        assert!(!v.last_vote.unwrap().runoff);
+        assert!(v.replay.is_none());
+        assert_eq!(g.handle(&four, &pid(1), &uc, GameAction::Vote { target: others[0].clone() }, T0 + 9_100).unwrap_err().code, "runoff_target");
+        assert_eq!(g.guess(&pid(9), "观战者不应讨论", T0 + 9_100).unwrap_err().code, "not_alive");
+        for actor in &four {
+            let target = if *actor == uc { civ.clone() } else { uc.clone() };
+            g.handle(&four, &pid(1), actor, GameAction::Vote { target }, T0 + 9_200).unwrap();
+        }
+        assert_eq!(g.phase(), UndercoverPhase::Finished);
+        let replay = view(&g, &four, "p9").replay.unwrap();
+        assert_ne!(replay.civilian_word, replay.undercover_word);
+        assert_eq!(replay.roles.len(), 4);
+        assert_eq!(replay.rounds.len(), 1);
+        assert_eq!(replay.rounds[0].descriptions.len(), 4);
+        assert_eq!(replay.rounds[0].attempts.len(), 2);
+        assert!(replay.rounds[0].completed);
+        assert!(replay.rounds[0].attempts[1].runoff);
+        assert_eq!(replay.rounds[0].attempts[1].eliminated.as_ref(), Some(&uc));
+        g.handle(&four, &pid(1), &pid(1), GameAction::Start, T0 + 10_000).unwrap();
+        assert!(view(&g, &four, "p1").replay.is_none());
+        assert!(view(&g, &four, "p1").runoff_enabled);
+    }
+
+    #[test]
+    fn runoff_only_once_and_timeout_advances_round() {
+        let (mut g, four) = started(4);
+        g.runoff_enabled = true;
+        describe_all(&mut g, &four, T0 + 8_000);
+        for (actor,target) in [(1,3),(2,3),(3,1),(4,1)] {
+            g.handle(&four, &pid(1), &pid(actor), GameAction::Vote { target: pid(target) }, T0+9_000).unwrap();
+        }
+        assert!(g.runoff_active);
+        g.tick(&four, T0 + 9_000 + UNDERCOVER_RUNOFF_MS);
+        assert_eq!(g.round, 2);
+        assert_eq!(g.alive.len(), 4);
+        assert!(!g.runoff_active);
+        assert!(g.last_vote.as_ref().unwrap().runoff && g.last_vote.as_ref().unwrap().tie);
+        assert_eq!(g.replay_rounds[0].attempts.len(), 2);
+        // 再次无人投票不触发加赛。
+        describe_all(&mut g, &four, T0 + 30_000);
+        g.tick(&four, T0 + 30_000 + UNDERCOVER_VOTE_MS);
+        assert_eq!(g.round, 3);
+        assert!(!g.runoff_active);
+    }
+
+    #[test]
+    fn a_second_tie_cannot_start_another_runoff() {
+        let (mut g, four) = started(4);
+        g.runoff_enabled = true;
+        describe_all(&mut g, &four, T0 + 8_000);
+        for (actor, target) in [(1,3),(2,3),(3,1),(4,1)] {
+            g.handle(&four, &pid(1), &pid(actor), GameAction::Vote { target: pid(target) }, T0+9_000).unwrap();
+        }
+        assert!(g.runoff_active);
+        for (actor, target) in [(1,3),(2,3),(3,1),(4,1)] {
+            g.handle(&four, &pid(1), &pid(actor), GameAction::Vote { target: pid(target) }, T0+10_000).unwrap();
+        }
+        assert_eq!(g.phase, UndercoverPhase::Describe);
+        assert_eq!(g.round, 2);
+        assert_eq!(g.alive.len(), 4);
+        assert_eq!(g.replay_rounds[0].attempts.len(), 2);
+        assert!(g.replay_rounds[0].attempts[1].runoff && g.replay_rounds[0].attempts[1].tie);
+        assert!(!g.runoff_active);
+    }
+
+    #[test]
+    fn replay_preserves_departed_roles_and_incomplete_round() {
+        let (mut g, four) = started(4);
+        let uc = g.undercovers[0].clone();
+        let civ = four.iter().find(|p| **p != uc).unwrap().clone();
+        describe_all(&mut g, &four, T0 + 8_000);
+        vote_all(&mut g, &four, &civ, T0 + 9_000);
+        assert_eq!(g.round, 2);
+        g.on_player_removed(&four, &uc, T0 + 10_000);
+        let replay = view(&g, &four, "p9").replay.unwrap();
+        assert_eq!(replay.rounds.len(), 2);
+        assert!(replay.rounds[0].completed && !replay.rounds[1].completed);
+        assert_eq!(replay.rounds[0].descriptions.len(), 4);
+        assert!(replay.roles.iter().any(|r| r.player == uc && r.left && r.role == UndercoverRole::Undercover));
+        let remaining = four.iter().find(|p| **p != uc && **p != civ).unwrap();
+        g.on_player_removed(&four, remaining, T0 + 11_000);
+        let replay2 = view(&g, &four, "p9").replay.unwrap();
+        assert!(replay2.roles.iter().any(|r| r.player == *remaining && !r.left), "事后离场不能修改复盘");
     }
 
     #[test]

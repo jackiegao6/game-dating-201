@@ -430,3 +430,16 @@ body {
   .manage-room summary .muted { display: none; }
   .manage-action { grid-template-columns: 65px minmax(0, 1fr) auto; gap: 5px; }
 }
+
+/* Undercover end-of-match: reveal both word cards and replay the paper trail. */
+.uc-reveal-pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; margin-top: 10px; }
+.uc-reveal-pair > div { display: grid; gap: 5px; justify-items: center; padding: 12px 8px; border: 1.5px solid var(--rule); border-radius: 12px 15px; background: var(--leaf); }
+.uc-reveal-pair > div:last-child { background: var(--lavender); }
+.uc-reveal-pair small { color: var(--ink-muted); font-size: 12px; }
+.uc-reveal-pair strong { color: var(--ink); font-size: clamp(20px,4vw,30px); word-break: break-all; }
+.uc-replay-round { border: 1px dashed var(--rule); background: var(--paper-light); border-radius: 9px 12px; margin-top: 8px; }
+.uc-replay-round summary { cursor: pointer; padding: 9px; font-weight: 700; color: var(--ink); }
+.uc-replay-round summary small { color: var(--ink-muted); font-weight: 400; margin-left: 5px; }
+.uc-replay-detail { display: grid; gap: 6px; padding: 0 10px 10px; min-width: 0; }
+.uc-replay-attempt { padding-top: 7px; border-top: 1px dashed var(--rule-light); font-size: 13px; }
+.uc-replay-attempt .uc-vote-list { margin-top: 4px; }

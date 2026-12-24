@@ -604,6 +604,7 @@ fn action_name(a: &GameAction) -> &'static str {
         GameAction::SetTankRules { .. } => "set_tank_rules",
         GameAction::Vote { .. } => "vote",
         GameAction::SetUndercoverRules { .. } => "set_undercover_rules",
+        GameAction::SetUndercoverRunoff { .. } => "set_undercover_runoff",
     }
 }
 

@@ -406,8 +406,10 @@ async fn handle_text(
                 out.send(err("players_not_ready", "请等全部参与玩家在线且准备后再开始"));
                 return;
             }
+            let capture_replay = matches!(&action, GameAction::Start) && r.kind() == GameKind::Undercover;
             match r.game.handle(&seats, &host, &pid, action, now) {
                 Ok(logs) => {
+                    if capture_replay { r.capture_replay_names(); }
                     if r.game.phase_label() == "playing" { r.clear_ready(); }
                     r.push_logs(logs, now);
                     r.broadcast(now);

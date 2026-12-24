@@ -1746,7 +1746,80 @@ async function testRoomManagement() {
   } finally {a.close();next.close();resumed?.close();}
 }
 
+async function testUndercoverRunoffReplay() {
+  console.log('\n== Undercover blind runoff and final replay ==');
+  const stamp = Date.now().toString(36).slice(-5);
+  const clients = Array.from({length:5},(_,i)=>new Client('replay-'+i));
+  const [a,b,c,d,spectator] = clients;
+  const participants = clients.slice(0,4);
+  try {
+    await Promise.all(clients.map(c=>c.opened));
+    await a.create('undercover','ReplayA'+stamp);
+    for (let i=1;i<4;i++) await clients[i].join(a.room,'Replay'+i+stamp);
+    await a.waitState(s=>s.players.length===4,'4 players');
+    b.action({type:'set_undercover_runoff',enabled:true});
+    await b.waitFor(m=>m.type==='error' && m.code==='not_host','guest cannot set runoff');
+    a.action({type:'set_undercover_runoff',enabled:true});
+    await b.waitState(s=>s.game.runoff_enabled,'runoff settings synced');
+    a.action({type:'set_undercover_rules',blind_vote:true});
+    await a.waitState(s=>s.game.blind_vote,'blind configured');
+    a.action({type:'start'});
+    const words = new Map();
+    for (const cl of participants) {
+      const v = (await cl.waitState(s=>s.game.phase==='reveal','word')).state;
+      words.set(cl,v.game.your_word);
+      ok(!v.game.replay && v.replay_names.length===0,'no replay or roster archive during game');
+    }
+    await spectator.join(a.room,'ReplaySpec'+stamp);
+    const spec = (await spectator.waitState(s=>s.game.phase==='reveal','spectator reveal')).state;
+    ok(!spec.game.your_word && !spec.game.replay,'spectator cannot see words or replay');
+    const uc = participants.find(cl=>participants.filter(x=>words.get(x)===words.get(cl)).length===1);
+    const civ = participants.find(cl=>cl!==uc);
+    const others = participants.filter(cl=>cl!==uc && cl!==civ);
+    for (let i=0;i<participants.length;i++) {
+      const cl = participants[i];
+      await cl.waitState(s=>s.game.phase==='describe'&&s.game.speaker===cl.playerId,'describe');
+      cl.send({type:'guess',text:'Replay description '+i});
+    }
+    await a.waitState(s=>s.game.phase==='voting','first vote');
+    for(const [cl,target] of [[uc,civ],[civ,uc],[others[0],uc],[others[1],civ]]) cl.action({type:'vote',target:target.playerId});
+    const v = (await a.waitState(s=>s.game.runoff_candidates.length===2,'runoff')).state;
+    ok(v.game.round===1 && v.game.phase==='voting' && v.game.last_vote.votes.length===4 && v.game.round_descriptions.length===4,'first tie keeps round, shows first tally and keeps descriptions');
+    ok(!v.game.replay && v.game.votes.length===0,'runoff begins blind, replay still secret');
+    uc.action({type:'vote',target:others[0].playerId});
+    await uc.waitFor(m=>m.type==='error'&&m.code==='runoff_target','outside candidates rejected');
+    ok(true,'runoff accepts only tied targets');
+    spectator.send({type:'guess',text:'spectator secret'});
+    await spectator.waitFor(m=>m.type==='error'&&m.code==='not_alive','spectator cannot discuss');
+    ok(true,'spectator cannot influence voting chat');
+    civ.action({type:'vote',target:uc.playerId});
+    const privateView = (await others[0].waitState(s=>s.game.voted_count===1,'one runoff vote')).state;
+    ok(privateView.game.votes.length===0 && !privateView.game.replay,'blind runoff hides votes from other players');
+    for(const cl of participants.filter(cl=>cl!==civ)) cl.action({type:'vote',target:(cl===uc?civ:uc).playerId});
+    const fin = (await a.waitState(s=>s.game.phase==='finished','runoff finished')).state;
+    const rp = fin.game.replay;
+    ok(rp.civilian_word===words.get(civ) && rp.undercover_word===words.get(uc),'both words revealed only at finish');
+    ok(rp.rounds.length===1 && rp.rounds[0].descriptions.length===4 && rp.rounds[0].attempts.length===2,'replay includes descriptions and both tallies');
+    ok(rp.rounds[0].attempts[1].runoff && rp.rounds[0].attempts[1].eliminated===uc.playerId,'runoff result recorded');
+    const spectatorEnd = (await spectator.waitState(s=>s.game.phase==='finished','spectator replay')).state;
+    ok(spectatorEnd.game.replay.undercover_word===rp.undercover_word && fin.replay_names.length===4,'finished replay accessible to observers with original names');
+    // Player leaving after completion does not erase their replay name or role.
+    const leaving = participants.find(cl=>cl!==a);
+    leaving.send({type:'leave'});
+    const after = (await a.waitState(s=>s.players.length===4,'player leaves after game')).state;
+    ok(after.replay_names.some(n=>n.player===leaving.playerId) && after.game.replay.roles.some(r=>r.player===leaving.playerId && !r.left),'finished replay survives departed seat');
+    a.action({type:'start'});
+    const next = (await a.waitState(s=>s.game.phase==='reveal','next game')).state;
+    ok(!next.game.replay && next.replay_names.length===0 && next.game.runoff_enabled,'new game clears old replay and keeps rules');
+  } finally {for(const c of clients)c.close();}
+}
+
 try {
+  await testUndercoverRunoffReplay();
+  if (process.env.REPLAY_ONLY==='1') {
+    console.log('Replay checks passed: '+passed);
+    process.exit(0);
+  }
   await testRoomManagement();
   if (process.env.MANAGEMENT_ONLY === '1') {
     console.log('Room management checks passed: ' + passed);

@@ -80,6 +80,8 @@ pub struct Room {
     pub store: Option<Arc<Store>>,
     /// 最近被移出房间的玩家（最多 8 个），供结算时补全昵称/用户。
     pub recent_removed: Vec<RemovedPlayer>,
+    /// 谁是卧底开局的公开昵称快照，结算后用于离场玩家复盘。
+    replay_names: Vec<ReplayName>,
 }
 
 const MAX_LOG: usize = 40;
@@ -100,6 +102,7 @@ impl Room {
             password: None,
             store: None,
             recent_removed: Vec::new(),
+            replay_names: Vec::new(),
         }
     }
 
@@ -227,6 +230,7 @@ impl Room {
         self.settle_if_needed(now);
         self.game = replacement;
         self.recent_removed.clear();
+        self.replay_names.clear();
         self.clear_ready();
         for p in &mut self.players {
             if let Some(conn) = &mut p.conn {
@@ -410,6 +414,10 @@ impl Room {
         self.recent_removed.clear();
     }
 
+    pub fn capture_replay_names(&mut self) {
+        self.replay_names = self.players.iter().map(|p| ReplayName { player: p.id.clone(), name: p.name.clone() }).collect();
+    }
+
     pub fn name_of(&self, id: &str) -> Option<&str> {
         self.players.iter().find(|p| p.id == id).map(|p| p.name.as_str())
     }
@@ -455,6 +463,9 @@ impl Room {
             readiness: self.readiness(),
             switch_games: self.switch_options(pid),
             can_manage_room: self.can_manage_room(pid),
+            replay_names: if self.kind() == GameKind::Undercover && self.game.phase_label() == "ended" {
+                self.replay_names.clone()
+            } else { Vec::new() },
             game_kind: self.kind(),
             game,
             log: self.log.iter().cloned().collect(),
