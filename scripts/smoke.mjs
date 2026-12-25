@@ -887,6 +887,9 @@ async function testTank() {
   const specTick = await p3.waitFor((m) => m.type === 'tank_tick', '观战者也收到实时帧');
   ok(specTick.tick.tanks.length === 2, '观战者实时帧只含参战坦克');
   p3.send({ type: 'leave' });
+  // Wait for the authoritative roster before another connection leaves;
+  // otherwise the finished snapshot can still contain the spectator.
+  await host.waitState(s => s.players.every(p => p.id !== p3.playerId), '观战者已退出');
   p3.close();
 
   // 乙离开 → 只剩房主一辆存活 → 判房主获胜并停发实时帧
@@ -1680,7 +1683,7 @@ async function testSwitchGame() {
   } finally { a.close(); b.close(); }
 }
 
-async function testRoomManagement() {
+async function testRoomManagement({waitForHandoff=true}={}) {
   console.log('\n== Room management and lobby filtering ==');
   const stamp = Date.now().toString(36).slice(-5);
   const host = new Client('manage-host'), b = new Client('manage-b'), c = new Client('manage-c'), finder = new Client('manage-finder');
@@ -1763,6 +1766,7 @@ async function testRoomManagement() {
     const earlyWelcome = await early.join(a.room,'GraceA' + stamp,a.token);
     await next.waitState(s=>s.host===a.playerId && s.players.some(p=>p.id===a.playerId && p.online),'host reconnects within grace');
     ok(earlyWelcome.resumed && earlyWelcome.player_id===a.playerId,'early reconnect retains original host');
+    if (!waitForHandoff) return; // 精简分发回归无需等待自动移交计时。
     early.close(); await early.closed;
     await next.waitState(s=>s.players.some(p=>p.id===a.playerId && !p.online),'host disconnected again');
     await sleep(16000);
@@ -1900,6 +1904,18 @@ async function testAccountPin(){
 }
 
 try {
+  if(process.env.WS_HANDLERS_ONLY==='1'){
+    await testRoomsAndPassword();
+    await testAccountPin();
+    await testRoomManagement({waitForHandoff:false});
+    await testSwitchGame();
+    await testDrawGuess();
+    await testTank();
+    await testUsersMatches();
+    await testErrors();
+    console.log('Validated '+checkedServerMessages+' real ServerMsg frames against Rust contract');
+    console.log('WebSocket handler checks passed: '+passed);process.exit(0);
+  }
   await testAccountPin();
   if(process.env.PIN_ONLY==='1'){console.log('PIN checks passed: '+passed);process.exit(0);}
   await testUndercoverRunoffReplay();
