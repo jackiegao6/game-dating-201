@@ -1,3 +1,4 @@
+import { validateServerMessage } from '../web/js/wire-contract.js';
 // 端到端冒烟测试：对真实运行中的 party-server 跑一遍
 //   五子棋：建房 → 加入 → 落子 → 断线 → 凭 token 重连恢复 → 五连判胜 → 再来一局换色
 //   你画我猜：3 人开局 → 选词 → 画笔同步 → 猜错/猜中计分 → 公布答案
@@ -14,6 +15,7 @@ const BASE = process.env.BASE_URL || 'http://127.0.0.1:3000';
 const WS_URL = BASE.replace(/^http/, 'ws') + '/ws';
 
 let passed = 0;
+let checkedServerMessages = 0;
 function ok(cond, label) {
   if (cond) {
     passed++;
@@ -37,6 +39,9 @@ class Client {
     this.ws.addEventListener('message', (ev) => {
       let m;
       try { m = JSON.parse(ev.data); } catch { return; }
+      const contractError=validateServerMessage(m,{strict:true});
+      if(contractError)throw new Error(this.tag+': ServerMsg contract mismatch: '+contractError);
+      checkedServerMessages++;
       this.msgs.push(m);
       this.pump();
     });
@@ -1874,6 +1879,7 @@ try {
   await testKickOtherTab();
   await testUndercover();
   await testErrors();
+  console.log("Validated "+checkedServerMessages+" real ServerMsg frames against Rust contract");
   console.log(`\n全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

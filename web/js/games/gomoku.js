@@ -1,6 +1,6 @@
+import { GOMOKU_SIZE as SIZE } from "../protocol.generated.js";
 // 五子棋棋盘渲染与交互。棋盘状态完全来自服务端视图（view.board），局部只保存悬停高亮。
 
-const SIZE = 15;
 
 function limitLabel(secs) {
   if (!secs) return '不限';
@@ -15,6 +15,7 @@ function fmtClock(ms) {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
+/** @param {HTMLElement} stage @param {import("../game-context.js").GameContext} ctx */
 export function createGomoku(stage, ctx) {
   stage.innerHTML = `
     <div class="gomoku-wrap">

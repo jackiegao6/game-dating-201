@@ -1,0 +1,10 @@
+[package]
+name = "protocol-codegen"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+protocol = { path = "../protocol" }
+serde_json.workspace = true
+syn = { version = "2", features = ["full", "parsing"] }

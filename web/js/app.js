@@ -1,5 +1,11 @@
-import { avatarHtml, overviewHtml, personalResultHtml, archiveFiltersHtml } from "./player-profile.js";
-import { gameFields, gameFieldsHtml, gameRuleAction } from "./room-settings.js";
+import { avatarHtml } from "./player-profile.js";
+import { MAX_NAME_LEN, MAX_CHAT_LEN, ROOM_CODE_LEN, DRAW_GUESS_DRAW_MS } from "./protocol.generated.js";
+import { loadSession, saveSession, loadUser, saveUser, lastName, saveName } from "./storage.js";
+import { esc, gameTitle } from "./view-utils.js";
+import { matchesListHtml, leaderboardHtml, playerPanelHtml, roomsListHtml } from "./lobby-views.js";
+import { buildPlayersHtml, chatMode, updateLog } from "./room-views.js";
+import { renderReadiness, renderSettings, updateSwitchButton, updateManagementButtons } from "./room-controls.js";
+import { gameFields, gameRuleAction } from "./room-settings.js";
 // 应用入口：路由、连接、房间外壳、消息分发。
 // 游戏前端模块只负责把服务端下发的视图画出来，以及把操作发回去。
 
@@ -11,8 +17,6 @@ import { createUndercover } from './games/undercover.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
-
-const USER_KEY = 'party.user';
 
 const state = {
   screen: 'home', // home | join | room
@@ -42,50 +46,9 @@ const state = {
 // 存储
 // ---------------------------------------------------------------------------
 
-// 重连凭证放 sessionStorage：本标签页刷新/断网重连能恢复座位；重新开一个标签页则是新玩家。
-function loadSession() {
-  try {
-    return JSON.parse(sessionStorage.getItem('party.session') || 'null');
-  } catch {
-    return null;
-  }
-}
-function saveSession(s) {
-  try {
-    if (s) sessionStorage.setItem('party.session', JSON.stringify(s));
-    else sessionStorage.removeItem('party.session');
-  } catch { /* ignore */ }
-}
-function lastName() {
-  try { return localStorage.getItem('party.name') || ''; } catch { return ''; }
-}
-function saveName(n) {
-  try { localStorage.setItem('party.name', n); } catch { /* ignore */ }
-}
-// 记住的用户（浏览器缓存）：下次打开页面自动以该身份登录，不用重新输入昵称。
-// 积分跨游戏共用，随登录/房间快照更新；昵称在服务端全局唯一（无密码，暂不支持加密）。
-function loadUser() {
-  try {
-    const u = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
-    return u && u.token && u.nickname ? u : null;
-  } catch {
-    return null;
-  }
-}
-function saveUser(u) {
-  try {
-    if (u) localStorage.setItem(USER_KEY, JSON.stringify(u));
-    else localStorage.removeItem(USER_KEY);
-  } catch { /* ignore */ }
-}
-
 // ---------------------------------------------------------------------------
 // 工具
 // ---------------------------------------------------------------------------
-
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
 
 function toast(text) {
   const feedback = state.roomShell?.settingsFeedback;
@@ -99,15 +62,6 @@ function toast(text) {
   toastEl.classList.remove('hidden');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => toastEl.classList.add('hidden'), 2600);
-}
-
-function fmtTs(ts) {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-function gameTitle(kind) {
-  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : kind === 'tank' ? '坦克大战' : kind === 'undercover' ? '谁是卧底' : '游戏';
 }
 
 /** 昵称输入框的默认值：优先已记住的用户，其次上次输入的昵称。 */
@@ -189,7 +143,7 @@ function createGame(kind, stage, ctx) {
 // ---------------------------------------------------------------------------
 
 function roomFromPath() {
-  const m = location.pathname.match(/^\/r\/([A-Za-z0-9]{6})\/?$/);
+  const m = location.pathname.match(new RegExp('^/r/([A-Za-z0-9]{' + ROOM_CODE_LEN + '})/?$'));
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -209,8 +163,8 @@ const conn = new Connection({
     state.status = st;
     updateConnBadge();
     if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = st !== 'open';
-    if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell);
-    if (state.roomShell?.manageRoom && state.view) renderSettings(state.roomShell, state.view);
+    if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell, state.view, state.status);
+    if (state.roomShell?.manageRoom && state.view) renderSettings(state.roomShell, state.view, state.status);
     if (state.screen === 'home' && st !== 'open') {
       const live = document.getElementById('rooms-live-status');
       if (live) live.textContent = '连接中 · 等待同步';
@@ -266,12 +220,14 @@ function handleKicked() {
   toast('你已在另一个标签页打开该房间，本页已退出');
 }
 
+/** @param {import("./protocol.generated.js").ClientMsg} msg */
 function sendOrQueue(msg) {
   if (conn.isOpen && conn.send(msg)) return;
   state.pending = msg;
   conn.ensureOpen();
 }
 
+/** @type {import("./game-context.js").GameContext} */
 const ctx = {
   // 游戏内操作不走队列：断线时直接丢弃并提示，避免重连后把旧操作补发出去。
   send: (msg) => {
@@ -291,6 +247,7 @@ const ctx = {
 // 消息处理
 // ---------------------------------------------------------------------------
 
+/** @param {import("./protocol.generated.js").ServerMsg} msg */
 function handleMessage(msg) {
   switch (msg.type) {
     case 'welcome': {
@@ -344,7 +301,7 @@ function handleMessage(msg) {
       state.leaderboard = msg.entries || [];
       if (state.screen === 'home') {
         const box = document.getElementById('leaderboard-list');
-        if (box) box.innerHTML = leaderboardHtml(state.leaderboard);
+        if (box) box.innerHTML = leaderboardHtml(state.leaderboard, state.user?.nickname);
       }
       break;
     }
@@ -549,8 +506,8 @@ function joinByCode() {
     render();
     return;
   }
-  if (!/^[A-Z0-9]{6}$/.test(code)) {
-    state.homeError = '房间码是 6 位字母或数字';
+  if (!new RegExp('^[A-Z0-9]{' + ROOM_CODE_LEN + '}$').test(code)) {
+    state.homeError = '房间码是 ' + ROOM_CODE_LEN + ' 位字母或数字';
     render();
     return;
   }
@@ -641,84 +598,8 @@ function requestPlayerMatches(nickname, game=null, page=0) {
   }
 }
 
-function fmtMatchTime(ts) {
-  const d = new Date(ts);
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const sameDay =
-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  return sameDay ? `${hh}:${mm}` : `${d.getMonth() + 1}-${d.getDate()} ${hh}:${mm}`;
-}
-
-/** 可点击的玩家昵称（点击查看其最近战绩）。 */
-function playerLink(name) {
-  return `<button class="player-link" data-player="${esc(name)}" type="button">${esc(name)}</button>`;
-}
-
-function matchRowHtml(m, personal=null) {
-  const players = (m.players || []).map(playerLink).join('<span class="muted vs">vs</span>');
-  const win = m.winner ? `胜者 ${playerLink(m.winner)}` : m.winner_label ? `${esc(m.winner_label)}获胜` : '平局';
-  const pts = (m.points || []).map((x) => `${esc(x.name)} ${x.points >= 0 ? '+' : ''}${x.points}`).join(' · ');
-  return `<div class="match-row" data-game="${esc(m.game)}">
-    <span class="mono mr-time">${fmtMatchTime(m.ts)}</span>
-    <strong class="mr-game">${esc(gameTitle(m.game))}</strong>
-    <span class="mono muted mr-room">${esc(m.room)}</span>
-    <span class="mr-players">${players}</span>
-    <span class="mr-winner${m.winner || m.winner_label ? '' : ' draw'}">${win}</span>
-    ${personalResultHtml(personal)}
-    ${pts ? `<span class="muted mr-pts">本局积分：${pts}</span>` : ''}
-  </div>`;
-}
-
-function matchesListHtml(matches) {
-  if (!matches) return '<div class="muted rooms-empty">加载中…</div>';
-  if (!matches.length) return '<div class="muted rooms-empty">还没有战绩，开一局吧</div>';
-  return matches.map(m=>matchRowHtml(m)).join('');
-}
-
-function leaderboardHtml(entries) {
-  if (!entries) return '<div class="muted rooms-empty">加载中…</div>';
-  if (!entries.length) return '<div class="muted rooms-empty">还没有人得分，赢一局就能上榜</div>';
-  const me = state.user?.nickname;
-  return entries
-    .map((e, i) => {
-      const meCls = me && e.nickname === me ? ' me' : '';
-      return `<div class="lb-row${meCls}">
-        <span class="lb-rank r${i + 1}">${i + 1}</span>
-        ${avatarHtml(e.nickname)}${playerLink(e.nickname)}
-        <span class="grow"></span>
-        <span class="points-badge"><span class="pb-label">积分</span><b class="pb-num">${Number(e.points) || 0}</b></span>
-      </div>`;
-    })
-    .join('');
-}
-
 /** 公开个人档案：原生对话框保持键盘焦点及独立滚动。 */
 let profileReturnFocus = null;
-function playerPanelHtml(p) {
-  const display=p.profile?.nickname||p.nickname;
-  const body=p.error ? '<div class="muted rooms-empty" role="alert">'+esc(p.error)+'</div>'
-    : p.loading ? '<div class="muted rooms-empty" role="status">加载中…</div>'
-    : p.matches?.length ? p.matches.map((m,i)=>matchRowHtml(m,p.results?.[i])).join('')
-    : '<div class="muted rooms-empty">暂无此类战绩，开一局吧</div>';
-  return `
-    <header class="profile-head">
-      ${avatarHtml(display,'large')}
-      <div class="profile-heading"><span class="profile-kicker">PLAYER NOTEBOOK · 桌游档案</span><h2 id="profile-title">${esc(display)}</h2><span class="muted">公开游戏记录 · ${display===state.user?.nickname?'我的档案':'好友档案'}</span></div>
-      <button class="btn small profile-close" id="player-panel-close" type="button" aria-label="关闭个人档案" autofocus>×</button>
-    </header>
-    <div class="profile-scroll">
-      ${p.profile?overviewHtml(p.profile):p.loading||p.error?'':overviewHtml(null)}
-      <section class="profile-section profile-history"><div class="profile-history-head"><h3>历史战绩</h3><button id="profile-refresh" class="btn small ghost" type="button">刷新</button></div>
-        ${archiveFiltersHtml(p)}
-        <div id="player-matches" class="profile-matches" aria-busy="${p.loading}">${body}</div>
-        ${p.profile?'<div class="profile-pages"><button id="profile-prev" class="btn small ghost" type="button" '+(p.page===0||p.loading?'disabled':'')+'>上一页</button><span>第 '+(p.page+1)+' 页 · 每页 20 局</span><button id="profile-next" class="btn small ghost" type="button" '+(!p.hasMore||p.loading?'disabled':'')+'>下一页</button></div>':''}
-      </section>
-    </div>
-  `;
-}
-
 function closePlayerPanel() {
   state.playerPanel=null;
   const dialog=document.getElementById('player-panel');
@@ -743,7 +624,7 @@ function renderPlayerPanel() {
   }
   const scroll=dialog.querySelector('.profile-scroll')?.scrollTop||0;
   const focused=dialog.contains(document.activeElement)?document.activeElement.id:'';
-  dialog.innerHTML=playerPanelHtml(state.playerPanel);
+  dialog.innerHTML=playerPanelHtml(state.playerPanel, state.user?.nickname);
   if(!dialog.open) dialog.showModal();
   const scrollBox=dialog.querySelector('.profile-scroll');
   if(scrollBox) scrollBox.scrollTop=scroll;
@@ -766,41 +647,8 @@ function changeProfilePage(game,page) {
   requestPlayerMatches(p.nickname,game,page);
 }
 
-function phaseLabel(phase) {
-  if (phase === 'waiting') return '等待中';
-  if (phase === 'ended') return '已结束';
-  return '进行中';
-}
-
 function visibleRooms() {
   return (state.roomList || []).filter(r => !state.roomFilter || r.game_kind === state.roomFilter);
-}
-
-function roomsListHtml(rooms) {
-  if (state.roomList === null) return '<div class="muted rooms-empty">同步房间中…</div>';
-  if (!rooms.length) return '<div class="muted rooms-empty">暂时没有' + (state.roomFilter ? esc(gameTitle(state.roomFilter)) : '公开') + '房间，建一个吧</div>';
-  return rooms.map(r => {
-    const count = Number(r.players) || 0;
-    const max = Number(r.max_players) || 0;
-    const spaces = Math.max(0, max - count);
-    const online = Number(r.online_players ?? count);
-    const active = r.phase === 'playing';
-    const spectate = active || (r.game_kind === 'gomoku' && count >= 2);
-    const seatText = spaces === 0 ? '已满' : spectate ? '剩 ' + spaces + ' 座位 · 可观战或候补'
-      : r.game_kind === 'gomoku' ? '剩 ' + Math.max(0, 2-count) + ' 对弈位'
-        : '剩 ' + spaces + ' 参战位';
-    const ready = r.readiness?.open && r.readiness?.enforced
-      ? '<span class="room-seat-badge">准备 ' + r.readiness.ready_count + '/' + r.readiness.required + '</span>' : '';
-    const pwInput = r.locked
-      ? '<input class="input small pw-input" type="password" maxlength="32" placeholder="房间密码" data-pw="' + esc(r.room) + '" aria-label="房间密码">'
-      : '';
-    return '<div class="room-row" data-room="' + esc(r.room) + '" data-game-kind="' + esc(r.game_kind) + '">' +
-      '<div class="rr-main"><strong>' + esc(gameTitle(r.game_kind)) + '</strong><span class="mono">' + esc(r.room) + '</span>' +
-      '<span class="muted rr-meta">房主 ' + esc(r.host || '—') + ' · ' + count + '/' + max + ' 人 · ' + online + ' 在线 · ' + phaseLabel(r.phase) + '</span>' +
-      '<span class="room-seat-badge ' + (spaces ? 'available' : 'full') + '">' + esc(seatText) + '</span>' + ready +
-      (r.locked ? '<span class="lock-tag">需密码</span>' : '') + '</div>' +
-      '<div class="rr-actions">' + pwInput + '<button class="btn small" type="button" data-join-room="' + esc(r.room) + '">' + (spaces ? '加入' : '进入/重连') + '</button></div></div>';
-  }).join('');
 }
 
 /** 自动刷新不能冲掉正在输入的房间密码、焦点或大厅滚动位置。 */
@@ -808,7 +656,7 @@ function renderRoomList() {
   const box = document.getElementById('rooms-list');
   if (!box) return;
   const rooms = visibleRooms();
-  const markup = roomsListHtml(rooms);
+  const markup = roomsListHtml(rooms, state.roomList === null, state.roomFilter);
   if (box.roomMarkup !== markup) {
     const drafts = new Map([...box.querySelectorAll('[data-pw]')].map(el => [el.dataset.pw, el.value]));
     const active = document.activeElement;
@@ -850,7 +698,7 @@ function renderHome() {
 
             <div class="field">
               <label for="name-input">你的昵称</label>
-              <input id="name-input" class="input" maxlength="16" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
+              <input id="name-input" class="input" maxlength="${MAX_NAME_LEN}" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
               ${userBarHtml()}
             </div>
             <div class="field">
@@ -864,7 +712,7 @@ function renderHome() {
                 <button class="pick-btn" data-create="draw_guess" type="button">
                   <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 8 62 5-6 45-62-4Z" fill="#fff8df"/><path d="M23 40c8-15 13-3 19-10s15-12 22 4M22 46c10-3 23 8 31 0" stroke="#bd735b" stroke-width="2.7"/><path d="m63 45 19-28 7 5-19 28-10 5Z" fill="#f1cb72"/><path d="m77 24 7 5m-21 17 7 4m-6-4-4 9" stroke-width="1.9"/><path d="m83 16 2-4 7 5-3 5Z" fill="#d9947d"/><path d="M4 22l6-4m-5 15 4-1m76 27 5-4" stroke="#ad6348"/></g></svg></span>
                   <strong>你画我猜</strong>
-                  <span>3–8 人，每轮 90 秒，轮数可设</span>
+                  <span>3–8 人，每轮 ${DRAW_GUESS_DRAW_MS/1000} 秒，轮数可设</span>
                 </button>
                 <button class="pick-btn" data-create="tank" type="button">
                   <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-9 47 36)"><path d="M25 15h12v43H24q-5 0-5-5V21q0-6 6-6ZM62 15h12q5 0 5 5v32q0 6-5 6H62" fill="#a0b7a5"/><path d="M24 24h8m-8 9h8m-8 9h8m37-18h8m-8 9h8m-8 9h8" stroke-width="1.5"/><rect x="33" y="17" width="33" height="38" rx="7" fill="#ccd8a8"/><circle cx="49.5" cy="36" r="11" fill="#8a9f74"/><path d="M46 36 45 5h9l-1 31Z" fill="#a0b77e"/></g><path d="m12 9 6 5m-8 5 7 2m67 37 6-2m-4-4 5 1" stroke="#b08851" stroke-width="2"/></g></svg></span>
@@ -903,7 +751,7 @@ function renderHome() {
             </div>
             <div class="or">或加入朋友的房间</div>
             <div class="join-row">
-              <input id="code-input" class="input" maxlength="6" placeholder="6 位房间码" autocomplete="off" autocapitalize="characters" spellcheck="false">
+              <input id="code-input" class="input" maxlength="${ROOM_CODE_LEN}" placeholder="${ROOM_CODE_LEN} 位房间码" autocomplete="off" autocapitalize="characters" spellcheck="false">
               <button id="join-btn" class="btn" type="button">加入</button>
             </div>
             <div class="error-text" id="home-err">${esc(state.homeError || '')}</div>
@@ -923,7 +771,7 @@ function renderHome() {
                 <select id="room-filter" aria-label="筛选房间游戏">${['', 'gomoku', 'draw_guess', 'tank', 'undercover'].map(g => '<option value="' + g + '"' + (g === state.roomFilter ? ' selected' : '') + '>' + (g ? gameTitle(g) : '全部游戏') + '</option>').join('')}</select>
                 <span id="rooms-live-status" class="room-live-status" aria-live="polite">正在同步</span>
               </div>
-              <div id="rooms-list" class="rooms-list">${roomsListHtml(visibleRooms())}</div>
+              <div id="rooms-list" class="rooms-list">${roomsListHtml(visibleRooms(), state.roomList === null, state.roomFilter)}</div>
             </div>
 
             <div class="rooms-block leaderboard-block">
@@ -932,7 +780,7 @@ function renderHome() {
                 <span class="grow"></span>
                 <button id="leaderboard-refresh" class="btn small ghost" type="button">刷新</button>
               </div>
-              <div id="leaderboard-list" class="leaderboard-list">${leaderboardHtml(state.leaderboard)}</div>
+              <div id="leaderboard-list" class="leaderboard-list">${leaderboardHtml(state.leaderboard, state.user?.nickname)}</div>
             </div>
 
             <div class="rooms-block matches-block">
@@ -1027,7 +875,7 @@ function renderJoin() {
         <p class="sub">房间码 <strong style="letter-spacing:3px">${esc(state.code)}</strong></p>
         <div class="field">
           <label for="join-name">你的昵称</label>
-          <input id="join-name" class="input" maxlength="16" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
+          <input id="join-name" class="input" maxlength="${MAX_NAME_LEN}" placeholder="例如：小明" value="${esc(displayName())}" autocomplete="nickname">
           ${userBarHtml()}
         </div>
         <div class="field">
@@ -1129,7 +977,7 @@ function buildRoomShell() {
           <div class="side-heading chat-heading"><span class="side-heading-mark" aria-hidden="true"></span><h2>&#x684C;&#x8FB9;&#x4EA4;&#x6D41;</h2></div>
           <div class="log" id="log" role="region" aria-label="&#x623F;&#x95F4;&#x804A;&#x5929;&#x4E0E;&#x5BF9;&#x5C40;&#x8BB0;&#x5F55;"></div>
           <form class="input-row" id="chat-form" autocomplete="off">
-            <input id="chat-input" class="input" maxlength="120" placeholder="说点什么…">
+            <input id="chat-input" class="input" maxlength="${MAX_CHAT_LEN}" placeholder="说点什么…">
             <button class="btn primary" type="submit">发送</button>
           </form>
         </aside>
@@ -1228,7 +1076,7 @@ function buildRoomShell() {
       if (current) e.target.value = String(current.value);
     }
   });
-  shell.switchSelect.addEventListener('change', () => updateSwitchButton(shell));
+  shell.switchSelect.addEventListener('change', () => updateSwitchButton(shell, state.view, state.status));
   shell.switchForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const v = state.view;
@@ -1241,8 +1089,8 @@ function buildRoomShell() {
     if (state.view?.can_manage_room) ctx.send({ type:'set_ready_gate', wait_ready:shell.manageGate.checked });
     shell.manageGate.checked = !!state.view?.readiness?.enforced;
   });
-  shell.manageTransfer.addEventListener('change', () => updateManagementButtons(shell));
-  shell.manageRemove.addEventListener('change', () => updateManagementButtons(shell));
+  shell.manageTransfer.addEventListener('change', () => updateManagementButtons(shell, state.view, state.status));
+  shell.manageRemove.addEventListener('change', () => updateManagementButtons(shell, state.view, state.status));
   shell.manageTransferButton.addEventListener('click', () => {
     if (!shell.manageTransferButton.disabled && state.view?.can_manage_room) ctx.send({ type:'transfer_host', target:shell.manageTransfer.value });
   });
@@ -1263,57 +1111,6 @@ function buildRoomShell() {
   updateConnBadge();
 }
 
-/** 谁是卧底的局内状态标记（显示在右侧玩家席的 chip 上，不再在舞台里重复一份名单）。 */
-function gameStatusTag(v, p) {
-  if (v.game_kind !== 'undercover') return '';
-  const g = v.game;
-  if (!g || g.phase === 'lobby') return '';
-  const participants = g.participants || [];
-  const alive = g.alive || [];
-  if (!participants.includes(p.id)) return '<span class="game-tag">观战</span>';
-  if (g.phase === 'finished') {
-    const r = (g.roles || []).find((x) => x.player === p.id);
-    if (!r) return '';
-    return `<span class="game-tag role ${r.role}">${r.role === 'undercover' ? '卧底' : '平民'}</span>`;
-  }
-  if (!alive.includes(p.id)) return '<span class="game-tag out">出局</span>';
-  if (g.phase === 'reveal') return '<span class="game-tag">看词</span>';
-  if (g.phase === 'describe') {
-    if (g.speaker === p.id) return '<span class="game-tag turn">发言中</span>';
-    const idx = alive.indexOf(g.speaker);
-    if (idx > 0 && alive.slice(0, idx).includes(p.id)) return '<span class="game-tag done">已描述</span>';
-    return '';
-  }
-  if (g.phase === 'voting') {
-    const hasVoted = (g.votes || []).some((x) => x.voter === p.id);
-    // 盲投时看不到别人是否已投，只标出自己的状态
-    if (g.blind_vote) {
-      if (p.id !== v.you) return '';
-      return hasVoted ? '<span class="game-tag done">已投</span>' : '<span class="game-tag">未投</span>';
-    }
-    return hasVoted ? '<span class="game-tag done">已投</span>' : '<span class="game-tag">未投</span>';
-  }
-  return '';
-}
-
-function buildPlayersHtml(v) {
-  return v.players
-    .map((p) => {
-      const cls = ['chip', p.online ? '' : 'off', p.id === v.you ? 'me' : '', p.ready === true ? 'is-ready' : ''].filter(Boolean).join(' ');
-      const readiness = v.readiness;
-      const badge = !p.online
-        ? '<span class="ready-tag offline">离线</span>'
-        : readiness?.open && typeof p.ready === 'boolean'
-          ? '<span class="ready-tag ' + (p.ready ? 'ready">已准备' : 'pending">未准备') + '</span>'
-          : readiness?.open && v.game_kind === 'gomoku'
-            ? '<span class="ready-tag spectator">观战</span>'
-            : '';
-      const status = gameStatusTag(v, p);
-      return `<span class="${cls}"><span class="dot"></span>${avatarHtml(p.name)}<span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${badge}${status}${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
-    })
-    .join('');
-}
-
 /** 顶栏积分组件：显示当前用户的累计积分（随房间快照更新）。 */
 function updatePointsBadge(v) {
   const el = state.roomShell?.points;
@@ -1331,63 +1128,6 @@ function updatePointsBadge(v) {
   el.innerHTML = `<span class="pb-label">${v?.settlement_pending ? "待同步" : "积分"}</span><b class="pb-num">${Number(pts) || 0}</b>`;
 }
 
-function chatMode(v) {
-  if (v.game_kind === 'gomoku' || v.game_kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
-  if (v.game_kind === 'undercover') {
-    const g = v.game;
-    if (g.phase === 'reveal') return { enabled: false, placeholder: '看词阶段：先记住自己的词…' };
-    if (g.phase === 'describe') {
-      if (g.speaker && g.speaker === v.you) {
-        return { enabled: true, placeholder: '轮到你描述：发一句话，别直接说出自己的词（25 秒）' };
-      }
-      return { enabled: false, placeholder: `等待 ${g.speaker ? ctx.nameOf(g.speaker) : '下一位'} 描述…` };
-    }
-    if (g.phase === 'voting') {
-      if (!g.you_alive) return { enabled: false, placeholder: '出局或观战中，等待存活玩家投票…' };
-      return {
-        enabled: true,
-        placeholder: g.blind_vote ? '讨论一下；盲投期间看不到别人的选择' : '讨论一下，投票点上面的投票按钮',
-      };
-    }
-    if (g.phase === 'lobby') return { enabled: true, placeholder: '说点什么…' };
-    return { enabled: true, placeholder: '本局结束，聊聊吧' };
-  }
-  const g = v.game;
-  if (g.phase === 'drawing') {
-    if (g.you_are_drawer) return { enabled: true, placeholder: '你在作画；/ 开头可发聊天' };
-    if (g.you_guessed) return { enabled: false, placeholder: '已猜中，等其他人…' };
-    if (!g.you_are_player) return { enabled: false, placeholder: '本轮观战中，下一轮参与…' };
-    return { enabled: true, placeholder: '输入你猜的词（/ 开头为聊天），回车发送' };
-  }
-  if (g.phase === 'choosing') return { enabled: false, placeholder: '画手正在选词…' };
-  if (g.phase === 'reveal') return { enabled: false, placeholder: '本轮结束…' };
-  return { enabled: false, placeholder: g.phase === 'finished' ? '本局结束' : '等待开始…' };
-}
-
-/** 玩家发言/描述（日志卡片），其余为系统消息（小字单行）。 */
-function logTone(text, players) {
-  for (const p of players) {
-    if (!p.name) continue;
-    if (text.startsWith(p.name + ' 描述：') || text.startsWith(p.name + '：')) return 'say';
-  }
-  return 'sys';
-}
-
-function updateLog(shell, v) {
-  const log = v.log || [];
-  const last = log.length ? `${log.length}|${log[log.length - 1].ts}|${log[log.length - 1].text}` : '0';
-  if (shell.logKey === last) return;
-  shell.logKey = last;
-  const players = v.players || [];
-  shell.log.innerHTML = log
-    .map((e) => {
-      const tone = logTone(e.text, players);
-      return `<div class="log-line ${tone}"><span class="ts">${fmtTs(e.ts)}</span>${esc(e.text)}</div>`;
-    })
-    .join('');
-  shell.log.scrollTop = shell.log.scrollHeight;
-}
-
 function updateConnBadge() {
   const el = state.roomShell?.badge;
   if (!el) return;
@@ -1401,142 +1141,6 @@ function updateConnBadge() {
     el.textContent = '';
     el.className = 'conn-badge';
   }
-}
-
-function renderReadiness(shell, v) {
-  const r = v.readiness;
-  shell.readyStrip.hidden = !r?.open;
-  if (!r?.open) return;
-  const mine = v.players.find(p => p.id === v.you);
-  const eligible = typeof mine?.ready === 'boolean' && mine.online;
-  shell.readySummary.textContent = '准备 ' + r.ready_count + ' / ' + r.required + ' 人';
-  shell.readySummary.classList.toggle('all-ready', r.all_ready);
-  const hostAway = v.players.some(p => p.id === v.host && !p.online);
-  shell.readyHint.textContent = hostAway ? '房主离线，稍后自动移交'
-    : r.required < r.minimum
-    ? '至少 ' + r.minimum + ' 人可开局'
-    : r.enforced
-      ? r.all_ready ? '全员已准备' : '等全员在线并准备后开局'
-      : '准备仅作提示，可照常开局';
-  shell.readyToggle.hidden = !eligible;
-  shell.readyToggle.disabled = state.status !== 'open';
-  shell.readyToggle.classList.toggle('primary', mine?.ready !== true);
-  shell.readyToggle.classList.toggle('is-ready', mine?.ready === true);
-  shell.readyToggle.setAttribute('aria-pressed', String(mine?.ready === true));
-  shell.readyToggle.textContent = mine?.ready ? '取消准备' : '我准备好了';
-  shell.readyRoster.innerHTML = v.players.filter(p => typeof p.ready === 'boolean').map(p => {
-    const ready = p.online && p.ready;
-    const status = !p.online ? '离线' : ready ? '已准备' : '未准备';
-    return `<span class="ready-mini ${ready ? 'done' : ''}"><b>${esc(p.name)}</b><small>${status}</small></span>`;
-  }).join('');
-}
-
-function updateSwitchButton(shell) {
-  const v = state.view;
-  const selected = v?.switch_games?.find(x => x.game_kind === shell.switchSelect.value);
-  const count = v?.players?.length || 0;
-  shell.switchSelect.disabled = state.status !== 'open';
-  shell.switchButton.disabled = !selected || state.status !== 'open' || count > selected.max_players;
-  shell.switchHint.textContent = !selected ? '仅等待与结算时可切换，原房间链接不变。'
-    : count < selected.min_players ? '可先切换，再邀请朋友；至少 ' + selected.min_players + ' 人开局。'
-      : selected.game_kind === 'gomoku' && count > 2 ? '前两位玩家对弈，其余好友可观战。'
-        : '切换后按新游戏规则重新准备，不会移除任何玩家。';
-}
-
-function renderSwitchGame(shell, v) {
-  const choices = v.switch_games || [];
-  shell.switchForm.hidden = choices.length === 0;
-  if (!choices.length) {
-    shell.switchKey = '';
-    return;
-  }
-  const key = v.game_kind + ':' + v.players.length + ':' + JSON.stringify(choices);
-  if (key !== shell.switchKey) {
-    const selected = shell.switchKey.startsWith(v.game_kind + ':') ? shell.switchSelect.value : '';
-    shell.switchKey = key;
-    shell.switchSelect.innerHTML = '<option value="">选择下一款游戏</option>' + choices.map(g => {
-      const full = v.players.length > g.max_players;
-      return '<option value="' + esc(g.game_kind) + '"' + (full ? ' disabled' : '') + '>'
-        + esc(gameTitle(g.game_kind)) + ' · ' + (g.game_kind === 'gomoku' ? '2 人对弈 / 可观战' : g.min_players + '–' + g.max_players + ' 人') + (full ? '（人数超限）' : '') + '</option>';
-    }).join('');
-    if (choices.some(g => g.game_kind === selected && v.players.length <= g.max_players)) shell.switchSelect.value = selected;
-  }
-  updateSwitchButton(shell);
-}
-
-function updateManagementButtons(shell) {
-  const v = state.view;
-  const enabled = state.status === 'open' && !!v?.can_manage_room;
-  const transfer = v?.players.find(p => p.id === shell.manageTransfer.value);
-  const remove = v?.players.find(p => p.id === shell.manageRemove.value);
-  shell.manageGate.disabled = !enabled;
-  shell.manageTransfer.disabled = !enabled || shell.manageTransfer.options.length < 2;
-  shell.manageRemove.disabled = !enabled || shell.manageRemove.options.length < 2;
-  shell.manageTransferButton.disabled = !enabled || !transfer?.online || transfer.id === v.host;
-  shell.manageRemoveButton.disabled = !enabled || !remove || remove.online || remove.id === v.host;
-}
-
-function renderManagement(shell, v) {
-  shell.manageRoom.hidden = !v.can_manage_room;
-  shell.manageGate.checked = !!v.readiness?.enforced;
-  shell.manageGate.disabled = !v.can_manage_room || state.status !== 'open';
-  if (!v.can_manage_room) {
-    shell.manageKey = '';
-    return;
-  }
-  const key = v.host + ':' + JSON.stringify(v.players.map(p => [p.id, p.name, p.online]));
-  if (key !== shell.manageKey) {
-    shell.manageKey = key;
-    const options = (el, players, empty) => {
-      const selected = el.value;
-      el.innerHTML = '<option value="">' + esc(players.length ? '请选择玩家' : empty) + '</option>' +
-        players.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join('');
-      if (players.some(p => p.id === selected)) el.value = selected;
-    };
-    const others = v.players.filter(p => p.id !== v.host);
-    options(shell.manageTransfer, others.filter(p => p.online), '暂无其他在线玩家');
-    options(shell.manageRemove, others.filter(p => !p.online), '暂无离线座位');
-  }
-  updateManagementButtons(shell);
-}
-
-function renderSettings(shell, v) {
-  const editable = !!v.can_manage_room && state.status === 'open';
-  const phase = shell.room.dataset.phase;
-  const playing = !['waiting','lobby','finished','draw'].includes(phase);
-  if (playing && shell.settingsPhase && shell.settingsPhase !== 'playing' && shell.settingsDialog.open) shell.settingsDialog.close();
-  shell.settingsPhase = playing ? 'playing' : 'idle';
-  shell.settingsButton.disabled = false;
-  shell.settingsAccess.textContent = state.status !== 'open' ? '连接中断 · 规则暂不可修改'
-    : editable ? '房主可编辑 · 修改即时同步给全桌好友'
-      : v.host === v.you ? '对局进行中 · 规则只读' : '查看当前规则 · 仅房主可修改';
-  shell.settingsGameName.textContent = gameTitle(v.game_kind) + '规则';
-  const html = gameFieldsHtml(v, editable);
-  if (html !== shell.gameSettingsKey) {
-    const focus = shell.settingsGameFields.contains(document.activeElement) ? document.activeElement.id : '';
-    shell.gameSettingsKey = html;
-    shell.settingsGameFields.innerHTML = html;
-    if (focus && shell.settingsDialog.open) {
-      (document.getElementById(focus) || document.getElementById('settings-close')).focus({preventScroll:true});
-    }
-  }
-  const max = v.host_grace_max_secs;
-  const current = v.host_grace_secs;
-  const hasGrace = Number.isInteger(max) && Number.isInteger(current);
-  shell.settingsGraceRow.hidden = !hasGrace;
-  shell.settingsGraceHint.textContent = hasGrace ? '设为 ' + current + ' 秒；座位保留时间独立由服务端决定。主动离开仍立即移交。' : '当前服务端版本暂不支持调整移交时间。';
-  if (hasGrace) {
-    const vals = [...new Set([30,60,90,120,max,current].filter(n=>n<=max && n>=Math.min(30,max)))].sort((a,b)=>a-b);
-    const key = vals.join(',');
-    if (shell.graceKey !== key) {
-      shell.graceKey = key;
-      shell.settingsGrace.innerHTML = vals.map(n => '<option value="'+n+'">'+n+' 秒'+(n===60?'（推荐）':'')+'</option>').join('');
-    }
-    shell.settingsGrace.value = String(current);
-    shell.settingsGrace.disabled = !editable || vals.length<2;
-  }
-  renderSwitchGame(shell,v);
-  renderManagement(shell,v);
 }
 
 function renderRoom() {
@@ -1554,12 +1158,12 @@ function renderRoom() {
   shell.playerCount.textContent = String(v.players.length);
   shell.code.textContent = v.room;
   shell.players.innerHTML = buildPlayersHtml(v);
-  renderReadiness(shell, v);
-  renderSettings(shell, v);
+  renderReadiness(shell, v, state.status);
+  renderSettings(shell, v, state.status);
   updatePointsBadge(v);
   updateLog(shell, v);
 
-  const mode = chatMode(v);
+  const mode = chatMode(v, ctx.nameOf);
   shell.input.disabled = !mode.enabled;
   shell.send.disabled = !mode.enabled;
   shell.input.placeholder = mode.placeholder;

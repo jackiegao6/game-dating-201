@@ -524,6 +524,10 @@ pub struct GomokuView {
 }
 
 // ------------------------------- 你画我猜 -----------------------------------
+/// 选词、作画与公布阶段时长（毫秒）：与客户端倒计时共用。
+pub const DRAW_GUESS_PICK_MS: u64 = 15_000;
+pub const DRAW_GUESS_DRAW_MS: u64 = 90_000;
+pub const DRAW_GUESS_REVEAL_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

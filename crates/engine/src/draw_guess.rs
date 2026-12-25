@@ -10,9 +10,7 @@ use crate::words::{canonical, WORDS};
 use crate::{Game, GameError, MatchOutcome, PlayerAward};
 use protocol::*;
 
-pub const PICK_MS: u64 = 15_000;
-pub const DRAW_MS: u64 = 90_000;
-pub const REVEAL_MS: u64 = 5_000;
+pub use protocol::{DRAW_GUESS_PICK_MS as PICK_MS, DRAW_GUESS_DRAW_MS as DRAW_MS, DRAW_GUESS_REVEAL_MS as REVEAL_MS};
 pub const MAX_ROUNDS: u32 = 3;
 /// 作画时间过半自动揭示答案首字。
 pub const HINT_AFTER_MS: u64 = DRAW_MS / 2;

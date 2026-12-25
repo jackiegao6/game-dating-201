@@ -1,3 +1,4 @@
+import { UNDERCOVER_RUNOFF_MS } from "./protocol.generated.js";
 // Shared game settings: one descriptor for each rule, plus ordinary protocol actions.
 const opts = (values, format) => values.map(v => [v, format(v)]);
 const withCurrent = (values, current, format) => opts([...new Set([...values, current])].sort((a,b) => a-b), format);
@@ -23,7 +24,7 @@ export function gameFields(v) {
     ];
     case 'undercover': return [
       field('uc-vote-mode','投票方式',g.blind_vote?'blind':'public',[['public','公开实时票型'],['blind','盲投（全部投完再亮票）']],'盲投隐藏他人的实时票型'),
-      ...(typeof g.runoff_enabled==='boolean'?[field('uc-runoff-mode','平票处理',g.runoff_enabled?'on':'off',[['off','无人淘汰'],['on','一次加赛（15 秒）']],'加赛再平票时无人淘汰')]:[]),
+      ...(typeof g.runoff_enabled==='boolean'?[field('uc-runoff-mode','平票处理',g.runoff_enabled?'on':'off',[['off','无人淘汰'],['on','一次加赛（'+UNDERCOVER_RUNOFF_MS/1000+' 秒）']],'加赛再平票时无人淘汰')]:[]),
     ];
     default: return [];
   }

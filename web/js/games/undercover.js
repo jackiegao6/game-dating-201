@@ -1,15 +1,13 @@
+import { UNDERCOVER_REVEAL_MS as REVEAL_MS, UNDERCOVER_DESCRIBE_MS as DESCRIBE_MS, UNDERCOVER_VOTE_MS as VOTE_MS, UNDERCOVER_RUNOFF_MS as RUNOFF_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 // 谁是卧底：词卡、看词、轮流描述、投票淘汰、本轮描述回顾、最近投票与身份揭晓。
 // 只渲染服务端下发的裁剪视图（UndercoverView）：自己的词/身份、当前发言者、公开或自己的票、
 // 本轮描述回顾、最近一次计票结果与各阶段倒计时。
 
-const REVEAL_MS = 6000;
-const DESCRIBE_MS = 25000;
-const VOTE_MS = 25000;
-const RUNOFF_MS = 15000;
 const ROLE_LABEL = { civilian: '平民', undercover: '卧底' };
 const TEAM_LABEL = { civilians: '平民阵营获胜', undercover: '卧底阵营获胜' };
 
+/** @param {HTMLElement} stage @param {import("../game-context.js").GameContext} ctx */
 export function createUndercover(stage, ctx) {
   stage.innerHTML = `
     <div class="uc" id="uc-root">
@@ -209,7 +207,7 @@ export function createUndercover(stage, ctx) {
       const lead = blind
         ? '盲投中：看不到别人的选择，全部投完统一亮票；不能投自己，可改票。'
         : '投给你认为是卧底的人（不能投自己，可改票）；全部投完或倒计时结束自动计票。';
-      const hint = canVote ? (isRunoff ? '加赛限时 15 秒，仅能投平票候选人；再次平票时无人淘汰。' + (blind ? ' 仍为盲投。' : '') : lead)
+      const hint = canVote ? (isRunoff ? '加赛限时 '+RUNOFF_MS/1000+' 秒，仅能投平票候选人；再次平票时无人淘汰。' + (blind ? ' 仍为盲投。' : '') : lead)
         : '你已出局或观战，不能投票；等待存活玩家投票。';
       $play.innerHTML = `<h3>${isRunoff ? '平票加赛' : '投票阶段'}</h3>
         <p class="muted uc-note">${hint}</p>

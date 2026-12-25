@@ -263,6 +263,15 @@ CDP_HTTP=http://127.0.0.1:9333 BASE_URL=http://127.0.0.1:3100 node scripts/ui-e2
 - 历史支持全部/按游戏筛选、每页 20 局和前后翻页；筛选不影响全量统计。成就由已提交战绩推导（初次上桌、10 局、10 胜/第一、体验四种游戏），不改变游戏积分规则。
 - WebSocket ListPlayerMatches 支持可选 game 与 page（默认全部、0）；PlayerMatches 保留 matches 字段，同时附带 profile、results、game、page、has_more，旧客户端兼容。公开档案不返回用户内部 ID、token、身份或未结算数据。新客户端连接旧服务器时只展示已有最近战绩。
 
+## 全栈协议工程化（Rust 为单一契约）
+
+- 服务端消息/操作类型仍定义在 crates/protocol/src/lib.rs（Serde JSON）。开发工具 crates/protocol-codegen 使用 Rust AST（syn）读取协议，生成 web/js/protocol.generated.d.ts（类型声明）、protocol.generated.js（共享常量和校验描述）、scripts/fixtures/protocol-wire.generated.json（由编译后的 Serde 实际输出的样例）。生成物纳入 Git，不手工编辑。默认 cargo build --release 不编译开发导出器；cargo test --workspace 才包含该工具的漂移测试。
+- 修改 Rust 协议或公共常量后，运行 cargo run -p protocol-codegen 重新生成；cargo run -p protocol-codegen -- --check 或 cargo test --workspace 会检测未重新生成的漂移。生成器仅支持本项目使用的 Serde 子集（snake_case、内部/外部标签、结构体/新类型、Option/default/skip-none、固定数组等）；遇到其他语法显式失败，不能默默猜线协议。
+- 前端继续原生 HTML/CSS/JS，无打包器、无需 npm 构建。游戏尺寸、房间码长度、昵称/聊天长度与部分游戏计时共享 Rust 导出的常量；Connection.send 使用生成的契约检查消息结构（拒绝未知字段和错误类型；业务权限、阶段和范围仍由服务器验证）。接收端生产环境只做轻量封包检查以兼容旧/新服务端及实时帧，smoke 回归对收到的全部 ServerMsg 执行完整严格检查。
+- Rust 的 JSON u64/usize/i64 对应 TypeScript number（非 bigint），安全整数范围内才能无损传输；Serde default 及可缺省 Option 字段在兼容接收/发送类型中为可选，序列化 null 与缺省仍按 Serde 实际行为。协议专项覆盖扁平 DrawEvent、GameView、GomokuPhase 外部标签、默认值、跳过 ready 等。
+- 在有 Node 24 与 Rust 环境时：运行 node scripts/protocol-contract-test.mjs 验证生成的实际 Rust 样例与负例。可选开发时用 TypeScript 5.9.3 或兼容版本运行 tsc -p tsconfig.protocol.json（不输出 JS），它验证发送/接收边界与 TypeScript 正反例；尚未把整个前端强制 checkJs，游戏模块用 JSDoc 引用 ClientMsg/ServerMsg/GameContext 获得 IDE 类型提示。
+- app.js 保留路由、状态与事件调度；storage.js 存取本地会话，view-utils.js 格式化，lobby-views.js 纯大厅/档案视图，room-views.js 玩家席和聊天，room-controls.js 房间规则控件。新功能优先加入其职责模块，而不是继续堆叠入口脚本。
+
 ## 已知限制
 
 - 房间在内存：服务重启会清空进行中的房间（用户、积分、战绩持久化在 `data/` 里不丢）；房间日志只保留最近 40 条；「上一轮画作」缩略图是前端本地留存（换标签页/重连后没有历史画作）。

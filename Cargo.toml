@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/engine", "crates/server"]
+members = ["crates/protocol", "crates/engine", "crates/server", "crates/protocol-codegen"]
+# Preserve the normal server build; the developer exporter runs explicitly or with --workspace tests.
+default-members = ["crates/protocol", "crates/engine", "crates/server"]
 
 [workspace.package]
 edition = "2024"

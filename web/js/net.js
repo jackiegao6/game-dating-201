@@ -2,11 +2,18 @@
 // 主动心跳：连接静默 25s 后发应用层 ping；发出 ping 后 10s 内没有任何消息（含 pong）
 // 就判定为半开连接并立即重连，不干等 TCP 超时。
 
+import { isMessageEnvelope, validateClientMessage } from './wire-contract.js';
+
+/** @typedef {import('./protocol.generated.js').ClientMsg} ClientMsg */
+/** @typedef {import('./protocol.generated.js').ServerMsg} ServerMsg */
+/** @typedef {{onMessage?:(message:ServerMsg)=>void,onStatus?:(status:string)=>void,onOpen?:()=>void,onKicked?:()=>void}} ConnectionCallbacks */
+
 const SILENT_MS = 25000;
 const PONG_TIMEOUT_MS = 10000;
 const WATCHDOG_MS = 5000;
 
 export class Connection {
+  /** @param {ConnectionCallbacks} callbacks */
   constructor({ onMessage, onStatus, onOpen, onKicked }) {
     this.onMessage = onMessage;
     this.onStatus = onStatus;
@@ -65,6 +72,7 @@ export class Connection {
         console.warn('bad message', e);
         return;
       }
+      if (!isMessageEnvelope(msg)) { console.warn("invalid protocol envelope"); return; }
       this.onMessage && this.onMessage(msg);
     };
     ws.onclose = (ev) => {
@@ -105,11 +113,7 @@ export class Connection {
     }
     if (now - this.lastMessageAt >= SILENT_MS) {
       this.pingSentAt = now;
-      try {
-        this.ws.send(JSON.stringify({ type: 'ping' }));
-      } catch (e) {
-        this.forceReconnect();
-      }
+      if (!this.send({ type: 'ping' })) this.forceReconnect();
     }
   }
 
@@ -130,10 +134,17 @@ export class Connection {
     this.open();
   }
 
+  /** @param {ClientMsg} obj */
   send(obj) {
-    if (!this.isOpen) return false;
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const error = validateClientMessage(obj);
+    if (error) {
+      console.warn("invalid client protocol: " + error);
+      return false;
+    }
     try {
-      this.ws.send(JSON.stringify(obj));
+      ws.send(JSON.stringify(obj));
       return true;
     } catch (e) {
       return false;

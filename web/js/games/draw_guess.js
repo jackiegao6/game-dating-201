@@ -1,3 +1,4 @@
+import { DRAW_GUESS_PICK_MS, DRAW_GUESS_DRAW_MS, DRAW_GUESS_REVEAL_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 // 你画我猜：Canvas 画板（归一化坐标）+ 选词/计分/猜词记录面板。
 // 画手本地即时绘制，同时把笔画分片发给服务端（同一笔的多个分片共享 sid，支持整笔撤销）；
@@ -19,6 +20,7 @@ const PALETTE = [
   '#831843', '#db2777', '#ec4899', '#f472b6', '#92400e', '#b45309', '#fda4af',
 ];
 
+/** @param {HTMLElement} stage @param {import("../game-context.js").GameContext} ctx */
 export function createDrawGuess(stage, ctx) {
   stage.innerHTML = `
     <div class="dg">
@@ -467,7 +469,7 @@ export function createDrawGuess(stage, ctx) {
     }
     const remain = Math.max(0, g.deadline_ms - ctx.serverNow());
     text.textContent = `${Math.ceil(remain / 1000)}s`;
-    const total = g.phase === 'choosing' ? 15000 : g.phase === 'drawing' ? 90000 : 5000;
+    const total = g.phase === 'choosing' ? DRAW_GUESS_PICK_MS : g.phase === 'drawing' ? DRAW_GUESS_DRAW_MS : DRAW_GUESS_REVEAL_MS;
     const pct = Math.max(0, Math.min(100, (remain / total) * 100));
     fill.style.width = pct + '%';
     fill.classList.toggle('low', remain <= 10000);

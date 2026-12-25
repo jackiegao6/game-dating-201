@@ -1,10 +1,9 @@
+import { TANK_COLS as COLS, TANK_ROWS as ROWS, TANK_ROUND_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 // 坦克大战：2–4 人实时对战（30Hz 服务端权威模拟 + 客户端插值）。
 // 渲染：Canvas 800×600 逻辑坐标（20×15 格，每格 40px）；操作：方向键/WASD 移动，
 // 空格/J 开火；手机端提供虚拟方向键与开火键。收到 tank_tick 实时帧后做约 80ms 插值。
 
-const COLS = 20;
-const ROWS = 15;
 const CELL = 40;
 const W = COLS * CELL;
 const H = ROWS * CELL;
@@ -29,6 +28,7 @@ function keyCodeOf(e) {
   return KEY_NAMES[k] || e.code || e.key || '';
 }
 
+/** @param {HTMLElement} stage @param {import("../game-context.js").GameContext} ctx */
 export function createTank(stage, ctx) {
   stage.innerHTML = `
     <div class="tk">
@@ -453,7 +453,7 @@ export function createTank(stage, ctx) {
     if (g.phase === 'lobby') {
       $panel.innerHTML = `<h3>怎么玩</h3>
         <p class="muted tk-hint">${esc(ruleSummary(g))}。</p>
-        <p class="muted tk-hint">砖墙能被炮弹打碎，钢墙不能；场地限时 3 分钟，到点按规则判定。</p>
+        <p class="muted tk-hint">砖墙能被炮弹打碎，钢墙不能；场地限时 ${TANK_ROUND_MS/60000} 分钟，到点按规则判定。</p>
         <p class="muted tk-hint">方向键 / WASD 移动（朝向即炮口），空格 / J 开火；手机用屏幕下方虚拟按键。</p>
         ${ruleSummaryHtml("tank",g)}`;
       return;
