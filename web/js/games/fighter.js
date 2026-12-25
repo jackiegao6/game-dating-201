@@ -4,16 +4,25 @@ import { esc } from '../view-utils.js';
 import { setMarkup,setText } from '../dom-patch.js';
 
 const PALETTE=['#bc604a','#4a8295','#79924e','#8e699b'];
-const LABELS=['朱雀','青锋','苍竹','紫电'];
+const STYLES=[
+  {id:'vermilion',name:'朱雀',role:'均衡 · 强力',move:'烈焰升龙',desc:'中距离重击，奥义击飞',color:PALETTE[0],icon:'✹'},
+  {id:'azure',name:'青锋',role:'长手 · 突进',move:'破风斩',desc:'拳脚距离更远，奥义前冲',color:PALETTE[1],icon:'〰'},
+  {id:'bamboo',name:'苍竹',role:'防守 · 群攻',move:'回旋震地',desc:'防御减伤更强，奥义双向',color:PALETTE[2],icon:'◎'},
+  {id:'violet',name:'紫电',role:'敏捷 · 快攻',move:'闪电连袭',desc:'移动与出招最快，奥义闪进',color:PALETTE[3],icon:'ϟ'},
+];
+const styleOf=id=>STYLES.find(s=>s.id===id)||STYLES[0];
 const KEYS={KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',KeyW:'jump',ArrowUp:'jump',Space:'jump',KeyJ:'punch',KeyK:'kick',KeyL:'guard',KeyI:'special'};
 const EMPTY=()=>({left:false,right:false,jump:false,punch:false,kick:false,guard:false,special:false});
 const GROUND=H-59;
 export function createFighter(stage,ctx){
-  stage.innerHTML='<section class="fg-wrap"><header class="fg-head"><div><div class="fg-kicker">PAPER ARENA · 自由格斗</div><strong>纸上擂台</strong></div><div id="fg-clock" class="fg-clock"></div></header><div class="fg-hud" id="fg-hud"></div><div class="fg-arena"><canvas class="fg-canvas" aria-label="格斗擂台"></canvas><div class="fg-overlay"></div></div><div class="fg-controls" aria-label="格斗操作"><div class="fg-buttons"><button data-key="left" aria-label="向左">◀<small>A</small></button><button data-key="right" aria-label="向右">▶<small>D</small></button><button data-key="jump">跳跃<small>W</small></button></div><div class="fg-buttons"><button data-key="punch">轻拳<small>J</small></button><button data-key="kick">重踢<small>K</small></button><button data-key="guard">防御<small>L</small></button><button data-key="special">奥义<small>I</small></button></div></div><p class="fg-help">轻拳快、重踢远，朝向对手防御可减少伤害；命中或防御积累气槽，60 气释放奥义。最后存活获胜，限时结束按生命值排名。</p></section>';
-  const root=stage.querySelector('.fg-wrap'), canvas=stage.querySelector('canvas'), c=canvas.getContext('2d'),hud=stage.querySelector('#fg-hud'),timer=stage.querySelector('#fg-clock'),overlay=stage.querySelector('.fg-overlay'),buttons=[...stage.querySelectorAll('[data-key]')];
-  const settings=stage.closest('.room')?.querySelector('dialog');
+  stage.innerHTML='<section class="fg-wrap"><header class="fg-head"><div><div class="fg-kicker">PAPER ARENA · 自由格斗</div><strong>纸上擂台</strong></div><div id="fg-clock" class="fg-clock"></div></header><div class="fg-hud" id="fg-hud"></div><section class="fg-select" hidden aria-label="选择格斗角色"><div class="fg-select-head"><strong>选择角色</strong><small>可自由选同一角色 · 下局生效</small></div><div class="fg-roster"></div></section><div class="fg-arena"><canvas class="fg-canvas" aria-label="格斗擂台"></canvas><div class="fg-overlay"></div></div><div class="fg-controls" aria-label="格斗操作"><div class="fg-buttons"><button data-key="left" aria-label="向左">◀<small>A</small></button><button data-key="right" aria-label="向右">▶<small>D</small></button><button data-key="jump">跳跃<small>W</small></button></div><div class="fg-buttons"><button data-key="punch">轻拳<small>J</small></button><button data-key="kick">重踢<small>K</small></button><button data-key="guard">防御<small>L</small></button><button data-key="special">奥义<small>I</small></button></div></div><p class="fg-help">轻拳命中后迅速按重踢，重踢命中再接奥义，可缩短收招。朝向对手防御，60 气释放奥义。</p></section>';
+  const root=stage.querySelector('.fg-wrap'), canvas=stage.querySelector('canvas'), hud=stage.querySelector('#fg-hud'),timer=stage.querySelector('#fg-clock'),overlay=stage.querySelector('.fg-overlay'),buttons=[...stage.querySelectorAll('[data-key]')];
+  const settings=stage.closest('.room')?.querySelector('dialog'),selection=stage.querySelector('.fg-select'),roster=stage.querySelector('.fg-roster');
+  let c=canvas.getContext('2d');
+  const scenery=document.createElement('canvas');scenery.width=W;scenery.height=H;
   let view=null,buffer=[],particles=[],raf=0,lastHud=0,input=EMPTY(),lastWire='',pressed=new Set(),pointers=new Map(),destroyed=false;
-  let colors=new Map(),lastOverlay='',roundKey=0,knownNames=new Map();
+  let slotNumbers=new Map(),lastOverlay='',roundKey=0,knownNames=new Map(),shakeUntil=0;
+  const selectedStyle=pid=>view?.selections?.find(s=>s.player===pid)?.style||STYLES[(slotNumbers.get(pid)||0)%4].id;
   const nameOf=pid=>knownNames.get(pid)||ctx.nameOf(pid);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   function active(){return view?.phase==='playing'&&view.you_are_player&&(buffer.at(-1)?.fighters??view.fighters).some(f=>f.player===ctx.me()&&f.hp>0);}
@@ -61,7 +70,7 @@ export function createFighter(stage,ctx){
     c.font='12px sans-serif';c.fillText('THE PAPER ARENA',W/2,132);
   }
   function drawFighter(f,t){
-    const color=colors.get(f.player)||PALETTE[0],dead=f.hp<=0,style=PALETTE.indexOf(color);
+    const character=styleOf(f.style||selectedStyle(f.player)),color=character.color,dead=f.hp<=0,style=STYLES.indexOf(character);
     const y=GROUND-f.y,x=f.x,face=f.facing||1;
     oval(x,GROUND+3,dead?31:24,6,'#58453430',null);
     c.save();c.translate(x,y);c.scale(face,1);
@@ -69,16 +78,22 @@ export function createFighter(stage,ctx){
     const walking=f.pose==='walk',jump=f.pose==='jump',punch=f.pose==='punch',kick=f.pose==='kick',guard=f.pose==='guard',special=f.pose==='special',hit=f.pose==='hit';
     const bob=reduced.matches?0:walking?Math.sin(t/85)*3:Math.sin(t/230)*1.5;
     c.translate(0,bob);
-    if(hit)c.rotate(-.17);
+    if(hit)c.rotate(-.2);
+    const progress=f.action_progress||0;
+    const extend=f.windup ? .22 : Math.max(.25,1-progress*.76);
+    if((punch||kick||special)&&!dead)c.rotate(f.windup?-.10:.09*extend);
+    if(special&&style===3&&!f.windup&&!reduced.matches){
+      for(let i=1;i<=3;i++){c.globalAlpha=.18/i;oval(-i*24,-55,19,38,color,null);};c.globalAlpha=1;
+    }
     const frame=walking&&!reduced.matches?Math.sin(t/84)*14:0;
-    const leg1=kick?[[-5,-39],[29,-44],[53,-28]]:[[-7,-38],[-13-frame,-16],[-20-frame,0]];
+    const leg1=kick?[[-5,-39],[14+15*extend,-44],[18+35*extend,-28]]:[[-7,-38],[-13-frame,-16],[-20-frame,0]];
     const leg2=jump?[[8,-39],[20,-32],[4,-18]]:[[7,-38],[14+frame,-19],[21+frame,0]];
     for(const leg of [leg2,leg1]){line(leg,'#3c4137',17);line(leg,color,12);oval(leg[2][0]+4,leg[2][1]-1,11,5,'#493c33');}
     poly([[-15,-83],[14,-83],[19,-43],[4,-33],[-17,-40]],color);
     line([[-17,-44],[17,-44]],'#3c4137',7);
     line([[-7,-44],[-3,-33]],'#f3d387',4);
     const armBack=guard?[[5,-75],[22,-69],[30,-86]]:[[7,-74],[-18,-59],[3,-53]];
-    const armFront=punch?[[9,-72],[32,-70],[60,-67]]:special?[[9,-70],[39,-79],[69,-71]]:guard?[[10,-71],[28,-62],[29,-80]]:[[9,-72],[23,-57],[10,-52]];
+    const armFront=punch?[[9,-72],[17+15*extend,-70],[18+42*extend,-67]]:special?[[9,-70],[21+18*extend,-79],[20+49*extend,-71]]:guard?[[10,-71],[28,-62],[29,-80]]:[[9,-72],[23,-57],[10,-52]];
     for(const arm of [armBack,armFront]){line(arm,'#3c4137',15);line(arm,color,10);oval(arm[2][0],arm[2][1],8,8,'#e8bc8c');}
     oval(0,-96,18,20,'#e9bc8b');
     if(style===1){poly([[-20,-98],[-19,-112],[-6,-118],[2,-113],[11,-120],[20,-110],[19,-101]],'#403c37');}
@@ -88,38 +103,97 @@ export function createFighter(stage,ctx){
     line([[-18,-100],[19,-103]],color,7);line([[-18,-100],[-31,-96],[-38,-101]],color,5);
     line([[7,-97],[13,-98]],'#403c37',2.7);line([[9,-86],[15,-87]],'#765849',2);
     if(guard){c.strokeStyle='#83a36a';c.lineWidth=5;c.beginPath();c.arc(15,-64,42,-1.2,1.3);c.stroke();}
-    if(special){c.strokeStyle='#c88e31';c.lineWidth=6;c.beginPath();c.arc(42,-70,43,-1.0,1.0);c.stroke();oval(69,-71,19,19,'#f6d67f','#bd8f39',3);}
-    if(kick||punch){const pos=kick?[58,-29]:[64,-68];line([[pos[0]-15,pos[1]-17],[pos[0]+1,pos[1]-12]],'#b68251',3);line([[pos[0]-12,pos[1]+17],[pos[0]+5,pos[1]+10]],'#b68251',3);}
+    if(special){
+      c.save();c.strokeStyle=color;c.lineWidth=f.windup?3:7;
+      if(f.windup){c.setLineDash([5,6]);c.beginPath();c.arc(0,-55,38+progress*30,0,Math.PI*2);c.stroke();}
+      else if(style===2){c.beginPath();c.ellipse(0,-48,76,28,0,0,Math.PI*2);c.stroke();line([[-68,-31],[68,-31]],color,5);}
+      else if(style===1){c.beginPath();c.moveTo(15,-88);c.quadraticCurveTo(95,-115,140,-55);c.quadraticCurveTo(75,-30,24,-45);c.stroke();}
+      else if(style===3){line([[12,-82],[58,-69],[43,-57],[105,-42]],color,6);}
+      else{c.beginPath();c.arc(42,-70,43,-1.0,1.0);c.stroke();oval(50+19*extend,-71,17,17,'#f6d67f',color,3);}
+      c.restore();
+    }
+    if((kick||punch)&&!f.windup){const pos=kick?[21+35*extend,-29]:[22+42*extend,-68];line([[pos[0]-15,pos[1]-17],[pos[0]+1,pos[1]-12]],'#b68251',3);line([[pos[0]-12,pos[1]+17],[pos[0]+5,pos[1]+10]],'#b68251',3);}
     c.restore();
-    c.font='bold 14px sans-serif';c.textAlign='center';c.fillStyle='#403c37';if(f.player)c.fillText('P'+(Math.max(0,style)+1),x,Math.max(22,y-130));
+    c.font='bold 14px sans-serif';c.textAlign='center';c.fillStyle='#403c37';if(f.player)c.fillText('P'+((slotNumbers.get(f.player)??0)+1),x,Math.max(22,y-130));
     if(f.player===ctx.me()&&!dead){poly([[x-7,y-145],[x+7,y-145],[x,y-135]],'#79924e','#403c37',1);}
     if(f.combo>1&&!dead){c.fillStyle='#ad633d';c.font='bold 18px sans-serif';c.fillText(f.combo+' 连击',x,y-152);}
   }
-  function sample(){
-    if(!buffer.length)return view?.fighters||[];
-    const target=ctx.serverNow()-75;let a=buffer[0],b=buffer.at(-1);
+  function sampleAt(f,target){
+    let a=buffer[0],b=buffer.at(-1);
     for(let i=1;i<buffer.length;i++){if(buffer[i].now_ms>=target){a=buffer[i-1];b=buffer[i];break;}a=buffer[i];}
     const ratio=Math.max(0,Math.min(1,(target-a.now_ms)/Math.max(1,b.now_ms-a.now_ms)));
-    return b.fighters.map(f=>{const p=a.fighters.find(x=>x.player===f.player);return p?{...f,x:p.x+(f.x-p.x)*ratio,y:p.y+(f.y-p.y)*ratio}:f;});
+    const before=a.fighters.find(p=>p.player===f.player),after=b.fighters.find(p=>p.player===f.player)||f;
+    return before?{...after,x:before.x+(after.x-before.x)*ratio,y:before.y+(after.y-before.y)*ratio,
+      action_progress:before.pose===after.pose?before.action_progress+(after.action_progress-before.action_progress)*ratio:after.action_progress}:after;
   }
+  function sample(){
+    if(!buffer.length)return view?.fighters||[];
+    const now=ctx.serverNow(),mine=ctx.me();
+    // Shorter interpolation delay for the local avatar; remote avatars remain smooth.
+    return buffer.at(-1).fighters.map(f=>sampleAt(f,now-(f.player===mine?25:65)));
+  }
+  function renderSelection(){
+    selection.hidden=view?.phase==='playing';
+    if(selection.hidden||!view)return;
+    const mine=selectedStyle(ctx.me());
+    if(!roster.children.length)roster.innerHTML=STYLES.map(s=>
+      '<button class="fg-choice" type="button" data-style="'+s.id+'" aria-pressed="false" style="--fighter-color:'+s.color+'"><span class="fg-choice-icon" aria-hidden="true">'+s.icon+'</span><span class="fg-choice-text"><b>'+s.name+' <small>'+s.role+'</small></b><span>'+s.move+' · '+s.desc+'</span><em></em></span></button>'
+    ).join('');
+    for(const card of roster.children){
+      const id=card.dataset.style;
+      card.setAttribute('aria-pressed',String(mine===id));
+      const chosen=(view.selections||[]).filter(x=>x.style===id).map(x=>nameOf(x.player)).join('、');
+      setText(card.querySelector('em'),chosen||'尚未选择');
+    }
+  }
+  roster.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-style]');
+    if(!btn||view?.phase==='playing'||btn.dataset.style===selectedStyle(ctx.me()))return;
+    ctx.send({type:'action',action:{type:'select_fighter',style:btn.dataset.style}});
+  });
   function updateHud(fighters){
-    const list=fighters.length?fighters:(ctx.view()?.players||[]).map(p=>({player:p.id,hp:100,energy:0}));
-    const key=list.map(f=>f.player+'|'+nameOf(f.player)).join(';');
-    if(hud.dataset.roster!==key){hud.dataset.roster=key;hud.innerHTML=list.map((f,i)=>'<div class="fg-card '+(f.player===ctx.me()?'me':'')+'" style="--fighter-color:'+PALETTE[i%4]+'"><div class="fg-card-head"><b>'+esc(nameOf(f.player))+'</b><span data-hp></span></div><div class="fg-hp" role="meter" aria-label="生命值" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="fg-energy" role="meter" aria-label="气槽" aria-valuemin="0" aria-valuemax="100"><i></i></div><small class="fg-kicker">P'+(i+1)+' · '+LABELS[i%4]+'</small></div>').join('');}
-    [...hud.children].forEach((card,i)=>{const f=list[i];if(!f)return;setText(card.querySelector('[data-hp]'),f.hp?String(f.hp):'KO');card.classList.toggle('ko',f.hp===0);
-      const hp=card.querySelector('.fg-hp'),en=card.querySelector('.fg-energy');hp.setAttribute('aria-valuenow',String(f.hp));en.setAttribute('aria-valuenow',String(f.energy));hp.firstElementChild.style.transform='scaleX('+f.hp/FIGHTER_HP+')';en.firstElementChild.style.transform='scaleX('+f.energy/100+')';});
-    buttons.forEach(b=>b.disabled=!active());
+    const list=fighters.length?fighters:(ctx.view()?.players||[]).map(p=>({player:p.id,style:selectedStyle(p.id),hp:100,energy:0}));
+    const key=list.map(f=>f.player+'|'+nameOf(f.player)+'|'+f.style).join(';');
+    if(hud.dataset.roster!==key){
+      hud.dataset.roster=key;
+      hud.innerHTML=list.map((f,i)=>{
+        const s=styleOf(f.style);
+        return '<div class="fg-card '+(f.player===ctx.me()?'me':'')+'" style="--fighter-color:'+s.color+'"><div class="fg-card-head"><b>'+esc(nameOf(f.player))+'</b><span data-hp></span></div><div class="fg-hp" role="meter" aria-label="生命值" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="fg-energy" role="meter" aria-label="气槽" aria-valuemin="0" aria-valuemax="100"><i></i></div><small class="fg-kicker">P'+(i+1)+' · '+s.name+' <span data-energy></span></small></div>';
+      }).join('');
+    }
+    [...hud.children].forEach((card,i)=>{
+      const f=list[i];if(!f)return;
+      setText(card.querySelector('[data-hp]'),f.hp?String(f.hp):'KO');
+      setText(card.querySelector('[data-energy]'),f.energy>=60?' · 奥义就绪':'');
+      card.classList.toggle('ko',f.hp===0);card.classList.toggle('charged',f.energy>=60&&f.hp>0);
+      const hp=card.querySelector('.fg-hp'),en=card.querySelector('.fg-energy');
+      hp.setAttribute('aria-valuenow',String(f.hp));en.setAttribute('aria-valuenow',String(f.energy));
+      hp.firstElementChild.style.transform='scaleX('+f.hp/FIGHTER_HP+')';en.firstElementChild.style.transform='scaleX('+f.energy/100+')';
+    });
+    const own=list.find(f=>f.player===ctx.me());
+    buttons.forEach(b=>{
+      b.disabled=!active();
+      if(b.dataset.key==='special'){
+        b.classList.toggle('charged',!!own&&own.energy>=60&&own.hp>0);
+        const name=styleOf(own?.style||selectedStyle(ctx.me())).move;
+        if(b.dataset.move!==name){b.dataset.move=name;b.setAttribute('aria-label',name+'（奥义）');b.innerHTML=name+'<small>I · 60 气</small>';}
+      }
+    });
   }
   function frame(t){
     raf=0;if(destroyed||blocked())return;
-    c.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);background();
+    c.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
+    c.drawImage(scenery,0,0,W,H);
+    c.save();
+    if(t<shakeUntil&&!reduced.matches){const strength=(shakeUntil-t)/100;c.translate(Math.sin(t*.13)*3*strength,Math.cos(t*.19)*2*strength);}
     const fighters=sample();
-    if(!fighters.length){drawFighter({player:'',x:245,y:0,facing:1,hp:100,pose:'guard',combo:0},t);drawFighter({player:'',x:755,y:0,facing:-1,hp:100,pose:'kick',combo:0},t);}
+    if(!fighters.length){drawFighter({player:'',style:'vermilion',x:245,y:0,facing:1,hp:100,pose:'guard',combo:0},t);drawFighter({player:'',style:'azure',x:755,y:0,facing:-1,hp:100,pose:'kick',combo:0},t);}
     else fighters.forEach(f=>drawFighter(f,t));
-    particles=particles.filter(p=>t-p.t<340);
-    for(const p of particles){const age=(t-p.t)/340;c.save();c.globalAlpha=1-age;const y=GROUND-p.y,r=10+age*35;
-      for(let i=0;i<8;i++){const angle=i*Math.PI/4;line([[p.x+Math.cos(angle)*r*.45,y+Math.sin(angle)*r*.45],[p.x+Math.cos(angle)*r,y+Math.sin(angle)*r]],p.blocked?'#789a68':p.special?'#bd8734':'#a94f3e',3);}
-      c.font='bold 16px sans-serif';c.fillStyle=p.blocked?'#557948':'#a94f3e';c.fillText(p.blocked?'防御!':p.special?'奥义!':'击中!',p.x,y-r);c.restore();}
+    c.restore();
+    particles=particles.filter(p=>t-p.t<440);
+    for(const p of particles){const age=(t-p.t)/440;c.save();c.globalAlpha=1-age;const y=GROUND-p.y,r=10+age*35,impact=styleOf(p.style).color;
+      if(!reduced.matches)for(let i=0;i<8;i++){const angle=i*Math.PI/4;line([[p.x+Math.cos(angle)*r*.45,y+Math.sin(angle)*r*.45],[p.x+Math.cos(angle)*r,y+Math.sin(angle)*r]],p.blocked?'#789a68':p.special?impact:'#a94f3e',p.special?5:3);}
+      c.textAlign='center';c.font='bold 22px sans-serif';c.fillStyle=p.blocked?'#557948':p.special?impact:'#a94f3e';c.strokeStyle='#fff5e3';c.lineWidth=4;const label=(p.blocked?'防御 −':p.special?'奥义 −':'−')+p.damage;c.strokeText(label,p.x,y-20-age*30);c.fillText(label,p.x,y-20-age*30);c.restore();}
     if(t-lastHud>95){lastHud=t;updateHud(buffer.at(-1)?.fighters||fighters);}
     if(view?.phase==='playing'){paintCountdown(timer,view.deadline_ms-ctx.serverNow(),{format:'clock'});schedule();}
   }
@@ -145,17 +219,22 @@ export function createFighter(stage,ctx){
     if(g.phase==='playing'&&!buffer.length)buffer.push({seq:g.seq,now_ms:ctx.serverNow(),fighters:g.fighters,hits:[]});
     if(g.phase!=='playing'){paintCountdown(timer,null,{format:'clock'});lastWire='';}
     const ids=g.fighters.length?g.fighters.map(f=>f.player):(ctx.view()?.players||[]).map(p=>p.id);
-    colors=new Map(ids.map((p,i)=>[p,PALETTE[i%4]]));
-    renderOverlay();updateHud(buffer.at(-1)?.fighters||g.fighters);resize();schedule();
+    slotNumbers=new Map(ids.map((p,i)=>[p,i]));
+    renderSelection();renderOverlay();updateHud(buffer.at(-1)?.fighters||g.fighters);resize();schedule();
   }
   function onFighterTick(tick){
     if(view?.phase!=='playing'||(buffer.length&&tick.seq<buffer.at(-1).seq))return;
     buffer.push(tick);while(buffer.length>8)buffer.shift();
-    if(!reduced.matches)for(const hit of tick.hits)particles.push({...hit,t:performance.now()});
+    const at=performance.now();
+    for(const hit of tick.hits){
+      particles.push({...hit,t:at});
+      if(!hit.blocked&&(hit.attacker===ctx.me()||hit.target===ctx.me()))shakeUntil=at+(hit.special?100:65);
+    }
     if(particles.length>24)particles=particles.slice(-24);
     root.dataset.seq=String(tick.seq);if(!active())release();schedule();
   }
   function destroy(){release();destroyed=true;clearInterval(heartbeat);cancelAnimationFrame(raf);ro.disconnect();window.removeEventListener('keydown',keydown);window.removeEventListener('keyup',keyup);window.removeEventListener('blur',release);document.removeEventListener('visibilitychange',release);settings?.removeEventListener('close',schedule);document.removeEventListener('visibilitychange',schedule);stage.innerHTML='';}
+  const target=c;c=scenery.getContext('2d');background();c=target;
   settings?.addEventListener('close',schedule);document.addEventListener('visibilitychange',schedule);resize();
   return {update,onFighterTick,destroy};
 }

@@ -165,8 +165,15 @@ async function testFighter(){
     for(let i=1;i<4;i++){await clients[i].join(host.room,'Arena'+i+suffix);await host.waitState(s=>s.players.length===i+1,'seat');}
     host.action({type:'set_fighter_rules',secs:60});
     await host.waitState(s=>s.game.secs===60,'rules');
+    p2.action({type:'select_fighter',style:'violet'});
+    await host.waitState(s=>s.game.selections.some(x=>x.player===p2.playerId&&x.style==='violet'),'selection sync');
+    ok(true,'player can select a character and others see it');
     host.action({type:'start'});
     await host.waitState(s=>s.game.phase==='playing'&&s.game.fighters.length===4,'started');
+    ok(host.state().game.fighters.find(x=>x.player===p2.playerId).style==='violet','selected style carried into current round');
+    p2.action({type:'select_fighter',style:'bamboo'});
+    await p2.waitFor(m=>m.type==='error'&&m.code==='wrong_phase','selection lock');
+    ok(true,'character cannot be changed mid-round');
     const latest=c=>c.msgs.filter(m=>m.type==='fighter_tick').at(-1)?.tick;
     await until(()=>clients.every(c=>latest(c)?.fighters.length===4),'4 receivers');
     ok(true,'4 clients receive authoritative frames with four fighters');
@@ -175,13 +182,15 @@ async function testFighter(){
     await until(()=>latest(host).fighters.find(f=>f.player===host.playerId).x>start+65,'move');
     host.send({type:'fighter_input',input:{}});
     ok(true,'server moves fighter from input');
-    // Approach second spawn, then strike; keep beating until server sees HP loss.
-    let right=true;
-    const keep=setInterval(()=>host.send({type:'fighter_input',input:{right,punch:true}}),180);
-    try{
-      await until(()=>latest(host).fighters.find(f=>f.player===p2.playerId).hp<100,'hit',5000);
-      right=false;
-    }finally{clearInterval(keep);host.send({type:'fighter_input',input:{}});}
+    // Approach second spawn without holding an attack, then use a real short tap.
+    const gap=()=>Math.abs(latest(host).fighters.find(f=>f.player===p2.playerId).x-latest(host).fighters.find(f=>f.player===host.playerId).x);
+    const keep=setInterval(()=>host.send({type:'fighter_input',input:{right:true}}),180);
+    host.send({type:'fighter_input',input:{right:true}});
+    try{await until(()=>gap()<66,'approach opponent',3000);}
+    finally{clearInterval(keep);host.send({type:'fighter_input',input:{}});}
+    host.send({type:'fighter_input',input:{punch:true}});
+    host.send({type:'fighter_input',input:{}});
+    await until(()=>latest(host).fighters.find(f=>f.player===p2.playerId).hp<100,'buffered brief hit',3000);
     ok(latest(p2).fighters.find(f=>f.player===p2.playerId).hp<100 || await until(()=>latest(p2).fighters.find(f=>f.player===p2.playerId).hp<100,'remote hp'),'damage synchronizes');
     for(const c of [p2,p3,p4])c.send({type:'leave'});
     await host.waitState(s=>s.game.phase==='finished'&&s.game.winner===host.playerId,'winner');

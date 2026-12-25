@@ -252,6 +252,7 @@ pub enum GameAction {
     /// 谁是卧底：房主是否开启平票时一次加赛。
     SetUndercoverRunoff { enabled: bool },
     SetFighterRules { secs: u32 },
+    SelectFighter { style: FighterStyle },
 }
 
 // ---------------------------------------------------------------------------
@@ -771,9 +772,21 @@ pub enum FighterPhase { Lobby, Playing, Finished }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FighterPose { Idle, Walk, Jump, Punch, Kick, Guard, Special, Hit, Ko }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FighterStyle { Vermilion, Azure, Bamboo, Violet }
+impl FighterStyle {
+    pub const ALL: [Self; 4] = [Self::Vermilion, Self::Azure, Self::Bamboo, Self::Violet];
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FighterSelection {
+    pub player: PlayerId,
+    pub style: FighterStyle,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterEntity {
     pub player: PlayerId,
+    pub style: FighterStyle,
     pub x: f32,
     pub y: f32,
     pub facing: i8,
@@ -781,9 +794,15 @@ pub struct FighterEntity {
     pub energy: u32,
     pub pose: FighterPose,
     pub combo: u32,
+    pub action_progress: f32,
+    pub windup: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterHit {
+    pub attacker: PlayerId,
+    pub target: PlayerId,
+    pub style: FighterStyle,
+    pub damage: u32,
     pub x: f32,
     pub y: f32,
     pub blocked: bool,
@@ -799,6 +818,7 @@ pub struct FighterTick {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterView {
     pub phase: FighterPhase,
+    pub selections: Vec<FighterSelection>,
     pub fighters: Vec<FighterEntity>,
     pub deadline_ms: u64,
     pub winner: Option<PlayerId>,

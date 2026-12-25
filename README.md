@@ -300,3 +300,5 @@ CDP_HTTP=http://127.0.0.1:9333 BASE_URL=http://127.0.0.1:3100 node scripts/ui-e2
 - A/D 或方向键移动，W/↑/空格跳跃，J 轻拳、K 重踢、L 防御、I 奥义。触屏也有虚拟按键。防御应朝向对手，气槽达到 60 时可用奥义。
 - Rust 引擎权威推进 30Hz，浏览器插值渲染；输入超过 700ms 未刷新自动归零，断线恢复使用完整快照。
 - 必要回归：`cargo test -p engine fighter`、`FIGHTER_ONLY=1 node scripts/smoke.mjs`、`UI_FIGHTER_ONLY=1 node scripts/ui-e2e.mjs`（按脚本说明启动隔离服务端和 Chrome）。
+
+纸上擂台角色：朱雀（均衡、烈焰升龙）、青锋（长距离、破风斩）、苍竹（减伤防御、双向回旋震地）、紫电（敏捷、闪电连袭）。开局前各自选角，重复角色可用；角色锁定至结算。短按在服务端缓冲 160ms，命中轻拳后可用重踢取消收招，命中重踢后满气可接奥义。

@@ -14,6 +14,9 @@ ctx.send(minimal);
 ctx.send(draw);
 ctx.send({type:'fighter_input',input:{left:true,kick:true}});
 ctx.send({type:'action',action:{type:'set_fighter_rules',secs:60}});
+ctx.send({type:'action',action:{type:'select_fighter',style:'azure'}});
+// @ts-expect-error only four original characters are valid.
+ctx.send({type:'action',action:{type:'select_fighter',style:'unknown'}});
 // @ts-expect-error fighter input is booleans, not position authority.
 ctx.send({type:'fighter_input',input:{x:123}});
 ctx.send({type:"login",nickname:"demo",pin:"48392175"});

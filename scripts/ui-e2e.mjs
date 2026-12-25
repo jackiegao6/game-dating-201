@@ -2270,10 +2270,26 @@ async function testFighterUi(){
       await host.wait(`document.querySelectorAll('#players .chip').length===${i+1}`,'fighter seats');
     }
     await host.send('Page.bringToFront');
+    ok(await host.eval("document.querySelectorAll('.fg-choice').length===4"),'four distinct fighter roles');
+    await host.eval("window.__fgChoice=document.querySelector('[data-style=bamboo]');__fgChoice.focus();__fgChoice.click()");
+    await host.wait("document.querySelector('[data-style=bamboo]').getAttribute('aria-pressed')==='true'",'selected bamboo');
+    ok(await host.eval("__fgChoice===document.querySelector('[data-style=bamboo]')&&document.activeElement===__fgChoice"),'selection preserves focused choice');
+    if(process.env.UI_SCREENSHOT_DIR){
+      const {writeFile}=await import('node:fs/promises'),{join}=await import('node:path');
+      const {data}=await host.send('Page.captureScreenshot',{format:'png'});
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR,'fighter-selection.png'),Buffer.from(data,'base64'));
+    }
+    await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+    await sleep(120);
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1"),'character selector fits 320px');
+    await host.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+    await pages[1].wait("document.querySelector('[data-style=bamboo]').textContent.includes('FightA')",'other player sees selection');
+    ok(true,'selection synchronized across browser clients');
     await host.wait("!!document.querySelector('[data-fighter-start]:not(:disabled)')",'fighter start');
     await host.eval("document.querySelector('[data-fighter-start]').click()");
     await host.wait("Number(document.querySelector('.fg-wrap')?.dataset.seq)>3",'real time frames');
     ok(await host.eval("document.querySelectorAll('.fg-hud .fg-card').length===4 && !document.querySelector('.fg-controls button').disabled"),'4 fighters and active controls');
+    ok(await host.eval("document.querySelector('.fg-select').hidden && document.querySelector('.fg-card.me .fg-kicker').textContent.includes('苍竹') && document.querySelector('[data-key=special]').textContent.includes('回旋震地')"),'selected role and special visible during play');
     ok(await host.eval("/^00:5[0-9]$|^01:00$/.test(document.querySelector('#fg-clock').textContent)"),'configured match clock');
     await host.eval("window.__fgSent=[];const old=WebSocket.prototype.send;WebSocket.prototype.send=function(x){try{const m=JSON.parse(x);if(m.type==='fighter_input')window.__fgSent.push(m.input)}catch{}return old.call(this,x)}");
     await host.eval("document.activeElement?.blur();window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyD',bubbles:true}));");

@@ -36,3 +36,22 @@
 .fg-help{font-size:12px;color:#665846;margin:0;line-height:1.55}
 @media(max-width:550px){.fg-hud{grid-template-columns:repeat(2,minmax(0,1fr))}.fg-controls{justify-content:center}.fg-buttons{gap:4px}.fg-controls button{min-width:40px}.fg-paper{padding:8px 11px}.fg-paper p{font-size:11px;margin:4px 0}.fg-paper .btn{padding:5px 12px}.fg-clock{font-size:22px}}
 @media(prefers-reduced-motion:reduce){.fg-hp i,.fg-energy i{transition:none}}
+
+.fg-select{background:#f8efd6;border:1.5px solid #9b8c70;border-radius:10px 7px 11px 8px;padding:9px;min-width:0}
+.fg-select[hidden]{display:none}
+.fg-select-head{display:flex;gap:6px;align-items:baseline;justify-content:space-between;margin-bottom:8px}
+.fg-select-head small{font-size:11px;color:#827059}
+.fg-roster{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.fg-choice{display:flex;align-items:flex-start;gap:6px;text-align:left;min-width:0;color:#3c4137;background:#fffcf0;border:1.5px solid #9a8d74;border-radius:8px 5px 10px 7px;padding:8px 6px;box-shadow:1px 2px #76684b33;cursor:pointer}
+.fg-choice[aria-pressed="true"]{outline:2px solid var(--fighter-color);border-color:#595446;background:color-mix(in srgb,var(--fighter-color) 17%,#fffcf0)}
+.fg-choice-icon{display:grid;place-items:center;flex:none;width:30px;height:34px;border-radius:7px 5px 8px 6px;background:var(--fighter-color);border:1px solid #494b3b;color:#fff7e4;font-size:23px;font-weight:900}
+.fg-choice-text{min-width:0;display:grid;gap:3px}
+.fg-choice b{font-size:13px;line-height:1.25}
+.fg-choice b small{display:block;font-size:10px;color:#746a57}
+.fg-choice-text>span{font-size:11px;line-height:1.35}
+.fg-choice em{font-style:normal;font-size:10px;color:#746a57;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fg-card.charged .fg-energy{box-shadow:0 0 0 1px #c88b35}
+.fg-card.charged [data-energy]{color:#9d6517}
+.fg-controls button[data-key="special"].charged{background:#e7b54d;outline:2px solid #b17a26;outline-offset:1px}
+@media(max-width:800px){.fg-roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:390px){.fg-choice-icon{width:24px;height:29px;font-size:18px}.fg-choice-text>span{font-size:10px}.fg-select-head small{font-size:10px}}
