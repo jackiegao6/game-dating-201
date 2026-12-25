@@ -511,3 +511,54 @@ body {
 .pin-note { padding:10px; border:1px dashed #b5ae96; border-radius:9px 11px; background:#f6f0dc; }
 .pin-dialog .settings-foot { justify-content:flex-end; }
 .pin-account-button { white-space:nowrap; }
+
+
+/* Table signal: a paper note stays in flow, with a single stamped arrival.
+   Its compact quiet state keeps the game board from jumping on every turn. */
+.room .turn-cue {
+  width:min(100%,1450px); align-self:center; display:flex; align-items:center; gap:12px;
+  position:relative; min-height:56px; padding:8px 16px;
+  border:1.5px dashed #a7ae98; border-radius:10px 16px 12px 14px;
+  background:#f5f0e1; color:var(--ink-muted);
+}
+.room .turn-cue[hidden] { display:none; }
+.room .turn-cue[data-attention="turn"], .room .turn-cue[data-attention="event"] {
+  color:var(--ink); border:1.5px solid #bc9654; background:#fff1ca;
+  box-shadow:2px 3px 0 #bba05c56;
+}
+.turn-cue-stamp { width:38px; height:38px; flex:none; display:grid; place-items:center;
+  background:#f2e4ba; border:1px solid #b79b65; border-radius:13px 15px 11px 14px;
+  color:#785b2a; transform:rotate(-6deg); }
+.turn-cue-stamp svg { width:30px; height:30px; }
+.turn-cue-copy { min-width:0; display:grid; gap:2px; }
+.turn-cue-kicker { color:#836c43; font:700 10px/1.1 ui-monospace,Consolas,monospace; letter-spacing:.04em; }
+.turn-cue-copy strong { font-size:16px; line-height:1.3; color:var(--ink); }
+.turn-cue-detail { margin-left:auto; font-size:12px; line-height:1.35; min-width:0; text-align:right; }
+.turn-cue[data-attention="waiting"] .turn-cue-stamp { background:#e7e9db; border-color:#aeb49d; color:#68735c; transform:none; }
+.turn-cue.cue-pop { animation:turn-cue-arrival .58s cubic-bezier(.2,.75,.25,1.12); }
+.turn-cue.cue-pop .turn-cue-stamp { animation:turn-cue-bell .76s cubic-bezier(.3,.7,.2,1); }
+@keyframes turn-cue-arrival {
+  from { transform:translateY(-6px) scale(.985); opacity:.65; }
+  65% { transform:translateY(1px) scale(1.006); opacity:1; }
+  to { transform:none; opacity:1; }
+}
+@keyframes turn-cue-bell {
+  0% { transform:rotate(-14deg) scale(.8); }
+  30% { transform:rotate(11deg) scale(1.08); }
+  55% { transform:rotate(-11deg) scale(1); }
+  80% { transform:rotate(2deg); }
+  100% { transform:rotate(-6deg); }
+}
+.reminder-settings .setting-row small { line-height:1.45; }
+@media(max-width:520px){
+  .room .turn-cue { gap:7px; padding:7px 9px; min-height:54px; flex-wrap:wrap; }
+  .turn-cue-stamp { width:31px; height:31px; }
+  .turn-cue-stamp svg { width:25px; height:25px; }
+  .turn-cue-copy { flex:1; }
+  .turn-cue-kicker { font-size:9px; }
+  .turn-cue-copy strong { font-size:14px; }
+  .turn-cue-detail { flex-basis:100%; margin:0 0 0 38px; text-align:left; font-size:11px; }
+}
+@media(prefers-reduced-motion:reduce){
+  .turn-cue.cue-pop,.turn-cue.cue-pop .turn-cue-stamp { animation:none; }
+}

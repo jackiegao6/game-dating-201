@@ -40,8 +40,6 @@ export function createUndercover(stage, ctx) {
 
   let view = null;
   let turnKey = '';
-  let flashTimer = 0;
-  let titleBeforeFlash = '';
 
   $root.addEventListener('click', (ev) => {
     const start = ev.target.closest('[data-uc-start]');
@@ -299,41 +297,18 @@ export function createUndercover(stage, ctx) {
       }).join('');
   }
 
-  function stopFlash() {
-    if (!flashTimer) return;
-    clearInterval(flashTimer);
-    flashTimer = 0;
-    document.title = titleBeforeFlash || document.title;
-  }
-  function startFlash() {
-    if (flashTimer) return;
-    titleBeforeFlash = document.title;
-    let on = false;
-    flashTimer = setInterval(() => {
-      on = !on;
-      document.title = on ? '轮到你描述 · 谁是卧底' : titleBeforeFlash;
-    }, 900);
-  }
-  function onVisibility() {
-    if (!document.hidden) stopFlash();
-  }
-  document.addEventListener('visibilitychange', onVisibility);
-
-  /** 轮到自己描述：震动 + 桌面自动聚焦输入框 + 标签页在后台时闪烁标题。 */
-  function alertMyTurn() {
-    try {
-      navigator.vibrate?.(120);
-    } catch { /* ignore */ }
+  // The shared tabletop reminder handles sound, vibration and the tab title.
+  // Keep the existing description input focus and mobile scrolling behavior.
+  function focusMyTurn() {
     const input = document.getElementById('chat-input');
     if (input && !input.disabled) {
       const fine = window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
       if (fine) {
         try { input.focus(); } catch { /* ignore */ }
       } else {
-        try { input.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch { /* ignore */ }
+        try { input.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); } catch { /* ignore */ }
       }
     }
-    if (document.hidden) startFlash();
   }
 
   function update(g) {
@@ -345,8 +320,7 @@ export function createUndercover(stage, ctx) {
     renderPlay(g);
     renderLast(g);
     renderReplay(g);
-    if (myTurn && key !== turnKey) alertMyTurn();
-    if (!myTurn) stopFlash();
+    if (myTurn && key !== turnKey) focusMyTurn();
     turnKey = key;
   }
 
@@ -354,8 +328,6 @@ export function createUndercover(stage, ctx) {
 
   function destroy() {
     clearInterval(timer);
-    stopFlash();
-    document.removeEventListener('visibilitychange', onVisibility);
     stage.innerHTML = '';
   }
 

@@ -1,0 +1,31 @@
+// Fast deterministic checks of recipient-specific reminder selection and keys.
+// No browser audio, timers or network are needed for these tests.
+import assert from 'node:assert/strict';
+import {turnCueFor} from '../web/js/turn-reminder.js';
+const r=(g,online=true)=>({room:'TEST12',you:'p1',players:[{id:'p1',online}],game:g});
+const gm={kind:'gomoku',phase:'playing',your_stone:1,turn:1,can_place:true,last_move:8};
+const a=turnCueFor(r(gm));
+assert.equal(a.label,'轮到你落子');
+assert.equal(a.key,turnCueFor(r({...gm,now_ms:900,move_deadline_ms:1000})).key);
+assert.equal(turnCueFor(r({...gm,can_place:false})).attention,'waiting');
+assert.equal(turnCueFor(r({...gm,your_stone:0})),null);
+assert.equal(turnCueFor(r(gm,false)),null);
+assert.equal(turnCueFor(r({...gm,phase:'draw'})),null);
+const dg={kind:'draw_guess',phase:'choosing',round:2,you_are_player:true,can_pick:true};
+assert.equal(turnCueFor(r(dg)).label,'轮到你选词');
+assert.equal(turnCueFor(r({...dg,phase:'drawing',you_are_drawer:true})).label,'轮到你画画');
+assert.equal(turnCueFor(r({...dg,phase:'drawing',you_are_drawer:false,you_guessed:false})).label,'开始猜词');
+assert.equal(turnCueFor(r({...dg,phase:'drawing',you_guessed:true})).attention,'waiting');
+const uc={kind:'undercover',phase:'describe',round:1,speaker:'p1',you_are_player:true,you_alive:true,votes:[]};
+assert.equal(turnCueFor(r(uc)).label,'轮到你描述');
+assert.equal(turnCueFor(r({...uc,speaker:'p2'})).attention,'waiting');
+const vote={...uc,phase:'voting',deadline_ms:400};
+assert.equal(turnCueFor(r(vote)).label,'轮到你投票');
+assert.equal(turnCueFor(r({...vote,votes:[{voter:'p1'}]})).attention,'waiting');
+assert.notEqual(turnCueFor(r(vote)).key,turnCueFor(r({...vote,deadline_ms:800,runoff_candidates:['p1','p2']})).key);
+assert.equal(turnCueFor(r({...uc,you_alive:false})).attention,'waiting');
+const tk={kind:'tank',phase:'playing',you_are_player:true,deadline_ms:5000,seq:1};
+assert.equal(turnCueFor(r(tk)).attention,'event');
+assert.equal(turnCueFor(r(tk)).key,turnCueFor(r({...tk,seq:100})).key);
+assert.equal(turnCueFor(r({...tk,you_are_player:false})),null);
+console.log('Turn reminder selection: 19 assertions passed');

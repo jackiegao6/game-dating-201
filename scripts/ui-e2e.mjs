@@ -1678,6 +1678,65 @@ async function testTabletopRooms() {
 }
 
 
+async function testTurnReminderUi() {
+  console.log('\n== Table signal animation ==');
+  const host=await Page.open(APP);
+  let guest;
+  const suffix=Date.now().toString(36).slice(-5);
+  try{
+    await host.wait("!!document.querySelector('#name-input')",'cue lobby');
+    await resetToGuest(host,'clean cue lobby');
+    await host.eval("localStorage.removeItem('party.turnReminder.v1')");
+    await host.send('Page.reload');
+    await host.wait("!!document.querySelector('#name-input')",'fresh cue preferences');
+    await setInput(host,'#name-input','CueH'+suffix);
+    await host.eval("document.querySelector('[data-create=gomoku]').click()");
+    await host.wait("!!document.querySelector('#gm-canvas')",'cue room');
+    const code=await host.eval(txt('#room-code'));
+    guest=await Page.open(APP+'/r/'+code);
+    await guest.wait("!!document.querySelector('#join-name')",'cue join');
+    await setInput(guest,'#join-name','CueG'+suffix);
+    await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelector('#turn-cue-label')?.textContent==='轮到你落子' && document.querySelector('#turn-cue').classList.contains('cue-pop')",'host turn animation');
+    await guest.wait("document.querySelector('#turn-cue-label')?.textContent==='等对手落子'",'opponent waiting');
+    ok(await host.eval("getComputedStyle(document.querySelector('#turn-cue')).animationName==='turn-cue-arrival' && !document.querySelector('#turn-cue').hidden"),'paper note arrival animation');
+    await host.send('Page.bringToFront');
+    await clickCell(host,7,7);
+    await guest.wait("document.querySelector('#turn-cue-label')?.textContent==='轮到你落子'",'turn follows server snapshot');
+    ok(await host.eval("document.querySelector('#turn-cue').dataset.attention==='waiting' && !document.querySelector('#turn-cue').classList.contains('cue-pop')"),'previous player returns to quiet cue');
+    await host.send('Page.bringToFront');
+    await guest.wait("document.hidden && document.title.includes('轮到你落子')",'background tab title indicates turn',5000);
+    ok(true,'background title indicates own turn');
+    await guest.send('Page.bringToFront');
+    await guest.wait("!document.hidden && document.title==='联机小游戏厅'",'foreground title restored');
+    ok(true,'foreground stops title pulse');
+    await guest.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
+    ok(await guest.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1 && document.querySelector('#turn-cue').getBoundingClientRect().right<=320"),'cue fits mobile 320px');
+    if(process.env.UI_SCREENSHOT_DIR){
+      const {writeFile}=await import('node:fs/promises');const {join}=await import('node:path');
+      await guest.send('Page.bringToFront');
+      const {data}=await guest.send('Page.captureScreenshot',{format:'png'});
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR,'turn-cue-mobile.png'),Buffer.from(data,'base64'));
+    }
+    await guest.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    ok(await guest.eval("getComputedStyle(document.querySelector('#turn-cue')).animationName==='none'"),'reduced motion disables animation');
+    await guest.eval("document.querySelector('#room-settings-btn').click()");
+    ok(await guest.eval("!document.querySelector('#reminder-visual').disabled && !document.querySelector('#reminder-sound').checked && !document.querySelector('#reminder-vibrate').checked"),'personal reminders editable by ordinary player, optional sound off');
+    await guest.eval("document.querySelector('#reminder-visual').click();document.querySelector('#reminder-title').click()");
+    ok(await guest.eval("document.querySelector('#turn-cue').hidden && JSON.parse(localStorage.getItem('party.turnReminder.v1')).visual===false && JSON.parse(localStorage.getItem('party.turnReminder.v1')).title===false"),'disable visual/title and persist preferences');
+    await guest.eval("document.querySelector('#settings-done').click()");
+    await guest.send('Page.reload');
+    await guest.wait("document.querySelector('#gm-canvas') && document.querySelector('#turn-cue').hidden",'reconnect preserves disabled reminder');
+    ok(await guest.eval("document.title==='联机小游戏厅'"),'title not stuck after reconnect with disabled preference');
+    await guest.eval("document.querySelector('#room-settings-btn').click()");
+    await guest.eval("document.querySelector('#reminder-visual').click();document.querySelector('#reminder-title').click();document.querySelector('#settings-done').click()");
+    ok(await guest.eval("!document.querySelector('#turn-cue').hidden"),'reenable paper cue');
+    await guest.eval("document.querySelector('#leave-btn').click()");
+    await guest.wait("!!document.querySelector('#name-input') && !document.querySelector('#turn-cue')",'leaving clears cue');
+    ok(host.errors.length===0&&guest.errors.length===0,'no reminder JS exceptions');
+  }finally{host.close();guest?.close();}
+}
+
 async function testSeatCards() {
   console.log('\n== Tabletop seat cards ==');
   const host = await Page.open(APP);
@@ -1985,6 +2044,7 @@ async function testAccountPinUi(){
 }
 
 try {
+  if(process.env.UI_TURN_ONLY==='1'){await testTurnReminderUi();console.log('Turn reminder UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_TYPES_ONLY==='1'){
     await testRoomsUi();
     await testAccountPinUi();
@@ -2030,6 +2090,7 @@ try {
     console.log(`\nLobby checks passed: ${passed}`);
     process.exit(0);
   }
+  await testTurnReminderUi();
   await testTabletopRooms();
   await testGomokuUi();
   await testDrawGuessUi();

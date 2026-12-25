@@ -26,6 +26,7 @@
     "web/js/dom-types.js",
     "web/js/room-settings.js",
     "web/js/room-views.js",
-    "web/js/room-controls.js"
+    "web/js/room-controls.js",
+    "web/js/turn-reminder.js"
   ]
 }

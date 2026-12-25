@@ -10,12 +10,14 @@ import { createGomoku } from './games/gomoku.js';
 import { createDrawGuess } from './games/draw_guess.js';
 import { createTank } from './games/tank.js';
 import { createUndercover } from './games/undercover.js';
+import { createTurnReminder } from './turn-reminder.js';
 
 // 房间控制器：会话进入/离开、快照、游戏挂载、房间 UI 与实时帧。
 // 只依赖传入的连接、渲染器及账号方法；协议与游戏实现不变。
 /** @param {import("./controller-types.js").RoomDeps} deps */
 export function createRoomController({state, app, conn, ctx, account, sendOrQueue, render, go, toast, resetProfile}) {
   const {adoptUser, syncUserPoints} = account;
+  const reminder = createTurnReminder();
 
   /** @param {import("./protocol.generated.js").GameKind} kind @param {HTMLElement} stage @param {import("./game-context.js").GameContext} ctx @returns {import("./controller-types.js").GameController} */
   function createGame(kind, stage, ctx) {
@@ -54,6 +56,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   }
 
   function clearGame() {
+    reminder.clear();
     if (state.game) {
       try { state.game.destroy(); } catch { /* ignore */ }
       state.game = null;
@@ -94,6 +97,17 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
           <button id="room-settings-btn" class="btn small settings-trigger" type="button" aria-haspopup="dialog" disabled><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="6" r="2.5" fill="var(--paper-light)" stroke="currentColor" stroke-width="1.5"/><circle cx="16" cy="12" r="2.5" fill="var(--paper-light)" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="18" r="2.5" fill="var(--paper-light)" stroke="currentColor" stroke-width="1.5"/></svg>设置</button>
           <button id="leave-btn" class="btn small" type="button">离开</button>
         </div>
+        <div id="turn-cue" class="turn-cue" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <span class="turn-cue-stamp" aria-hidden="true">
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 20c0-7 4-11 9-11s10 4 10 11l1 7 4 5H9l5-5z" fill="#f8d78a"/>
+              <path d="M20 34q4 7 8 0M24 6v3M8 10l4 4M39 10l-4 4M5 23h4m30 0h4"/>
+              <path d="M17 20c0-4 2-7 5-8" stroke="#fff6da"/>
+            </svg>
+          </span>
+          <div class="turn-cue-copy"><span class="turn-cue-kicker">TABLE SIGNAL · 桌边提醒</span><strong id="turn-cue-label"></strong></div>
+          <span id="turn-cue-detail" class="turn-cue-detail"></span>
+        </div>
         <div id="ready-strip" class="ready-strip" hidden>
           <div class="ready-strip-copy">
             <strong id="ready-summary"></strong>
@@ -129,6 +143,14 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
               <div class="manage-action"><label for="manage-transfer">移交房主</label><select id="manage-transfer"></select><button id="manage-transfer-btn" type="button" class="btn small" disabled>移交</button></div>
               <div class="manage-action"><label for="manage-remove">离线座位</label><select id="manage-remove"></select><button id="manage-remove-btn" type="button" class="btn small" disabled>释放</button></div>
               <small class="muted">释放离线座位不封禁好友，仍可重新加入。</small>
+            </section>
+            <section class="settings-card reminder-settings" aria-labelledby="settings-reminder-title">
+              <h3 id="settings-reminder-title"><span>04</span> 我的提醒</h3>
+              <p class="muted settings-note">仅本浏览器生效，不改变房间规则。音效与震动默认关闭。</p>
+              <label class="setting-row" for="reminder-visual"><span><strong>桌边纸签动效</strong><small>轮到自己操作时出现手绘提示。</small></span><input type="checkbox" role="switch" id="reminder-visual"></label>
+              <label class="setting-row" for="reminder-title"><span><strong>后台标签页提醒</strong><small>切换到其他标签页时显示当前任务。</small></span><input type="checkbox" role="switch" id="reminder-title"></label>
+              <label class="setting-row" for="reminder-sound"><span><strong>轻声提示</strong><small>仅在新回合到来时响一下。</small></span><input type="checkbox" role="switch" id="reminder-sound"></label>
+              <label class="setting-row" for="reminder-vibrate"><span><strong>轻微震动</strong><small>支持的移动设备上提醒一次。</small></span><input type="checkbox" role="switch" id="reminder-vibrate"></label>
             </section>
           </div>
           <div class="settings-foot"><span id="settings-feedback" role="status" aria-live="polite"></span><button id="settings-done" class="btn primary" type="button">完成</button></div>
@@ -196,6 +218,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       logKey: '',
     };
     state.roomShell = shell;
+    reminder.bind();
 
     shell.copy.addEventListener('click', async () => {
       const url = `${location.origin}/r/${state.code}`;
@@ -317,6 +340,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     if (!v) {
       shell.stage.innerHTML = `<div class="waiting-panel"><div class="spinner"></div><div>正在连接房间…</div></div>`;
       updatePointsBadge(null);
+      reminder.update(null,state.status);
       return;
     }
     shell.title.textContent = gameTitle(v.game_kind);
@@ -350,6 +374,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       state.gameKey = v.game_kind;
     }
     state.game.update(v.game, v);
+    reminder.update(v,state.status);
     if (v.readiness?.enforced && v.readiness.open) {
       for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start]')) {
         if (!(btn instanceof HTMLButtonElement)) continue;
@@ -440,6 +465,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
 
 
   function connectionChanged() {
+      if(state.status!=='open')reminder.suspend();
       updateConnBadge();
       if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = state.status !== 'open';
       if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell, state.view, state.status);
