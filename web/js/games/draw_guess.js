@@ -1,5 +1,7 @@
 import { DRAW_GUESS_PICK_MS, DRAW_GUESS_DRAW_MS, DRAW_GUESS_REVEAL_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
+import { paintCountdown } from "../countdown.js";
+import { setMarkup } from "../dom-patch.js";
 // 你画我猜：Canvas 画板（归一化坐标）+ 选词/计分/猜词记录面板。
 // 画手本地即时绘制，同时把笔画分片发给服务端（同一笔的多个分片共享 sid，支持整笔撤销）；
 // 其他人通过 room_state / draw（stroke / undo / clear）消息重绘。
@@ -448,12 +450,12 @@ export function createDrawGuess(stage, ctx) {
     if (g.phase === 'choosing' && g.you_are_drawer) phaseText = '你去选词';
     if (g.phase === 'drawing' && g.drawer) phaseText = `${g.you_are_drawer ? '你在画' : drawerName + ' 在画'}`;
     const ruleTag = g.loose_matching ? `<span class="dg-rule-tag" title="猜词包含答案或答案包含猜词都算中">宽松规则</span>` : '';
-    $banner.innerHTML = `
+    setMarkup($banner,`
       <span class="dg-round">${g.round > 0 ? `第 ${g.round} / ${g.max_rounds} 轮` : ''}</span>
       <span class="dg-phase">${esc(phaseText)}</span>
       ${ruleTag}
       <div class="timer-bar"><div class="timer-fill" id="dg-timer-fill"></div></div>
-      <span class="timer-text" id="dg-timer-text"></span>`;
+      <span class="timer-text" id="dg-timer-text"></span>`);
     updateTimer();
   }
 
@@ -463,16 +465,12 @@ export function createDrawGuess(stage, ctx) {
     if (!fill || !text || !view) return;
     const g = view;
     if (!g.deadline_ms || g.deadline_ms <= 0 || !['choosing', 'drawing', 'reveal'].includes(g.phase)) {
-      fill.style.width = '0%';
-      text.textContent = '';
+      paintCountdown(text,null,{fill});
       return;
     }
     const remain = Math.max(0, g.deadline_ms - ctx.serverNow());
-    text.textContent = `${Math.ceil(remain / 1000)}s`;
     const total = g.phase === 'choosing' ? DRAW_GUESS_PICK_MS : g.phase === 'drawing' ? DRAW_GUESS_DRAW_MS : DRAW_GUESS_REVEAL_MS;
-    const pct = Math.max(0, Math.min(100, (remain / total) * 100));
-    fill.style.width = pct + '%';
-    fill.classList.toggle('low', remain <= 10000);
+    paintCountdown(text,remain,{fill,totalMs:total});
   }
 
   function isHostNow() {

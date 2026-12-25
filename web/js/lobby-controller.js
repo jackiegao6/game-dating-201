@@ -5,6 +5,7 @@ import { esc, gameTitle } from './view-utils.js';
 import { matchesListHtml, leaderboardHtml, playerPanelHtml, roomsListHtml } from './lobby-views.js';
 import { findElement, requireElement } from './dom-types.js';
 import { isGameKind } from './wire-contract.js';
+import { setMarkup, setText } from './dom-patch.js';
 
 // 大厅与加入页控制器：房间入口、列表请求、公开档案与事件绑定。
 /** @param {import("./controller-types.js").LobbyDeps} deps */
@@ -161,6 +162,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     if(profileReturnFocus?.isConnected) profileReturnFocus.focus({preventScroll:true});
     else document.getElementById('user-nick')?.focus({preventScroll:true});
     profileReturnFocus=null;
+    renderRoomList();
+    requestRoomList();
   }
 
   function renderPlayerPanel() {
@@ -178,11 +181,11 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     const scroll=dialog.querySelector('.profile-scroll')?.scrollTop||0;
     const active = document.activeElement;
     const focused=active && dialog.contains(active)?active.id:'';
-    dialog.innerHTML=playerPanelHtml(state.playerPanel, state.user?.nickname);
+    const changed=setMarkup(dialog,playerPanelHtml(state.playerPanel, state.user?.nickname));
     if(!dialog.open) dialog.showModal();
     const scrollBox=dialog.querySelector('.profile-scroll');
-    if(scrollBox) scrollBox.scrollTop=scroll;
-    if(focused) (document.getElementById(focused)||document.getElementById('player-panel-close'))?.focus({preventScroll:true});
+    if(changed && scrollBox) scrollBox.scrollTop=scroll;
+    if(changed && focused) (document.getElementById(focused)||document.getElementById('player-panel-close'))?.focus({preventScroll:true});
   }
 
   /** @param {string} nickname @param {HTMLElement|null} trigger */
@@ -506,7 +509,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
           if (state.user && msg.profile?.nickname === state.user.nickname && Number.isFinite(msg.profile.account_points)) {
             syncUserPoints(msg.profile.account_points);
             const badge=document.querySelector('#user-bar .pb-num');
-            if (badge) badge.textContent=String(state.user.points);
+            if (badge) setText(badge,String(state.user.points));
           }
           renderPlayerPanel();
         }
@@ -516,7 +519,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
         // 快速切换筛选时忽略上一个筛选的迟到响应。兼容旧服务器没有 game 字段的列表。
         if (msg.game !== undefined && (msg.game || '') !== state.roomFilter) break;
         state.roomList = msg.rooms || [];
-        if (state.screen === 'home') renderRoomList();
+        if (state.screen === 'home' && !state.playerPanel) renderRoomList();
         break;
       }
     }
@@ -568,7 +571,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   function refreshVisibleLobby() {
-      if (!document.hidden && state.screen === 'home') requestRoomList();
+      if (!document.hidden && state.screen === 'home' && !state.playerPanel) requestRoomList();
   }
   return {renderHome, renderJoin, requestPlayerMatches, requestRoomList, handleMessage,
     handleProfileError, resetProfile, connectionChanged, bindProfileActions, refreshVisibleLobby};

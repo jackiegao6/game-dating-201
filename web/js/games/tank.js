@@ -1,5 +1,6 @@
 import { TANK_COLS as COLS, TANK_ROWS as ROWS, TANK_ROUND_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
+import { paintCountdown } from "../countdown.js";
 // 坦克大战：2–4 人实时对战（30Hz 服务端权威模拟 + 客户端插值）。
 // 渲染：Canvas 800×600 逻辑坐标（20×15 格，每格 40px）；操作：方向键/WASD 移动，
 // 空格/J 开火；手机端提供虚拟方向键与开火键。收到 tank_tick 实时帧后做约 80ms 插值。
@@ -76,8 +77,8 @@ export function createTank(stage, ctx) {
   let raf = 0;
   let cw = 0;
   let ch = 0;
-  let lastBoardAt = 0;
-  let lastTimerText = '';
+  let lastBoardAt = -Infinity;
+  const settingsDialog = document.getElementById('room-settings');
   let prevPhase = null;
 
   // 输入状态
@@ -103,13 +104,22 @@ export function createTank(stage, ctx) {
     $canvas.height = ch;
     return true;
   }
-  const ro = new ResizeObserver(() => resize());
+  const ro = new ResizeObserver(() => { if(resize()) scheduleFrame(); });
   ro.observe($wrap);
+  settingsDialog?.addEventListener('close',scheduleFrame);
+
+  function scheduleFrame() {
+    if(!raf)raf=requestAnimationFrame(loop);
+  }
 
   function loop() {
+    raf=0;
+    // A native modal makes the arena inert; keep receiving state, but don't
+    // continually repaint the hidden/idle canvas beneath the scrolling dialog.
+    if(settingsDialog?.open)return;
     drawFrame();
     maybeUpdateBoard();
-    raf = requestAnimationFrame(loop);
+    if(view?.phase==='playing')scheduleFrame();
   }
 
   // ------------------------------------------------------------------ 插值取样
@@ -285,20 +295,10 @@ export function createTank(stage, ctx) {
     }
 
     // 顶部 HUD 计时
-    let timerText = '';
-    if (view && view.phase === 'playing' && view.deadline_ms > 0) {
-      const remain = Math.max(0, view.deadline_ms - ctx.serverNow());
-      const total = Math.ceil(remain / 1000);
-      const m = Math.floor(total / 60);
-      const s = total % 60;
-      timerText = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    }
-    if (timerText !== lastTimerText) {
-      lastTimerText = timerText;
-      $hudTimer.textContent = timerText;
-      const remain = view && view.phase === 'playing' && view.deadline_ms > 0 ? view.deadline_ms - ctx.serverNow() : Infinity;
-      $hudTimer.classList.toggle('low', remain <= 20000);
-    }
+    const remain = view && view.phase === 'playing' && view.deadline_ms > 0
+      ? Math.max(0,view.deadline_ms-ctx.serverNow()) : null;
+    const timer=paintCountdown($hudTimer,remain,{format:'clock'});
+    $hudTimer.classList.toggle('low',timer.urgent);
   }
 
   // ------------------------------------------------------------------ 输入
@@ -571,14 +571,14 @@ export function createTank(stage, ctx) {
 
     $hudPhase.textContent = phase === 'playing' ? '对局中' : phase === 'lobby' ? '准备中' : '已结束';
     if (phase !== 'playing') {
-      lastTimerText = '';
-      $hudTimer.textContent = '';
+      paintCountdown($hudTimer,null,{format:'clock'});
+      $hudTimer.classList.remove('low');
     }
     renderOverlay(g);
     renderPanel(g);
-    lastBoardAt = 0; // 立即刷新榜单
+    lastBoardAt = -Infinity; // 状态更新时立即刷新榜单
     resize();
-    if (!raf) raf = requestAnimationFrame(loop);
+    scheduleFrame();
   }
 
   function onTick(tick) {
@@ -596,12 +596,14 @@ export function createTank(stage, ctx) {
     buffer.push({ t: ctx.serverNow(), d: tick });
     while (buffer.length > 8) buffer.shift();
     $wrap.dataset.seq = String(tick.seq);
+    if(!settingsDialog?.open)scheduleFrame();
   }
 
   function destroy() {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     ro.disconnect();
+    settingsDialog?.removeEventListener('close',scheduleFrame);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);
@@ -609,7 +611,7 @@ export function createTank(stage, ctx) {
     stage.innerHTML = '';
   }
 
-  raf = requestAnimationFrame(loop);
+  scheduleFrame();
   return { update, onTick, destroy };
 }
 

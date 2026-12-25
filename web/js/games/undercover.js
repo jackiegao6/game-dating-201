@@ -1,3 +1,4 @@
+import { paintCountdown } from "../countdown.js";
 import { UNDERCOVER_REVEAL_MS as REVEAL_MS, UNDERCOVER_DESCRIBE_MS as DESCRIBE_MS, UNDERCOVER_VOTE_MS as VOTE_MS, UNDERCOVER_RUNOFF_MS as RUNOFF_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 // 谁是卧底：词卡、看词、轮流描述、投票淘汰、本轮描述回顾、最近投票与身份揭晓。
@@ -58,16 +59,12 @@ export function createUndercover(stage, ctx) {
     const active =
       (g.phase === 'reveal' || g.phase === 'describe' || g.phase === 'voting') && g.deadline_ms > 0;
     if (!active) {
-      $fill.style.width = '0%';
-      $time.textContent = '';
+      paintCountdown($time,null,{fill:$fill});
       return;
     }
     const remain = Math.max(0, g.deadline_ms - ctx.serverNow());
-    $time.textContent = `${Math.ceil(remain / 1000)}s`;
     const total = g.phase === 'reveal' ? REVEAL_MS : g.phase === 'describe' ? DESCRIBE_MS : g.runoff_candidates?.length ? RUNOFF_MS : VOTE_MS;
-    $fill.style.width = Math.max(0, Math.min(100, (remain / total) * 100)) + '%';
-    const lowAt = g.phase === 'reveal' ? 2000 : 8000;
-    $fill.classList.toggle('low', remain <= lowAt);
+    paintCountdown($time,remain,{fill:$fill,totalMs:total});
   }
 
   function renderBanner(g) {

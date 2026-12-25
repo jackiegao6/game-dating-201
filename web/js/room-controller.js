@@ -11,6 +11,7 @@ import { createDrawGuess } from './games/draw_guess.js';
 import { createTank } from './games/tank.js';
 import { createUndercover } from './games/undercover.js';
 import { createTurnReminder } from './turn-reminder.js';
+import { setMarkup, setText } from './dom-patch.js';
 
 // 房间控制器：会话进入/离开、快照、游戏挂载、房间 UI 与实时帧。
 // 只依赖传入的连接、渲染器及账号方法；协议与游戏实现不变。
@@ -309,14 +310,14 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     const mine = v?.players?.find((p) => p.id === v.you);
     const pts = mine ? mine.points : state.user?.points;
     if (pts === undefined || pts === null) {
-      el.innerHTML = '';
+      setMarkup(el,'');
       el.hidden = true;
       return;
     }
     el.hidden = false;
     el.title = v?.settlement_pending ? "有对局积分等待入账，当前显示已提交积分" : "我的累计积分（所有游戏通用）";
     el.classList.toggle("pending", !!v?.settlement_pending);
-    el.innerHTML = `<span class="pb-label">${v?.settlement_pending ? "待同步" : "积分"}</span><b class="pb-num">${Number(pts) || 0}</b>`;
+    setMarkup(el,`<span class="pb-label">${v?.settlement_pending ? "待同步" : "积分"}</span><b class="pb-num">${Number(pts) || 0}</b>`);
   }
 
   function updateConnBadge() {
@@ -343,12 +344,12 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       reminder.update(null,state.status);
       return;
     }
-    shell.title.textContent = gameTitle(v.game_kind);
+    setText(shell.title,gameTitle(v.game_kind));
     shell.room.dataset.gameKind = v.game_kind;
     shell.room.dataset.phase = typeof v.game.phase === 'object' ? 'finished' : v.game.phase;
     const online = v.players.filter(p => p.online).length;
-    shell.playerCount.textContent = `${online}/${v.players.length} 在线`;
-    shell.code.textContent = v.room;
+    setText(shell.playerCount,`${online}/${v.players.length} 在线`);
+    setText(shell.code,v.room);
     const playersHtml = buildPlayersHtml(v);
     if (shell.playersHtml !== playersHtml) {
       shell.playersHtml = playersHtml;

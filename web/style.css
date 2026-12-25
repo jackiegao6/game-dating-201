@@ -509,7 +509,7 @@ a { color: var(--accent); }
 .dg-word.masked { letter-spacing: 6px; color: var(--accent-2); }
 .dg-phase { font-size: 13px; color: var(--muted); }
 .timer-bar { flex: 1; min-width: 80px; height: 8px; border-radius: 999px; background: #0d1017; overflow: hidden; border: 1px solid var(--line); }
-.timer-fill { height: 100%; background: var(--accent); width: 100%; transition: width .25s linear; }
+.timer-fill { height: 100%; background: var(--accent); width: 100%; transform:scaleX(0); transform-origin:left center; transition:transform .25s linear; }
 .timer-fill.low { background: var(--bad); }
 .timer-text { font-variant-numeric: tabular-nums; font-size: 14px; min-width: 36px; text-align: right; }
 .dg-canvas-wrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #fff; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); }

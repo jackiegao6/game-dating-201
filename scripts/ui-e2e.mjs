@@ -1678,6 +1678,130 @@ async function testTabletopRooms() {
 }
 
 
+async function testLowTimeAcrossGames() {
+  console.log('\n== Unified low-time game clocks ==');
+  const suffix=Date.now().toString(36).slice(-4);
+  const games=[
+    ['gomoku',2,'[data-clock=move] .v',null],
+    ['draw_guess',3,'#dg-timer-text','[data-start]'],
+    ['tank',2,'#tk-timer','[data-tk-start]'],
+    ['undercover',4,'#uc-timer-text','[data-uc-start]'],
+  ];
+  for(const [kind,n,clock,start] of games){
+    const pages=[];
+    const host=await Page.open(APP);pages.push(host);
+    try{
+      await host.wait("!!document.querySelector('#name-input')",'timer lobby');
+      await resetToGuest(host,'timer clean lobby');
+      await setInput(host,'#name-input','Time'+kind.slice(0,2)+suffix);
+      if(kind==='gomoku')await setSelect(host,'#home-move','15');
+      await host.eval(`document.querySelector('[data-create="${kind}"]').click()`);
+      const code=await host.wait("(()=>{const code=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(code||'')?code:''})()",'timer room');
+      for(let i=1;i<n;i++){
+        const guest=await Page.open(APP+'/r/'+code);pages.push(guest);
+        await guest.wait("!!document.querySelector('#join-name')",'timer join');
+        await setInput(guest,'#join-name','T'+kind.slice(0,2)+i+suffix);
+        await guest.eval("document.querySelector('#join-go').click()");
+        await host.wait(`document.querySelectorAll('#players .chip').length===${i+1}`,'timer seats');
+      }
+      await host.send('Page.bringToFront');
+      if(start){
+        await host.wait(`(()=>{const b=document.querySelector(${JSON.stringify(start)});return b&&!b.disabled})()`,'timer start');
+        await host.eval(`document.querySelector(${JSON.stringify(start)}).click()`);
+      }
+      const readClock=()=>host.eval(`document.querySelector(${JSON.stringify(clock)})?.textContent||''`);
+      await host.wait(`/^([0-9]+s|[0-9]+:[0-9]{2})$/.test(document.querySelector(${JSON.stringify(clock)})?.textContent||'')`,'clock displayed');
+      // Preserve the authoritative server state. Advance only the browser's
+      // display clock in this disposable test tab, rather than waiting 3 min.
+      const value=await readClock();
+      const seconds=value.includes(':')?value.split(':').map(Number).reduce((a,b)=>a*60+b,0):parseInt(value,10);
+      if(seconds>10)await host.eval(`window.__clockNow=Date.now;Date.now=()=>window.__clockNow()+${Math.max(0,(seconds-9)*1000)}`);
+      await host.wait(`document.querySelector(${JSON.stringify(clock)})?.classList.contains('countdown-pulse')`,kind+' urgent clock');
+      ok(await host.eval(`(()=>{const el=document.querySelector(${JSON.stringify(clock)});return el.classList.contains('countdown-urgent')&&getComputedStyle(el).animationName==='countdown-heartbeat'})()`),kind+' red 10s scale pulse');
+      if(kind==='gomoku'){
+        await host.send('Emulation.setDeviceMetricsOverride',{width:390,height:800,deviceScaleFactor:1,mobile:true});
+        if(process.env.UI_SCREENSHOT_DIR){
+          const {writeFile}=await import('node:fs/promises');const {join}=await import('node:path');
+          const {data}=await host.send('Page.captureScreenshot',{format:'png'});
+          await writeFile(join(process.env.UI_SCREENSHOT_DIR,'countdown-mobile.png'),Buffer.from(data,'base64'));
+        }
+        await host.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+        ok(await host.eval(`(()=>{const el=document.querySelector(${JSON.stringify(clock)});return el.classList.contains('countdown-urgent')&&getComputedStyle(el).animationName==='none'})()`),'reduced motion keeps red and removes pulse');
+      }
+      if(kind==='tank'){
+        await host.eval("if(window.__clockNow)Date.now=window.__clockNow");
+        await host.eval(`(()=>{
+          const ctx=CanvasRenderingContext2D.prototype,orig=ctx.fillRect;
+          window.__arenaDraws=0;
+          ctx.fillRect=function(x,y,w,h){if(this.canvas.id==='tk-canvas'&&x===0&&y===0&&w===800&&h===600)window.__arenaDraws++;return orig.call(this,x,y,w,h)};
+        })()`);
+        await host.wait("window.__arenaDraws>2",'active arena draws');
+        await host.eval("document.querySelector('#room-settings-btn').click()");
+        const before=await host.eval("({draws:window.__arenaDraws,seq:Number(document.querySelector('#tk-wrap').dataset.seq||0)})");
+        await sleep(450);
+        const after=await host.eval("({draws:window.__arenaDraws,seq:Number(document.querySelector('#tk-wrap').dataset.seq||0)})");
+        ok(after.draws-before.draws<=1&&after.seq>before.seq,'arena paint pauses in settings but server ticks continue');
+        await host.eval("document.querySelector('#settings-done').click()");
+        await host.wait(`window.__arenaDraws>${after.draws+2}`,'arena resumes drawing after modal close');
+        ok(true,'active arena rendering resumes immediately');
+      }
+      ok(host.errors.length===0,kind+' clock page has no JS errors');
+    }finally{
+      for(const page of pages)page.close();
+    }
+  }
+}
+
+async function testDialogScrollPerf() {
+  console.log('\n== Dialog scrolling / idle canvas ==');
+  const page=await Page.open(APP);
+  const baseline=process.env.SCROLL_BASELINE==='1';
+  try {
+    await page.wait("!!document.querySelector('#name-input')",'scroll lobby');
+    await resetToGuest(page,'clean scroll lobby');
+    await setInput(page,'#name-input','Scroll'+Date.now().toString(36).slice(-5));
+    await page.eval("document.querySelector('[data-create=tank]').click()");
+    await page.wait("!!document.querySelector('#tk-canvas') && !document.querySelector('#room-settings-btn').disabled",'tank waiting room');
+    await page.send('Emulation.setDeviceMetricsOverride',{width:390,height:620,deviceScaleFactor:1,mobile:true});
+    await page.eval("document.querySelector('#room-settings-btn').click()");
+    await page.wait("document.querySelector('#room-settings').open",'settings opened');
+    await page.eval(`(()=>{
+      const ctx=CanvasRenderingContext2D.prototype,orig=ctx.fillRect;
+      window.__idleCanvasDraws=0;
+      ctx.fillRect=function(x,y,w,h){if(this.canvas.id==='tk-canvas'&&x===0&&y===0&&w===800&&h===600)window.__idleCanvasDraws++;return orig.call(this,x,y,w,h)};
+    })()`);
+    await page.send('Performance.enable');
+    const before=await page.send('Performance.getMetrics');
+    const bounds=await page.eval("(()=>{const el=document.querySelector('#room-settings .settings-body'),r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,range:el.scrollHeight-el.clientHeight}})()");
+    for(let i=0;i<9;i++){
+      await page.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:bounds.x,y:bounds.y,deltaX:0,deltaY:72});
+      await sleep(110);
+    }
+    const after=await page.send('Performance.getMetrics');
+    const measure=await page.eval("({draws:window.__idleCanvasDraws,scroll:document.querySelector('#room-settings .settings-body').scrollTop,blur:getComputedStyle(document.querySelector('#room-settings'),'::backdrop').backdropFilter})");
+    const delta=name=>after.metrics.find(x=>x.name===name).value-before.metrics.find(x=>x.name===name).value;
+    console.log('SETTINGS_METRICS '+JSON.stringify({...measure,range:bounds.range,layout:delta('LayoutCount'),script_ms:Math.round(delta('ScriptDuration')*1000)}));
+    ok(bounds.range>0&&measure.scroll>0,'settings scroll through one native region');
+    if(!baseline){
+      ok(measure.blur==='none'&&measure.draws<=2,'no modal blur or repeated idle tank canvas draws while scrolling');
+    }
+    await page.eval("document.querySelector('#settings-done').click();document.querySelector('#leave-btn').click()");
+    await page.wait("!!document.querySelector('#user-nick')",'return to profile');
+    await page.eval("document.querySelector('#user-nick').click()");
+    await page.wait("!!document.querySelector('#player-panel .profile-scroll') && !!document.querySelector('#profile-account-points')",'profile loaded');
+    const profile=await page.eval("(()=>{const el=document.querySelector('.profile-scroll'),r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,range:el.scrollHeight-el.clientHeight,blur:getComputedStyle(document.querySelector('#player-panel'),'::backdrop').backdropFilter}})()");
+    for(let i=0;i<7;i++){
+      await page.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:profile.x,y:profile.y,deltaX:0,deltaY:80});
+      await sleep(100);
+    }
+    const profileScroll=await page.eval("document.querySelector('.profile-scroll').scrollTop");
+    console.log('PROFILE_METRICS '+JSON.stringify({...profile,scroll:profileScroll}));
+    ok(profile.range>0&&profileScroll>0,'profile scroll through one native region');
+    if(!baseline)ok(profile.blur==='none','profile uses static modal dimming');
+    ok(page.errors.length===0,'scroll dialogs have no JavaScript errors');
+  }finally{page.close();}
+}
+
 async function testTurnReminderUi() {
   console.log('\n== Table signal animation ==');
   const host=await Page.open(APP);
@@ -2044,6 +2168,8 @@ async function testAccountPinUi(){
 }
 
 try {
+  if(process.env.UI_SCROLL_ONLY==='1'){await testDialogScrollPerf();console.log('Dialog scroll checks passed: '+passed);process.exit(0);}
+  if(process.env.UI_LOW_TIME_ONLY==='1'){await testLowTimeAcrossGames();console.log('Low time UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_TURN_ONLY==='1'){await testTurnReminderUi();console.log('Turn reminder UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_TYPES_ONLY==='1'){
     await testRoomsUi();
@@ -2090,6 +2216,8 @@ try {
     console.log(`\nLobby checks passed: ${passed}`);
     process.exit(0);
   }
+  await testDialogScrollPerf();
+  await testLowTimeAcrossGames();
   await testTurnReminderUi();
   await testTabletopRooms();
   await testGomokuUi();

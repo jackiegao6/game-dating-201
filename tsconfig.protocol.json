@@ -27,6 +27,8 @@
     "web/js/room-settings.js",
     "web/js/room-views.js",
     "web/js/room-controls.js",
-    "web/js/turn-reminder.js"
+    "web/js/turn-reminder.js",
+    "web/js/countdown.js",
+    "web/js/dom-patch.js"
   ]
 }

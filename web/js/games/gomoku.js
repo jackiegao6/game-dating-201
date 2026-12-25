@@ -1,4 +1,6 @@
 import { GOMOKU_SIZE as SIZE } from "../protocol.generated.js";
+import { paintCountdown } from "../countdown.js";
+import { setMarkup } from "../dom-patch.js";
 // 五子棋棋盘渲染与交互。棋盘状态完全来自服务端视图（view.board），局部只保存悬停高亮。
 
 
@@ -266,7 +268,7 @@ export function createGomoku(stage, ctx) {
       const detail = v.result_text ? ` · ${esc(v.result_text)}` : '';
       html = `<div class="result-banner"><strong>${title}</strong><span class="muted">${detail}</span></div>`;
     }
-    statusEl.innerHTML = html;
+    setMarkup(statusEl,html);
   }
 
   function clocksHtml(v) {
@@ -298,8 +300,10 @@ export function createGomoku(stage, ctx) {
       } else {
         remain = Math.max(0, deadline - now);
       }
-      if (vEl) vEl.textContent = fmtClock(remain);
-      el.classList.toggle('low', remain <= 10000);
+      if (vEl) {
+        const state=paintCountdown(vEl,remain,{format:'clock',paused:!!view.time_paused});
+        el.classList.toggle('low',state.urgent);
+      }
     }
   }
 

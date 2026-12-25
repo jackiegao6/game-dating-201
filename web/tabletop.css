@@ -424,7 +424,7 @@ body {
   box-shadow: 5px 6px 0 #26352c66; padding: 0; overflow: hidden;
 }
 .room-settings[open] { display: flex; flex-direction: column; }
-.room-settings::backdrop { background: #27392f82; backdrop-filter: blur(2px); }
+.room-settings::backdrop { background: #27392f9c; }
 .settings-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:18px 20px 14px;
   background: #f7efd8 var(--graph-paper); background-size:24px 24px; border-bottom:1.5px dashed var(--rule); flex:none; }
 .settings-kicker { font-weight: 800; letter-spacing: 1px; color: var(--ink-muted); font-size: 10px; }
@@ -432,6 +432,7 @@ body {
 .settings-head p { margin: 0; font-size: 12px; line-height: 1.45; }
 .settings-close { width: 34px; height: 34px; font-size: 25px; line-height: 1; padding: 0; }
 .settings-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 14px 18px; display: grid; gap: 12px; }
+.room .room-settings .settings-body { flex:1 1 auto; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; scroll-behavior:auto; touch-action:pan-y; }
 .settings-card { min-width:0; padding: 13px 14px; background: var(--paper-light); border: 1.5px solid #a7ad98;
   border-radius: var(--paper-radius); box-shadow: 2px 2px 0 #b7ae965e; }
 .settings-card h3 { display:flex; gap: 8px; align-items:center; font-size: 15px; margin: 0 0 10px; }
@@ -502,7 +503,7 @@ body {
 
 /* Account protection dialog shares the room-settings paper language. */
 .pin-dialog { color:var(--ink,#303b33); background:var(--paper,#fbf7eb); border:2px solid var(--ink,#303b33); border-radius:17px 21px 14px 19px; padding:0; width:min(420px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; box-shadow:4px 5px 0 #26352c66; }
-.pin-dialog::backdrop { background:#27392f85; backdrop-filter:blur(2px); }
+.pin-dialog::backdrop { background:#27392f9c; }
 .pin-dialog .settings-head { position:sticky; top:0; z-index:1; }
 .pin-dialog .settings-body { display:grid; gap:12px; padding:16px; }
 .pin-field { display:grid; gap:5px; }
@@ -561,4 +562,23 @@ body {
 }
 @media(prefers-reduced-motion:reduce){
   .turn-cue.cue-pop,.turn-cue.cue-pop .turn-cue-stamp { animation:none; }
+}
+
+
+/* Low-time urgency: red ink + a short heartbeat scale, with no geometry
+   changes. The shared JS timer changes classes only at the threshold. */
+.room :is(.timer-text,.tk-timer,.gm-clock .v).countdown-urgent {
+  color:var(--bad); font-weight:800;
+}
+.room :is(.timer-text,.tk-timer,.gm-clock .v).countdown-pulse {
+  animation:countdown-heartbeat 1s ease-in-out infinite;
+  transform-origin:center;
+}
+@keyframes countdown-heartbeat {
+  0%,100% { transform:scale(1); }
+  28% { transform:scale(1.20); }
+  62% { transform:scale(1); }
+}
+@media(prefers-reduced-motion:reduce){
+  .room :is(.timer-text,.tk-timer,.gm-clock .v).countdown-pulse { animation:none; }
 }
