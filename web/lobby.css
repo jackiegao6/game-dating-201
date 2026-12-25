@@ -254,3 +254,11 @@
   .profile-stamp > span { width:27px; height:27px; }
   .profile-form-chip { min-width:62px; padding:5px 6px; }
 }
+
+
+/* Stable archive skeleton: the heading, overview and scroll node are not
+   replaced when filters/pagination update; keep status space reserved. */
+.profile-avatar-slot { display:contents; }
+.profile-load-status { min-height:1.5em; margin:5px 0; font-size:11px; line-height:1.5; }
+.profile-pages[hidden] { display:none; }
+.profile-matches[aria-busy="true"] { color:var(--ink-muted); }

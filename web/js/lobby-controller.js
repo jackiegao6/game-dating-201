@@ -2,10 +2,10 @@
 import { MAX_NAME_LEN, ROOM_CODE_LEN, DRAW_GUESS_DRAW_MS } from './protocol.generated.js';
 import { saveName } from './storage.js';
 import { esc, gameTitle } from './view-utils.js';
-import { matchesListHtml, leaderboardHtml, playerPanelHtml, roomsListHtml } from './lobby-views.js';
+import { matchesListHtml, leaderboardHtml, playerPanelShellHtml, playerPanelParts, roomsListHtml } from './lobby-views.js';
 import { findElement, requireElement } from './dom-types.js';
 import { isGameKind } from './wire-contract.js';
-import { setMarkup, setText } from './dom-patch.js';
+import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 
 // 大厅与加入页控制器：房间入口、列表请求、公开档案与事件绑定。
 /** @param {import("./controller-types.js").LobbyDeps} deps */
@@ -162,48 +162,82 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     if(profileReturnFocus?.isConnected) profileReturnFocus.focus({preventScroll:true});
     else document.getElementById('user-nick')?.focus({preventScroll:true});
     profileReturnFocus=null;
+    renderCommunityLists();
     renderRoomList();
     requestRoomList();
   }
 
   function renderPlayerPanel() {
     const slot=document.getElementById('player-panel-slot');
-    if(!slot||!state.playerPanel) return;
+    const p=state.playerPanel;
+    if(!slot||!p) return;
     let dialog=findElement('player-panel',HTMLDialogElement);
     if(!dialog) {
       dialog=document.createElement('dialog');
       dialog.id='player-panel';
       dialog.className='player-panel profile-dialog';
       dialog.setAttribute('aria-labelledby','profile-title');
+      dialog.innerHTML=playerPanelShellHtml();
       dialog.addEventListener('cancel',e=>{e.preventDefault();closePlayerPanel();});
       slot.append(dialog);
     }
-    const scroll=dialog.querySelector('.profile-scroll')?.scrollTop||0;
     const active = document.activeElement;
     const focused=active && dialog.contains(active)?active.id:'';
-    const changed=setMarkup(dialog,playerPanelHtml(state.playerPanel, state.user?.nickname));
-    if(!dialog.open) dialog.showModal();
-    const scrollBox=dialog.querySelector('.profile-scroll');
-    if(changed && scrollBox) scrollBox.scrollTop=scroll;
-    if(changed && focused) (document.getElementById(focused)||document.getElementById('player-panel-close'))?.focus({preventScroll:true});
+    const parts=playerPanelParts(p,state.user?.nickname);
+    setMarkup(requireElement('profile-avatar',HTMLElement),parts.avatar);
+    setText(requireElement('profile-title',HTMLElement),parts.display);
+    setText(requireElement('profile-subtitle',HTMLElement),parts.subtitle);
+    setMarkup(requireElement('profile-overview',HTMLElement),parts.overview);
+    setMarkup(requireElement('profile-filters',HTMLElement),parts.filters);
+    setText(requireElement('profile-load-status',HTMLElement),parts.status);
+    const rows=requireElement('player-matches',HTMLElement);
+    rows.setAttribute('aria-busy',String(p.loading));
+    // Old rows remain physically mounted during a request. Never collapse
+    // the scroll range to a loading placeholder on pagination or refresh.
+    rows.inert=p.loading&&p.matches!==null;
+    setMarkup(rows,parts.body);
+    requireElement('profile-pages',HTMLElement).hidden=!p.profile;
+    setText(requireElement('profile-page-label',HTMLElement),parts.page);
+    requireElement('profile-prev',HTMLButtonElement).disabled=p.loading||p.page===0;
+    requireElement('profile-next',HTMLButtonElement).disabled=p.loading||!p.hasMore;
+    requireElement('profile-refresh',HTMLButtonElement).disabled=p.loading;
+    if(!dialog.open)dialog.showModal();
+    if(focused&&!active?.isConnected)(document.getElementById(focused)||document.getElementById('player-panel-close'))?.focus({preventScroll:true});
   }
 
   /** @param {string} nickname @param {HTMLElement|null} trigger */
   function openPlayer(nickname, trigger) {
     if (!nickname || state.screen!=='home') return;
-    if (!state.playerPanel) profileReturnFocus=trigger||(document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    state.playerPanel = {nickname,game:'',page:0,loading:true,matches:null,profile:null,results:[],hasMore:false,error:''};
+    const previous=state.playerPanel;
+    if(previous&&(previous.nickname===nickname||previous.profile?.nickname===nickname))return;
+    if (!previous) profileReturnFocus=trigger||(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    state.playerPanel = {nickname,game:'',page:0,loading:true,matches:null,profile:null,results:[],hasMore:false,error:'',loadedGame:null,loadedPage:null};
     renderPlayerPanel();
+    const scroller=document.querySelector('#player-panel .profile-scroll');
+    if(scroller)scroller.scrollTop=0;
     requestPlayerMatches(nickname,'',0);
   }
 
-  /** @param {import("./controller-types.js").GameFilter} game @param {number} page */
-  function changeProfilePage(game,page) {
+  /** @param {import("./controller-types.js").GameFilter} game @param {number} page @param {boolean} [force] */
+  function changeProfilePage(game,page,force=false) {
     const p=state.playerPanel;
-    if(!p) return;
-    state.playerPanel={...p,game,page,loading:true,matches:null,results:[],error:''};
+    if(!p || (p.game===game&&p.page===page&&(p.loading||(!force&&!p.error)))) return;
+    state.playerPanel={...p,game,page,loading:true,error:''};
     renderPlayerPanel();
     requestPlayerMatches(p.nickname,game,page);
+  }
+
+  function renderCommunityLists(){
+    const matches=document.getElementById('matches-list');
+    const leaderboard=document.getElementById('leaderboard-list');
+    if(matches){
+      matches.setAttribute('aria-busy','false');
+      setAnchoredMarkup(matches,matchesListHtml(state.matches));
+    }
+    if(leaderboard){
+      leaderboard.setAttribute('aria-busy','false');
+      setAnchoredMarkup(leaderboard,leaderboardHtml(state.leaderboard,state.user?.nickname));
+    }
   }
 
   function visibleRooms() {
@@ -240,6 +274,12 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   function renderHome() {
+    if(state.playerPanel&&findElement('player-panel',HTMLDialogElement)?.open){
+      const bar=document.getElementById('user-bar');
+      if(bar){bar.outerHTML=userBarHtml();bindUserBar();}
+      renderPlayerPanel();
+      return;
+    }
     app.innerHTML = `
       <div class="home lobby">
         <div class="home-card lobby-card">
@@ -372,15 +412,13 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     });
     requireElement('quick-join',HTMLElement).addEventListener('click', quickJoin);
     requireElement('matches-refresh',HTMLElement).addEventListener('click', () => {
-      state.matches = null;
       const box = document.getElementById('matches-list');
-      if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
+      if (box) box.setAttribute('aria-busy','true');
       requestMatches();
     });
     requireElement('leaderboard-refresh',HTMLElement).addEventListener('click', () => {
-      state.leaderboard = null;
       const box = document.getElementById('leaderboard-list');
-      if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
+      if (box) box.setAttribute('aria-busy','true');
       requestLeaderboard();
     });
     bindUserBar();
@@ -487,17 +525,17 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     switch (msg.type) {
       case 'match_list': {
         state.matches = msg.matches || [];
-        if (state.screen === 'home') {
+        if (state.screen === 'home' && !state.playerPanel) {
           const box = document.getElementById('matches-list');
-          if (box) box.innerHTML = matchesListHtml(state.matches);
+          if (box) {box.setAttribute('aria-busy','false');setAnchoredMarkup(box,matchesListHtml(state.matches));}
         }
         break;
       }
       case 'leaderboard': {
         state.leaderboard = msg.entries || [];
-        if (state.screen === 'home') {
+        if (state.screen === 'home' && !state.playerPanel) {
           const box = document.getElementById('leaderboard-list');
-          if (box) box.innerHTML = leaderboardHtml(state.leaderboard, state.user?.nickname);
+          if (box) {box.setAttribute('aria-busy','false');setAnchoredMarkup(box,leaderboardHtml(state.leaderboard,state.user?.nickname));}
         }
         break;
       }
@@ -505,7 +543,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
         const p = state.playerPanel;
         // Ignore stale player/filter/page responses; old servers still return default recent history.
         if (p && state.screen === 'home' && p.nickname === msg.nickname && (p.game || '') === (msg.game || '') && p.page === (msg.page ?? 0)) {
-          state.playerPanel = { ...p, loading:false, error:'', matches:msg.matches||[], profile:msg.profile||null, results:msg.results||[], hasMore:!!msg.has_more };
+          state.playerPanel = { ...p, loading:false, error:'', matches:msg.matches||[], profile:msg.profile||null, results:msg.results||[], hasMore:!!msg.has_more,loadedGame:p.game,loadedPage:p.page };
           if (state.user && msg.profile?.nickname === state.user.nickname && Number.isFinite(msg.profile.account_points)) {
             syncUserPoints(msg.profile.account_points);
             const badge=document.querySelector('#user-bar .pb-num');
@@ -529,11 +567,14 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   /** @param {string} code @param {string} message */
   function handleProfileError(code, message) {
     if (code === 'store_error' && state.screen === 'home' && state.playerPanel?.loading) {
-      state.playerPanel.loading=false;
-      state.playerPanel.error=message || '档案加载失败';
+      const p=state.playerPanel;
+      p.loading=false;
+      if(p.loadedPage!==null&&p.loadedGame!==null){p.page=p.loadedPage;p.game=p.loadedGame;}
+      p.error=message || '档案加载失败';
       renderPlayerPanel();
       return true;
     }
+    if(code==='store_error'){document.getElementById('matches-list')?.setAttribute('aria-busy','false');document.getElementById('leaderboard-list')?.setAttribute('aria-busy','false');}
     return false;
   }
 
@@ -566,7 +607,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
       if(filter instanceof HTMLElement) { const game=filter.dataset.profileGame; if (game === '' || isGameKind(game)) changeProfilePage(game,0); return; }
       if(e.target.closest('#profile-prev') && p.page>0 && !p.loading) changeProfilePage(p.game,p.page-1);
       if(e.target.closest('#profile-next') && p.hasMore && !p.loading) changeProfilePage(p.game,p.page+1);
-      if(e.target.closest('#profile-refresh')) changeProfilePage(p.game,p.page);
+      if(e.target.closest('#profile-refresh')) changeProfilePage(p.game,p.page,true);
     });
   }
 

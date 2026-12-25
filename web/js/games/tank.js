@@ -1,6 +1,7 @@
 import { TANK_COLS as COLS, TANK_ROWS as ROWS, TANK_ROUND_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 import { paintCountdown } from "../countdown.js";
+import { setMarkup } from "../dom-patch.js";
 // 坦克大战：2–4 人实时对战（30Hz 服务端权威模拟 + 客户端插值）。
 // 渲染：Canvas 800×600 逻辑坐标（20×15 格，每格 40px）；操作：方向键/WASD 移动，
 // 空格/J 开火；手机端提供虚拟方向键与开火键。收到 tank_tick 实时帧后做约 80ms 插值。
@@ -481,7 +482,7 @@ export function createTank(stage, ctx) {
     const list = view.tanks || [];
     const killsMode = view.mode === 'kills';
     const target = view.kill_target || 5;
-    $board.innerHTML = list
+    setMarkup($board,list
       .map((vt) => {
         const t = (tanks || []).find((x) => x.player === vt.player) || vt;
         const me = t.player === ctx.me();
@@ -507,7 +508,7 @@ export function createTank(stage, ctx) {
           <span class="tk-state">${esc(state)}</span>
         </div>`;
       })
-      .join('');
+      .join(''));
   }
 
   function maybeUpdateBoard() {

@@ -35,6 +35,8 @@ export interface PlayerPanel {
   profile: PlayerArchiveProfile | null;
   results: PersonalMatchResult[];
   hasMore: boolean;
+  loadedGame: GameFilter | null;
+  loadedPage: number | null;
 }
 export interface GameController {
   update(game: GameView, room: RoomView): void;

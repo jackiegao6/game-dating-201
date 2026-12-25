@@ -1678,6 +1678,87 @@ async function testTabletopRooms() {
 }
 
 
+async function testArchiveScrollAudit() {
+  console.log('\n== Populated own-history scroll audit ==');
+  const baseline=process.env.ARCHIVE_BASELINE==='1';
+  const page=await Page.open(APP);
+  try{
+    await page.wait("!!document.querySelector('#name-input')",'archive lobby');
+    await resetToGuest(page,'clean archive lobby');
+    await setInput(page,'#name-input','AuditOwner');
+    await page.eval("document.querySelector('#account-login-btn').click()");
+    await page.wait("document.querySelector('#user-nick')?.textContent==='AuditOwner'",'own account');
+    await page.send('Emulation.setDeviceMetricsOverride',{width:390,height:650,deviceScaleFactor:1,mobile:true});
+    await page.eval("document.querySelector('#user-nick').click()");
+    await page.wait("document.querySelectorAll('#player-matches .match-row').length===20 && !document.querySelector('#profile-next').disabled",'seeded own records');
+    const before=await page.eval(`(()=>{
+      const el=document.querySelector('.profile-scroll'), r=el.getBoundingClientRect();
+      return {x:r.left+r.width/2,y:r.top+r.height/2,range:el.scrollHeight-el.clientHeight}
+    })()`);
+    for(let i=0;i<10;i++){
+      await page.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:before.x,y:before.y,deltaY:80,deltaX:0});
+      await sleep(60);
+    }
+    ok(await page.eval("document.querySelector('.profile-scroll').scrollTop>0"),'populated own history scrolls');
+    const during=await page.eval(`(()=>{
+      const el=document.querySelector('.profile-scroll');el.scrollTop=el.scrollHeight;
+      window.__archiveScrollNode=el;
+      const top=el.scrollTop,range=el.scrollHeight-el.clientHeight;
+      document.querySelector('#profile-next').click();
+      const next=document.querySelector('.profile-scroll');
+      return {same:el===next,top,loadingTop:next.scrollTop,range,loadingRange:next.scrollHeight-next.clientHeight,loadingRows:document.querySelectorAll('#player-matches .match-row').length}
+    })()`);
+    console.log('ARCHIVE_LOADING_METRICS '+JSON.stringify(during));
+    if(!baseline)ok(during.same&&during.loadingRows===20&&Math.abs(during.top-during.loadingTop)<2,'next page retains scroll node, content height and reading position while loading');
+    await page.wait("document.querySelector('.profile-pages').textContent.includes('第 2 页') && !document.querySelector('#profile-next').disabled && document.querySelectorAll('#player-matches .match-row').length===20",'second page loaded');
+    if(!baseline){
+      ok(await page.eval("window.__archiveScrollNode===document.querySelector('.profile-scroll')"),'actual response preserves scroll container');
+      const refresh=await page.eval(`(()=>{
+        const el=document.querySelector('.profile-scroll');el.scrollTop=Math.max(100,el.scrollHeight-el.clientHeight-60);const top=el.scrollTop;
+        document.querySelector('#profile-refresh').click();return {same:el===document.querySelector('.profile-scroll'),top,actual:el.scrollTop,rows:document.querySelectorAll('#player-matches .match-row').length}
+      })()`);
+      ok(refresh.same&&refresh.rows===20&&Math.abs(refresh.top-refresh.actual)<2,'refresh keeps existing rows and scroll position');
+      await page.wait("document.querySelector('#player-matches').getAttribute('aria-busy')==='false'",'refresh complete');
+      await page.eval("document.querySelector('#profile-filter-tank').click()");
+      await page.wait("document.querySelector('#profile-filter-tank').getAttribute('aria-pressed')==='true' && document.querySelector('#player-matches').getAttribute('aria-busy')==='false'",'filter response');
+      ok(await page.eval("window.__archiveScrollNode===document.querySelector('.profile-scroll')"),'filter also retains stable native scroll region');
+      ok(await page.eval("getComputedStyle(document.documentElement).overflowY==='hidden'"),'modal prevents background page scrolling');
+      await page.eval("document.querySelector('#player-panel-close').click()");
+      ok(await page.eval("document.activeElement?.id==='user-nick'"),'own archive close restores original focus');
+      ok(await page.eval("getComputedStyle(document.documentElement).overflowY!=='hidden'"),'closing modal restores document scrolling');
+      const anchorChecks=await page.eval(`(async()=>{
+        const {updateLog}=await import('/js/room-views.js');
+        const {setAnchoredMarkup}=await import('/js/dom-patch.js');
+        const el=document.createElement('div');el.style.cssText='position:fixed;left:-10000px;top:0;width:240px;height:110px;overflow:auto';document.body.append(el);
+        try{
+          const shell={log:el,logKey:''};
+          const mk=i=>({ts:1700000000000+i*1000,text:'测试聊天 '+i});
+          const rows=Array.from({length:40},(_,i)=>mk(i));const v={players:[],log:rows};
+          updateLog(shell,v);
+          const followsInitially=el.scrollHeight-el.clientHeight-el.scrollTop<=2;
+          const child=el.firstElementChild;updateLog(shell,v);const unchanged=child===el.firstElementChild;
+          el.scrollTop=250;
+          const edge=el.getBoundingClientRect().top;
+          const anchor=[...el.children].find(row=>row.getBoundingClientRect().bottom>edge+1);
+          const value=anchor.textContent,offset=anchor.getBoundingClientRect().top-edge;
+          updateLog(shell,{...v,log:[...rows.slice(1),mk(40)]});
+          const now=[...el.children].find(row=>row.textContent===value);
+          const preserved=!!now&&Math.abs(now.getBoundingClientRect().top-edge-offset)<3&&el.scrollTop<el.scrollHeight-el.clientHeight-40;
+          el.scrollTop=el.scrollHeight;updateLog(shell,{...v,log:[...rows.slice(2),mk(40),mk(41)]});
+          const followsTail=el.scrollHeight-el.clientHeight-el.scrollTop<=2;
+          setAnchoredMarkup(el,'<p>one</p><p>two</p>');const first=el.firstElementChild;
+          setAnchoredMarkup(el,'<p>one</p><p>two</p>');
+          return {followsInitially,unchanged,preserved,followsTail,unchangedList:first===el.firstElementChild};
+        }finally{el.remove()}
+      })()`);
+      ok(anchorChecks.followsInitially&&anchorChecks.followsTail,'new chat followers still track bottom');
+      ok(anchorChecks.unchanged&&anchorChecks.unchangedList,'duplicate feeds do not replace existing elements');
+      ok(anchorChecks.preserved,'reader retains visible chat row even when the log rolls over');
+    }
+    ok(page.errors.length===0,'archive has no JS errors');
+  }finally{page.close();}
+}
+
 async function testLowTimeAcrossGames() {
   console.log('\n== Unified low-time game clocks ==');
   const suffix=Date.now().toString(36).slice(-4);
@@ -2168,6 +2249,7 @@ async function testAccountPinUi(){
 }
 
 try {
+  if(process.env.UI_ARCHIVE_AUDIT_ONLY==='1'){await testArchiveScrollAudit();console.log('Archive scroll checks passed: '+passed);process.exit(0);}
   if(process.env.UI_SCROLL_ONLY==='1'){await testDialogScrollPerf();console.log('Dialog scroll checks passed: '+passed);process.exit(0);}
   if(process.env.UI_LOW_TIME_ONLY==='1'){await testLowTimeAcrossGames();console.log('Low time UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_TURN_ONLY==='1'){await testTurnReminderUi();console.log('Turn reminder UI checks passed: '+passed);process.exit(0);}

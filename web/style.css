@@ -672,3 +672,17 @@ a { color: var(--accent); }
   .uc-grid { grid-template-columns: 1fr; }
   .uc-word-box .uc-big { font-size: 26px; }
 }
+
+
+/* Each bounded list scrolls natively; don't compress row heights against the
+   max-height or let fixed scrollbars move the content when one appears. */
+:is(.rooms-list,.matches-list,.leaderboard-list,.log,.guess-feed,.room .players) {
+  overflow-y:auto; overflow-x:hidden; scroll-behavior:auto; touch-action:pan-y;
+}
+.rooms-list > .room-row,.matches-list > .match-row,.leaderboard-list > .lb-row,
+.log > .log-line,.guess-feed > .guess-item { flex:0 0 auto; }
+@media(min-width:821px){
+  :is(.rooms-list,.matches-list,.leaderboard-list,.log,.guess-feed,.room .players) { scrollbar-gutter:stable; }
+  html { scrollbar-gutter:stable; }
+}
+html:has(dialog:modal) { overflow:hidden; }

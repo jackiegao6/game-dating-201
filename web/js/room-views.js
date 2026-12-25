@@ -3,6 +3,7 @@
 import { UNDERCOVER_DESCRIBE_MS } from "./protocol.generated.js";
 import { esc, fmtTs } from './view-utils.js';
 import { avatarHtml } from './player-profile.js';
+import { setAnchoredMarkup } from './dom-patch.js';
 
 /** 玩家席只使用公开的对局状态，不读取私人身份或词语。
  * @param {import("./protocol.generated.js").RoomView} v @param {import("./protocol.generated.js").PlayerView} p */
@@ -124,11 +125,10 @@ export function updateLog(shell, v) {
   if (shell.logKey === last) return;
   shell.logKey = last;
   const players = v.players || [];
-  shell.log.innerHTML = log
+  setAnchoredMarkup(shell.log,log
     .map((e) => {
       const tone = logTone(e.text, players);
       return `<div class="log-line ${tone}"><span class="ts">${fmtTs(e.ts)}</span>${esc(e.text)}</div>`;
     })
-    .join('');
-  shell.log.scrollTop = shell.log.scrollHeight;
+    .join(''),{followBottom:true});
 }

@@ -11,7 +11,7 @@ import { createDrawGuess } from './games/draw_guess.js';
 import { createTank } from './games/tank.js';
 import { createUndercover } from './games/undercover.js';
 import { createTurnReminder } from './turn-reminder.js';
-import { setMarkup, setText } from './dom-patch.js';
+import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 
 // 房间控制器：会话进入/离开、快照、游戏挂载、房间 UI 与实时帧。
 // 只依赖传入的连接、渲染器及账号方法；协议与游戏实现不变。
@@ -353,7 +353,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     const playersHtml = buildPlayersHtml(v);
     if (shell.playersHtml !== playersHtml) {
       shell.playersHtml = playersHtml;
-      shell.players.innerHTML = playersHtml;
+      setAnchoredMarkup(shell.players,playersHtml);
     }
     renderReadiness(shell, v, state.status);
     renderSettings(shell, v, state.status);

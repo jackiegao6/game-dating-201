@@ -54,27 +54,42 @@ export function leaderboardHtml(entries, me) {
     .join('');
 }
 
-export function playerPanelHtml(p, me) {
-  const display=p.profile?.nickname||p.nickname;
-  const body=p.error ? '<div class="muted rooms-empty" role="alert">'+esc(p.error)+'</div>'
-    : p.loading ? '<div class="muted rooms-empty" role="status">加载中…</div>'
-    : p.matches?.length ? p.matches.map((m,i)=>matchRowHtml(m,p.results?.[i])).join('')
-    : '<div class="muted rooms-empty">暂无此类战绩，开一局吧</div>';
+// Mount the native dialog and its scroll region once. Updates patch only
+// the small content subregions; pagination never replaces the scroller.
+export function playerPanelShellHtml() {
   return `
     <header class="profile-head">
-      ${avatarHtml(display,'large')}
-      <div class="profile-heading"><span class="profile-kicker">PLAYER NOTEBOOK · 桌游档案</span><h2 id="profile-title">${esc(display)}</h2><span class="muted">公开游戏记录 · ${display===me?'我的档案':'好友档案'}</span></div>
+      <span id="profile-avatar" class="profile-avatar-slot"></span>
+      <div class="profile-heading"><span class="profile-kicker">PLAYER NOTEBOOK · 桌游档案</span><h2 id="profile-title"></h2><span id="profile-subtitle" class="muted"></span></div>
       <button class="btn small profile-close" id="player-panel-close" type="button" aria-label="关闭个人档案" autofocus>×</button>
     </header>
     <div class="profile-scroll">
-      ${p.profile?overviewHtml(p.profile):p.loading||p.error?'':overviewHtml(null)}
-      <section class="profile-section profile-history"><div class="profile-history-head"><h3>历史战绩</h3><button id="profile-refresh" class="btn small ghost" type="button">刷新</button></div>
-        ${archiveFiltersHtml(p)}
-        <div id="player-matches" class="profile-matches" aria-busy="${p.loading}">${body}</div>
-        ${p.profile?'<div class="profile-pages"><button id="profile-prev" class="btn small ghost" type="button" '+(p.page===0||p.loading?'disabled':'')+'>上一页</button><span>第 '+(p.page+1)+' 页 · 每页 20 局</span><button id="profile-next" class="btn small ghost" type="button" '+(!p.hasMore||p.loading?'disabled':'')+'>下一页</button></div>':''}
+      <div id="profile-overview"></div>
+      <section class="profile-section profile-history">
+        <div class="profile-history-head"><h3>历史战绩</h3><button id="profile-refresh" class="btn small ghost" type="button">刷新</button></div>
+        <div id="profile-filters"></div>
+        <p id="profile-load-status" class="profile-load-status muted" role="status" aria-live="polite"></p>
+        <div id="player-matches" class="profile-matches" aria-busy="false"></div>
+        <div class="profile-pages" id="profile-pages" hidden><button id="profile-prev" class="btn small ghost" type="button">上一页</button><span id="profile-page-label"></span><button id="profile-next" class="btn small ghost" type="button">下一页</button></div>
       </section>
-    </div>
-  `;
+    </div>`;
+}
+
+/** @param {import('./controller-types.js').PlayerPanel} p @param {string|undefined} me */
+export function playerPanelParts(p,me) {
+  const display=p.profile?.nickname||p.nickname;
+  const body=p.matches!==null
+    ? p.matches.length ? p.matches.map((m,i)=>matchRowHtml(m,p.results?.[i])).join('') : '<div class="muted rooms-empty">暂无此类战绩，开一局吧</div>'
+    : p.loading ? '<div class="muted rooms-empty">加载中…</div>' : '<div class="muted rooms-empty">暂时无法显示战绩</div>';
+  return {
+    display, subtitle:'公开游戏记录 · '+(display===me?'我的档案':'好友档案'),
+    avatar:avatarHtml(display,'large'),
+    overview:p.profile?overviewHtml(p.profile):p.loading||p.error?'':overviewHtml(null),
+    filters:archiveFiltersHtml(p),
+    body,
+    status:p.loading ? (p.matches!==null?'正在更新… 暂时保留上次记录':'正在加载档案…') : p.error || '',
+    page:'第 '+(p.page+1)+' 页 · 每页 20 局',
+  };
 }
 
 function phaseLabel(phase) {

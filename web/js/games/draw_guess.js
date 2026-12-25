@@ -1,7 +1,7 @@
 import { DRAW_GUESS_PICK_MS, DRAW_GUESS_DRAW_MS, DRAW_GUESS_REVEAL_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 import { paintCountdown } from "../countdown.js";
-import { setMarkup } from "../dom-patch.js";
+import { setMarkup, setAnchoredMarkup } from "../dom-patch.js";
 // 你画我猜：Canvas 画板（归一化坐标）+ 选词/计分/猜词记录面板。
 // 画手本地即时绘制，同时把笔画分片发给服务端（同一笔的多个分片共享 sid，支持整笔撤销）；
 // 其他人通过 room_state / draw（stroke / undo / clear）消息重绘。
@@ -576,7 +576,7 @@ export function createDrawGuess(stage, ctx) {
 
   function renderScores(g) {
     const guessed = new Set(g.guessed || []);
-    $scores.innerHTML = (g.scores || [])
+    setMarkup($scores,(g.scores || [])
       .slice()
       .sort((a, b) => b.score - a.score)
       .map((s) => {
@@ -585,16 +585,16 @@ export function createDrawGuess(stage, ctx) {
         else if (guessed.has(s.player)) cls.push('done');
         return `<div class="${cls.join(' ')}"><span class="s-name">${esc(ctx.nameOf(s.player))}</span><span class="s-score">${s.score}</span></div>`;
       })
-      .join('');
+      .join(''));
   }
 
   function renderFeed(g) {
     const items = g.guesses || [];
     if (!items.length) {
-      $feed.innerHTML = `<span class="muted" style="font-size:12px">还没有人猜</span>`;
+      setAnchoredMarkup($feed,`<span class="muted" style="font-size:12px">还没有人猜</span>`,{followBottom:true});
       return;
     }
-    $feed.innerHTML = items
+    setAnchoredMarkup($feed,items
       .map((it) => {
         const name = esc(ctx.nameOf(it.player));
         if (it.correct) {
@@ -603,8 +603,7 @@ export function createDrawGuess(stage, ctx) {
         }
         return `<div class="guess-item"><span class="g-name">${name}：</span>${esc(it.text || '')}</div>`;
       })
-      .join('');
-    $feed.scrollTop = $feed.scrollHeight;
+      .join(''),{followBottom:true});
   }
 
   function renderLastArt(g) {
