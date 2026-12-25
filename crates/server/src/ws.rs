@@ -273,11 +273,13 @@ async fn handle_text(
             }
         }
 
-        ClientMsg::ListPlayerMatches { nickname } => {
+        ClientMsg::ListPlayerMatches { nickname, game, page } => {
             let clean = sanitize_name(&nickname).unwrap_or_default();
-            let matches = if clean.is_empty() { Ok(Vec::new()) } else { state.store.matches_for(&clean, 20) };
-            match matches {
-                Ok(matches) => out.send(ServerMsg::PlayerMatches { nickname: clean, matches }),
+            match state.store.player_archive(&clean, game, page) {
+                Ok(archive) => out.send(ServerMsg::PlayerMatches {
+                    nickname:clean, matches:archive.matches, profile:Some(archive.profile),
+                    results:archive.results, game, page, has_more:archive.has_more,
+                }),
                 Err(e) => { tracing::warn!("{e}"); out.send(err("store_error", "个人战绩暂不可用，请稍后重试")); }
             }
         }

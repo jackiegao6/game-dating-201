@@ -467,3 +467,11 @@ body {
 
 /* The displayed total remains the last committed balance during retry. */
 .room .points-badge.pending { background:#f7e5bd; border-color:#a47739; }
+
+/* A consistent, local paper avatar across lobby, standings and player seats. */
+.paper-avatar { display:inline-grid; place-items:center; flex:none; width:24px; height:24px;
+  background:var(--avatar-paper,#dce7c6); border:1px solid #67725b; border-radius:8px 10px 7px 9px;
+  box-shadow:1px 1px 0 #9b9b8160; transform:rotate(-4deg); }
+.paper-avatar svg { display:block; width:90%; height:90%; }
+.paper-avatar.large { width:64px; height:64px; border-width:1.5px; border-radius:18px 15px 16px 12px; box-shadow:3px 3px 0 #9b9b8160; }
+.room .chip .paper-avatar { width:20px; height:20px; border-radius:6px 7px; }

@@ -123,7 +123,13 @@ pub enum ClientMsg {
     /// 拉取积分榜（全服累计积分前 N 名，无需先加入房间）。
     ListLeaderboard,
     /// 拉取某个昵称的最近战绩（首页点击玩家）。
-    ListPlayerMatches { nickname: String },
+    ListPlayerMatches {
+        nickname: String,
+        #[serde(default)]
+        game: Option<GameKind>,
+        #[serde(default)]
+        page: u32,
+    },
     /// 快速加入：由服务端挑一个可加入的公开房间并进入（`game` 为空表示不限游戏）。
     QuickJoin {
         name: String,
@@ -263,7 +269,20 @@ pub enum ServerMsg {
     /// 积分榜（响应 `list_leaderboard`，积分高的在前，只含有积分的用户）。
     Leaderboard { entries: Vec<LeaderboardEntry> },
     /// 某个昵称的最近战绩（响应 `list_player_matches`，最新的在前）。
-    PlayerMatches { nickname: String, matches: Vec<MatchRecord> },
+    PlayerMatches {
+        nickname: String,
+        matches: Vec<MatchRecord>,
+        #[serde(default)]
+        profile: Option<PlayerArchiveProfile>,
+        #[serde(default)]
+        results: Vec<PersonalMatchResult>,
+        #[serde(default)]
+        game: Option<GameKind>,
+        #[serde(default)]
+        page: u32,
+        #[serde(default)]
+        has_more: bool,
+    },
     /// 房间全量快照（已按收件人裁剪）。
     RoomState { state: RoomView },
     /// 你画我猜画手增量广播（发给画手以外的在线玩家）。
@@ -339,6 +358,40 @@ pub struct MatchRecord {
     /// 结果说明（如「黑方五连获胜」）。
     #[serde(default)]
     pub detail: Option<String>,
+}
+
+/// 个人档案统一的结果分类；画猜 Win 表示第一名（含并列第一），
+/// 历史缺少足够证据则 Unknown，不将它当负局或平局。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonalOutcome { Win, Loss, Draw, Unknown }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonalMatchResult {
+    pub game: GameKind,
+    pub outcome: PersonalOutcome,
+    pub points: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerGameStats {
+    pub game: GameKind,
+    pub played: u64,
+    pub wins: u64,
+    pub losses: u64,
+    pub draws: u64,
+    pub unknown: u64,
+    pub recorded_points: i64,
+    pub missing_points: u64,
+}
+
+/// 只含公开档案信息，不包括内部账户 id、登录 token 或任何局内秘密。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerArchiveProfile {
+    pub nickname: String,
+    pub account_points: Option<i64>,
+    pub games: Vec<PlayerGameStats>,
+    pub recent_form: Vec<PersonalMatchResult>,
 }
 
 /// 公开房间列表里的一行摘要。

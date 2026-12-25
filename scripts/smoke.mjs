@@ -1054,12 +1054,23 @@ async function testUsersMatches() {
   const pmA = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === nameA, '甲的个人战绩');
   ok(pmA.matches.length === 2 && pmA.matches.every((x) => x.players.includes(nameA)), '甲的个人战绩为 2 局且都包含甲');
   ok(pmA.matches[0].game === 'tank' && pmA.matches[1].game === 'gomoku', '个人战绩最新在前（坦克局 → 五子棋局）');
+  ok(pmA.profile.account_points === 40 && pmA.profile.games.length === 4, '档案展示账户积分及四游戏统计');
+  const gm = pmA.profile.games.find(g=>g.game==='gomoku');
+  const tk = pmA.profile.games.find(g=>g.game==='tank');
+  ok(gm.played===1 && gm.losses===1 && tk.played===1 && tk.wins===1, '跨游戏胜负分别统计');
+  ok(pmA.results.map(r=>r.outcome).join(',')==='win,loss' && pmA.profile.recent_form.length===2,'最近表现来自已提交战绩');
+  const markProfile=a.msgs.length;
+  a.send({type:'list_player_matches',nickname:nameA,game:'tank',page:0});
+  const onlyTank=await a.waitFor(m=>m.type==='player_matches' && m.game==='tank' && a.msgs.indexOf(m)>=markProfile,'按坦克筛选');
+  ok(onlyTank.matches.length===1 && onlyTank.results[0].outcome==='win' && onlyTank.profile.games.find(g=>g.game==='gomoku').played===1,'筛选不改变全量统计');
+  ok(!JSON.stringify(pmA.profile).includes('user_token') && !Object.hasOwn(pmA.profile,'id'),'公开档案不返回账号凭证或内部 ID');
   a.send({ type: 'list_player_matches', nickname: nameB });
   const pmB = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === nameB, '乙的个人战绩');
   ok(pmB.matches.length === 1 && pmB.matches[0].winner === nameB, '乙只有五子棋一局（胜者乙）');
   a.send({ type: 'list_player_matches', nickname: '不存在的人' });
   const pmNone = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === '不存在的人', '查无此人');
   ok(pmNone.matches.length === 0, '不存在的玩家返回空战绩');
+  ok(pmNone.profile.account_points===null && pmNone.profile.games.every(g=>g.played===0),'历史未知账号不伪造积分和场次');
 
   // 9) 不带 user_token 的旧路径：服务端按昵称隐式注册并在 welcome 回带凭证
   const d = new Client('U-D');

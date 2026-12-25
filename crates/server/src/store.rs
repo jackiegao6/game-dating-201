@@ -341,7 +341,13 @@ impl Store {
         self.query_matches("SELECT record_json FROM matches ORDER BY ended_at DESC,seq DESC LIMIT ?1", [limit as i64])
     }
 
+    pub fn player_archive(&self, nickname: &str, game: Option<GameKind>, page: u32) -> Result<crate::profile::PlayerArchive,String> {
+        let db = self.db.lock().unwrap_or_else(|e|e.into_inner());
+        crate::profile::archive(&db,nickname,game,page)
+    }
+
     /// 以稳定用户 id 为主，未关联旧用户的历史仍可通过昵称查询。
+    #[cfg(test)]
     pub fn matches_for(&self, nickname: &str, limit: usize) -> Result<Vec<MatchRecord>, String> {
         self.query_matches(
             "SELECT m.record_json FROM matches m JOIN (
@@ -510,6 +516,43 @@ mod tests {
     }
 
     #[test]
+    fn profile_counts_game_specific_results_and_missing_legacy_fields() {
+        use protocol::PersonalOutcome::*;
+        let dir=temp_dir("profile-legacy");
+        legacy_db(&dir);
+        let gm=rec(1,GameKind::Gomoku,&["Alice","Bob"],&[30,10]);
+        let mut tk=rec(2,GameKind::Tank,&["Alice","Bob"],&[15,15]);
+        tk.winner=None;
+        let mut dg=rec(3,GameKind::DrawGuess,&["Alice","Bob"],&[30,30]);
+        dg.winner=Some("Bob".into());
+        let mut uc=rec(4,GameKind::Undercover,&["Alice","Bob"],&[30,10]);
+        uc.winner=None;uc.winner_label=Some("平民阵营".into());
+        let mut unknown=uc.clone(); unknown.ts=5; unknown.points.clear();
+        write_legacy(&dir,LEGACY_FILES[0],&[gm,tk,dg], "");
+        write_legacy(&dir,LEGACY_FILES[1],&[uc,unknown], "");
+        let store=Store::open(&dir).unwrap();
+        let a=store.player_archive("alice",None,0).unwrap();
+        assert_eq!(a.profile.account_points,Some(80));
+        assert_eq!(a.profile.games[0].wins,1);
+        assert_eq!(a.profile.games[1].wins,1,"并列第一不能只看 winner");
+        assert_eq!(a.profile.games[2].draws,1);
+        assert_eq!(a.profile.games[3].wins,1);
+        assert_eq!(a.profile.games[3].unknown,1);
+        assert_eq!(a.profile.games[3].missing_points,1);
+        assert_eq!(a.profile.games.iter().map(|g|g.recorded_points).sum::<i64>(),105);
+        assert_eq!(a.results.iter().map(|s|s.outcome).collect::<Vec<_>>(),[Unknown,Win,Win,Draw,Win]);
+        let b=store.player_archive("Bob",Some(GameKind::Undercover),0).unwrap();
+        assert_eq!(b.results.iter().map(|s|s.outcome).collect::<Vec<_>>(),[Unknown,Loss]);
+        let anon=store.player_archive("不存在",None,0).unwrap();
+        assert_eq!(anon.profile.account_points,None);
+        assert!(anon.profile.games.iter().all(|g|g.played==0));
+        let payload=serde_json::to_string(&a.profile).unwrap();
+        assert!(!payload.contains("alice-token")&&!payload.contains("alice-id"));
+        drop(store);
+        let _=fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn personal_history_searches_all_matches_not_only_global_recent_200() {
         let dir=temp_dir("full-history");
         let store=Store::open(&dir).unwrap();
@@ -525,6 +568,26 @@ mod tests {
         assert_eq!(store.matches_for("rare",20).unwrap()[0].ts,1);
         assert_eq!(store.matches_for("alice",20).unwrap().len(),20);
         assert_eq!(store.user_by_id(&a.id).unwrap().points,221);
+        let first=store.player_archive("alice",Some(GameKind::Gomoku),0).unwrap();
+        assert_eq!(first.profile.nickname,"Alice");
+        assert_eq!(first.profile.account_points,Some(221));
+        assert_eq!(first.profile.games[0].played,221);
+        assert_eq!(first.profile.games[0].wins,221);
+        assert_eq!(first.matches.len(),20);
+        assert!(first.has_more);
+        assert_eq!(first.matches[0].ts,222);
+        let second=store.player_archive("Alice",Some(GameKind::Gomoku),1).unwrap();
+        assert_eq!(second.matches[0].ts,202);
+        assert_eq!(second.profile.games[0].played,221,"统计不受当前分页影响");
+        let last=store.player_archive("Alice",Some(GameKind::Gomoku),11).unwrap();
+        assert_eq!(last.matches.len(),1);
+        assert!(!last.has_more);
+        let empty=store.player_archive("Alice",Some(GameKind::Tank),0).unwrap();
+        assert!(empty.matches.is_empty());
+        assert_eq!(empty.profile.games[0].played,221);
+        let rare=store.player_archive("rare",None,0).unwrap();
+        assert_eq!(rare.profile.games[2].played,1);
+        assert_eq!(rare.matches[0].ts,1);
         drop(store);
         let _=fs::remove_dir_all(dir);
     }

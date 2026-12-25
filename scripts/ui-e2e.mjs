@@ -1050,8 +1050,39 @@ async function testUserPointsUi() {
   );
   const pmTxt = await p1.eval(`document.querySelector('#player-matches').innerText.replace(/\\s+/g, ' ')`);
   ok(pmTxt.includes(nameA) && pmTxt.includes(nameB) && pmTxt.includes('胜者'), `个人战绩行展示玩家与胜者：${pmTxt}`);
+  await p1.wait("document.querySelector('#profile-account-points')?.textContent==='30' && document.querySelector('[data-profile-game=gomoku] [data-stat=played]')?.textContent==='1'",'档案显示真实累计积分和对局数');
+  ok(await p1.eval("document.querySelector('#player-panel').matches(':modal') && document.querySelector('[data-profile-game=gomoku] [data-stat=rate]').textContent==='100%' && !!document.querySelector('#player-matches [data-personal-outcome=win]')"),'个人档案包含胜率及结果标签');
+  ok(await p1.eval("document.querySelectorAll('.profile-game-card').length===4 && document.querySelectorAll('.profile-stamp.unlocked').length===1 && !!document.querySelector('.profile-head .paper-avatar')"),'四组统计、头像与首局成就');
+  await p1.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
+  ok(await p1.eval("document.querySelector('#player-panel').getBoundingClientRect().width<=320 && document.querySelector('.profile-scroll').scrollWidth<=document.querySelector('.profile-scroll').clientWidth+1"),'个人档案 320px 无横向溢出');
+  if(process.env.UI_PROFILE_SCREENSHOT_DIR) {
+    const {writeFile}=await import('node:fs/promises');
+    const {join}=await import('node:path');
+    let timer;
+    try {
+      await p1.send('Page.bringToFront');
+      const {data}=await Promise.race([p1.send('Page.captureScreenshot',{format:'png'}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('screenshot timeout')),5000)})]);
+      await writeFile(join(process.env.UI_PROFILE_SCREENSHOT_DIR,'profile-mobile.png'),Buffer.from(data,'base64'));
+    } catch(e) { console.warn('Optional profile screenshot skipped: '+e.message); }
+    finally {clearTimeout(timer);}
+  }
+  await p1.eval("document.querySelector('#profile-filter-tank').click()");
+  await p1.wait("document.querySelector('#profile-filter-tank').getAttribute('aria-pressed')==='true' && document.querySelector('#player-matches').textContent.includes('暂无此类战绩')",'坦克筛选空态');
+  ok(await p1.eval("document.querySelector('[data-profile-game=gomoku] [data-stat=played]').textContent==='1'"),'切换筛选不改变统计');
+  await p1.eval("document.querySelector('#profile-filter-gomoku').click()");
+  await p1.wait("!!document.querySelector('#player-matches [data-personal-outcome=win]')",'五子棋战绩重新加载');
+  await p1.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await p1.eval(`document.querySelector('#player-panel-close').click()`);
   ok((await p1.eval(`!document.querySelector('#player-panel')`)) === true, '再次关闭个人战绩面板');
+  await p1.eval("document.querySelector('#user-nick').click()");
+  await p1.wait("document.querySelector('#profile-account-points')?.textContent==='10' && !!document.querySelector('#player-matches [data-personal-outcome=loss]')",'我的档案可从昵称进入');
+  ok(await p1.eval("document.querySelector('#player-panel').innerText.includes('我的档案')"),'本人档案标识');
+  await p1.send('Page.bringToFront');
+  await p1.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await p1.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await p1.wait("!document.querySelector('#player-panel')",'Escape closes profile');
+  ok(await p1.eval("document.activeElement?.id==='user-nick'"),'关闭档案恢复焦点');
+
 
   // 切换账号：清掉记住的用户；再输入已存在的昵称 → 回到同一账户（积分 10 还在）
   await p1.eval(`document.querySelector('#switch-user').click()`);
@@ -1424,15 +1455,17 @@ async function testUndercoverUi() {
     { tag: 'p4', page: p4, name: names.p4 },
   ];
   await host.wait(`document.querySelector('#uc-phase').innerText.includes('看词阶段') && !!document.querySelector('#uc-your-word')`, '开局进入看词阶段');
+  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('看词'))`)) === true, '看词阶段玩家席显示「看词」状态');
   ok((await host.eval(`document.querySelector('#chat-input').disabled && document.querySelector('#chat-input').placeholder.includes('看词阶段')`)) === true, '看词阶段输入框禁用并提示看词');
   ok((await host.eval(`document.querySelector('#uc-word').innerText.includes('先记住你的词')`)) === true, '看词阶段词卡提示先记住词');
   const wordOf = {};
-  for (const pl of players) {
+  await Promise.all(players.map(async pl => {
     await pl.page.wait(`!!document.querySelector('#uc-your-word')`, `${pl.name} 拿到词`);
-    wordOf[pl.tag] = await pl.page.eval(`${txt('#uc-your-word')}`);
+    const snapshot=await pl.page.eval(`({word:${txt('#uc-your-word')},hiddenRole:document.querySelector('#uc-word .uc-role')===null})`);
+    wordOf[pl.tag] = snapshot.word;
     ok(wordOf[pl.tag].length >= 2, `${pl.name} 的词可见（${wordOf[pl.tag]}）`);
-    ok((await pl.page.eval(`document.querySelector('#uc-word .uc-role') === null`)) === true, `${pl.name} 看不到身份标签`);
-  }
+    ok(snapshot.hiddenRole, `${pl.name} 看不到身份标签`);
+  }));
   const wc = {};
   for (const w of Object.values(wordOf)) wc[w] = (wc[w] || 0) + 1;
   const dw = Object.keys(wc);
@@ -1440,7 +1473,6 @@ async function testUndercoverUi() {
   const ucWord = dw.find((w) => wc[w] === 1);
   const ucPlayer = players.find((pl) => wordOf[pl.tag] === ucWord);
   const civPlayers = players.filter((pl) => pl.tag !== ucPlayer.tag);
-  ok((await host.eval(`[...document.querySelectorAll('#players .chip')].some((el) => el.innerText.includes(${JSON.stringify(hostName)}) && el.innerText.includes('看词'))`)) === true, '看词阶段玩家席显示「看词」状态');
 
   await host.wait(`document.querySelector('#uc-banner').innerText.includes('第 1 轮') && document.querySelector('#uc-phase').innerText.includes('轮到你描述')`, '看词结束房主第 1 轮先描述', 15000);
   ok((await host.eval(`document.querySelector('#chat-input').disabled`)) === false, '轮到自己时输入框可用');

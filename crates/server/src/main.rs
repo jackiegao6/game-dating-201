@@ -1,6 +1,7 @@
 //! party-server：HTTP 静态资源 + WebSocket 游戏厅，单进程部署。
 
 mod room;
+mod profile;
 mod state;
 mod store;
 mod ws;

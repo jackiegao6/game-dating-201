@@ -1,3 +1,4 @@
+import { avatarHtml, overviewHtml, personalResultHtml, archiveFiltersHtml } from "./player-profile.js";
 import { gameFields, gameFieldsHtml, gameRuleAction } from "./room-settings.js";
 // 应用入口：路由、连接、房间外壳、消息分发。
 // 游戏前端模块只负责把服务端下发的视图画出来，以及把操作发回去。
@@ -21,7 +22,7 @@ const state = {
   user: loadUser(), // 记住的用户 { id, nickname, points, token }（localStorage）
   matches: null, // 最近战绩（list_matches）
   leaderboard: null, // 积分榜（list_leaderboard）
-  playerPanel: null, // 个人战绩面板 { nickname, loading, matches }
+  playerPanel: null, // 公开档案面板
   pendingAuth: null, // 等待登录成功后再执行的操作 { name, run }
   status: 'idle',
   clockOffset: 0,
@@ -125,7 +126,8 @@ function userBarHtml() {
   }
   return `<div class="user-bar" id="user-bar">
     <span class="ub-hi">已记住你</span>
-    <b class="ub-name" id="user-nick">${esc(state.user.nickname)}</b>
+    ${avatarHtml(state.user.nickname)}
+    ${state.screen === "home" ? `<button class="ub-name player-link" id="user-nick" type="button" data-player="${esc(state.user.nickname)}" title="查看我的游戏档案">${esc(state.user.nickname)}</button>` : `<b class="ub-name" id="user-nick">${esc(state.user.nickname)}</b>`}
     ${pointsBadgeHtml(state.user.points)}
     <span class="grow"></span>
     <button class="btn small ghost" id="switch-user" type="button">切换账号</button>
@@ -245,7 +247,7 @@ const conn = new Connection({
       conn.send({ type: 'list_rooms', game: state.roomFilter || null });
       conn.send({ type: 'list_leaderboard' });
       conn.send({ type: 'list_matches' });
-      if (state.playerPanel) conn.send({ type: 'list_player_matches', nickname: state.playerPanel.nickname });
+      if (state.playerPanel) requestPlayerMatches(state.playerPanel.nickname, state.playerPanel.game, state.playerPanel.page);
     }
   },
 });
@@ -299,6 +301,8 @@ function handleMessage(msg) {
       saveSession(state.session);
       state.code = msg.room;
       if (state.screen !== 'room') {
+        state.playerPanel = null;
+        profileReturnFocus = null;
         state.screen = 'room';
         state.roomShell = null;
       }
@@ -345,8 +349,15 @@ function handleMessage(msg) {
       break;
     }
     case 'player_matches': {
-      if (state.playerPanel && state.playerPanel.nickname === msg.nickname) {
-        state.playerPanel = { nickname: msg.nickname, loading: false, matches: msg.matches || [] };
+      const p = state.playerPanel;
+      // Ignore stale player/filter/page responses; old servers still return default recent history.
+      if (p && state.screen === 'home' && p.nickname === msg.nickname && (p.game || '') === (msg.game || '') && p.page === (msg.page ?? 0)) {
+        state.playerPanel = { ...p, loading:false, error:'', matches:msg.matches||[], profile:msg.profile||null, results:msg.results||[], hasMore:!!msg.has_more };
+        if (state.user && msg.profile?.nickname === state.user.nickname && Number.isFinite(msg.profile.account_points)) {
+          syncUserPoints(msg.profile.account_points);
+          const badge=document.querySelector('#user-bar .pb-num');
+          if (badge) badge.textContent=String(state.user.points);
+        }
         renderPlayerPanel();
       }
       break;
@@ -358,6 +369,8 @@ function handleMessage(msg) {
       const mine = v.players?.find((p) => p.id === v.you);
       if (mine) syncUserPoints(mine.points);
       if (state.screen !== 'room') {
+        state.playerPanel = null;
+        profileReturnFocus = null;
         state.screen = 'room';
         state.roomShell = null;
       }
@@ -384,6 +397,12 @@ function handleMessage(msg) {
       toast(msg.text || '');
       break;
     case 'error':
+      if (msg.code === 'store_error' && state.screen === 'home' && state.playerPanel?.loading) {
+        state.playerPanel.loading=false;
+        state.playerPanel.error=msg.message || '档案加载失败';
+        renderPlayerPanel();
+        break;
+      }
       handleError(msg.code, msg.message);
       break;
     case 'pong':
@@ -614,9 +633,9 @@ function requestLeaderboard() {
   }
 }
 
-function requestPlayerMatches(nickname) {
+function requestPlayerMatches(nickname, game=null, page=0) {
   if (conn.isOpen) {
-    conn.send({ type: 'list_player_matches', nickname });
+    conn.send({ type: 'list_player_matches', nickname, game:game||null, page });
   } else {
     conn.ensureOpen();
   }
@@ -637,7 +656,7 @@ function playerLink(name) {
   return `<button class="player-link" data-player="${esc(name)}" type="button">${esc(name)}</button>`;
 }
 
-function matchRowHtml(m) {
+function matchRowHtml(m, personal=null) {
   const players = (m.players || []).map(playerLink).join('<span class="muted vs">vs</span>');
   const win = m.winner ? `胜者 ${playerLink(m.winner)}` : m.winner_label ? `${esc(m.winner_label)}获胜` : '平局';
   const pts = (m.points || []).map((x) => `${esc(x.name)} ${x.points >= 0 ? '+' : ''}${x.points}`).join(' · ');
@@ -647,6 +666,7 @@ function matchRowHtml(m) {
     <span class="mono muted mr-room">${esc(m.room)}</span>
     <span class="mr-players">${players}</span>
     <span class="mr-winner${m.winner || m.winner_label ? '' : ' draw'}">${win}</span>
+    ${personalResultHtml(personal)}
     ${pts ? `<span class="muted mr-pts">本局积分：${pts}</span>` : ''}
   </div>`;
 }
@@ -654,7 +674,7 @@ function matchRowHtml(m) {
 function matchesListHtml(matches) {
   if (!matches) return '<div class="muted rooms-empty">加载中…</div>';
   if (!matches.length) return '<div class="muted rooms-empty">还没有战绩，开一局吧</div>';
-  return matches.map(matchRowHtml).join('');
+  return matches.map(m=>matchRowHtml(m)).join('');
 }
 
 function leaderboardHtml(entries) {
@@ -666,7 +686,7 @@ function leaderboardHtml(entries) {
       const meCls = me && e.nickname === me ? ' me' : '';
       return `<div class="lb-row${meCls}">
         <span class="lb-rank r${i + 1}">${i + 1}</span>
-        ${playerLink(e.nickname)}
+        ${avatarHtml(e.nickname)}${playerLink(e.nickname)}
         <span class="grow"></span>
         <span class="points-badge"><span class="pb-label">积分</span><b class="pb-num">${Number(e.points) || 0}</b></span>
       </div>`;
@@ -674,35 +694,76 @@ function leaderboardHtml(entries) {
     .join('');
 }
 
-/** 个人战绩面板（首页点击某位玩家后显示）。 */
-function playerPanelHtml() {
-  const p = state.playerPanel;
-  if (!p) return '';
-  const body = p.loading
-    ? '<div class="muted rooms-empty">加载中…</div>'
-    : p.matches && p.matches.length
-      ? p.matches.map(matchRowHtml).join('')
-      : '<div class="muted rooms-empty">这个玩家最近没有战绩</div>';
-  return `<div class="player-panel" id="player-panel">
-    <div class="rooms-head">
-      <span class="rooms-title">${esc(p.nickname)} 的最近战绩</span>
-      <span class="grow"></span>
-      <button class="btn small ghost" id="player-panel-close" type="button">关闭</button>
+/** 公开个人档案：原生对话框保持键盘焦点及独立滚动。 */
+let profileReturnFocus = null;
+function playerPanelHtml(p) {
+  const display=p.profile?.nickname||p.nickname;
+  const body=p.error ? '<div class="muted rooms-empty" role="alert">'+esc(p.error)+'</div>'
+    : p.loading ? '<div class="muted rooms-empty" role="status">加载中…</div>'
+    : p.matches?.length ? p.matches.map((m,i)=>matchRowHtml(m,p.results?.[i])).join('')
+    : '<div class="muted rooms-empty">暂无此类战绩，开一局吧</div>';
+  return `
+    <header class="profile-head">
+      ${avatarHtml(display,'large')}
+      <div class="profile-heading"><span class="profile-kicker">PLAYER NOTEBOOK · 桌游档案</span><h2 id="profile-title">${esc(display)}</h2><span class="muted">公开游戏记录 · ${display===state.user?.nickname?'我的档案':'好友档案'}</span></div>
+      <button class="btn small profile-close" id="player-panel-close" type="button" aria-label="关闭个人档案" autofocus>×</button>
+    </header>
+    <div class="profile-scroll">
+      ${p.profile?overviewHtml(p.profile):p.loading||p.error?'':overviewHtml(null)}
+      <section class="profile-section profile-history"><div class="profile-history-head"><h3>历史战绩</h3><button id="profile-refresh" class="btn small ghost" type="button">刷新</button></div>
+        ${archiveFiltersHtml(p)}
+        <div id="player-matches" class="profile-matches" aria-busy="${p.loading}">${body}</div>
+        ${p.profile?'<div class="profile-pages"><button id="profile-prev" class="btn small ghost" type="button" '+(p.page===0||p.loading?'disabled':'')+'>上一页</button><span>第 '+(p.page+1)+' 页 · 每页 20 局</span><button id="profile-next" class="btn small ghost" type="button" '+(!p.hasMore||p.loading?'disabled':'')+'>下一页</button></div>':''}
+      </section>
     </div>
-    <div class="matches-list" id="player-matches">${body}</div>
-  </div>`;
+  `;
+}
+
+function closePlayerPanel() {
+  state.playerPanel=null;
+  const dialog=document.getElementById('player-panel');
+  if(dialog?.open) dialog.close();
+  dialog?.remove();
+  if(profileReturnFocus?.isConnected) profileReturnFocus.focus({preventScroll:true});
+  else document.getElementById('user-nick')?.focus({preventScroll:true});
+  profileReturnFocus=null;
 }
 
 function renderPlayerPanel() {
-  const slot = document.getElementById('player-panel-slot');
-  if (slot) slot.innerHTML = playerPanelHtml();
+  const slot=document.getElementById('player-panel-slot');
+  if(!slot||!state.playerPanel) return;
+  let dialog=document.getElementById('player-panel');
+  if(!dialog) {
+    dialog=document.createElement('dialog');
+    dialog.id='player-panel';
+    dialog.className='player-panel profile-dialog';
+    dialog.setAttribute('aria-labelledby','profile-title');
+    dialog.addEventListener('cancel',e=>{e.preventDefault();closePlayerPanel();});
+    slot.append(dialog);
+  }
+  const scroll=dialog.querySelector('.profile-scroll')?.scrollTop||0;
+  const focused=dialog.contains(document.activeElement)?document.activeElement.id:'';
+  dialog.innerHTML=playerPanelHtml(state.playerPanel);
+  if(!dialog.open) dialog.showModal();
+  const scrollBox=dialog.querySelector('.profile-scroll');
+  if(scrollBox) scrollBox.scrollTop=scroll;
+  if(focused) (document.getElementById(focused)||document.getElementById('player-panel-close'))?.focus({preventScroll:true});
 }
 
-function openPlayer(nickname) {
-  if (!nickname) return;
-  state.playerPanel = { nickname, loading: true, matches: null };
+function openPlayer(nickname, trigger) {
+  if (!nickname || state.screen!=='home') return;
+  if (!state.playerPanel) profileReturnFocus=trigger||document.activeElement;
+  state.playerPanel = {nickname,game:'',page:0,loading:true,matches:null,profile:null,results:[],hasMore:false,error:''};
   renderPlayerPanel();
-  requestPlayerMatches(nickname);
+  requestPlayerMatches(nickname,'',0);
+}
+
+function changeProfilePage(game,page) {
+  const p=state.playerPanel;
+  if(!p) return;
+  state.playerPanel={...p,game,page,loading:true,matches:null,results:[],error:''};
+  renderPlayerPanel();
+  requestPlayerMatches(p.nickname,game,page);
 }
 
 function phaseLabel(phase) {
@@ -881,7 +942,7 @@ function renderHome() {
                 <button id="matches-refresh" class="btn small ghost" type="button">刷新</button>
               </div>
               <div id="matches-list" class="matches-list">${matchesListHtml(state.matches)}</div>
-              <div id="player-panel-slot">${playerPanelHtml()}</div>
+              <div id="player-panel-slot"></div>
             </div>
           </section>
         </div>
@@ -951,7 +1012,10 @@ function renderHome() {
   requestRoomList();
   requestLeaderboard();
   requestMatches();
-  if (state.playerPanel && state.playerPanel.loading) requestPlayerMatches(state.playerPanel.nickname);
+  if (state.playerPanel) {
+    renderPlayerPanel();
+    if(state.playerPanel.loading) requestPlayerMatches(state.playerPanel.nickname,state.playerPanel.game,state.playerPanel.page);
+  }
 }
 
 function renderJoin() {
@@ -1245,7 +1309,7 @@ function buildPlayersHtml(v) {
             ? '<span class="ready-tag spectator">观战</span>'
             : '';
       const status = gameStatusTag(v, p);
-      return `<span class="${cls}"><span class="dot"></span><span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${badge}${status}${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
+      return `<span class="${cls}"><span class="dot"></span>${avatarHtml(p.name)}<span class="name">${esc(p.name)}</span><span class="pts" title="累计积分">${Number(p.points) || 0}</span>${badge}${status}${p.is_host ? '<span class="crown">房主</span>' : ''}</span>`;
     })
     .join('');
 }
@@ -1564,13 +1628,17 @@ function boot() {
   app.addEventListener('click', (e) => {
     const pl = e.target.closest('.player-link');
     if (pl && pl.dataset.player) {
-      openPlayer(pl.dataset.player);
+      openPlayer(pl.dataset.player, pl);
       return;
     }
-    if (e.target.closest('#player-panel-close')) {
-      state.playerPanel = null;
-      renderPlayerPanel();
-    }
+    if (e.target.closest('#player-panel-close')) { closePlayerPanel(); return; }
+    const filter=e.target.closest('button[data-profile-game]');
+    const p=state.playerPanel;
+    if(!p)return;
+    if(filter) { changeProfilePage(filter.dataset.profileGame,0); return; }
+    if(e.target.closest('#profile-prev') && p.page>0 && !p.loading) changeProfilePage(p.game,p.page-1);
+    if(e.target.closest('#profile-next') && p.hasMore && !p.loading) changeProfilePage(p.game,p.page+1);
+    if(e.target.closest('#profile-refresh')) changeProfilePage(p.game,p.page);
   });
 
   window.addEventListener('popstate', () => {
