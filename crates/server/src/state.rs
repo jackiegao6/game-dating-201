@@ -20,7 +20,7 @@ pub struct Config {
     pub offline_keep_secs: u64,
     /// 全员离线且无操作超过该时长（秒）后回收房间
     pub room_idle_secs: u64,
-    /// 数据目录：SQLite（用户/积分）与 matches.jsonl（战绩）
+    /// 数据目录：SQLite（用户、积分、战绩）及保留的旧版文件
     pub data_dir: PathBuf,
 }
 
@@ -45,7 +45,7 @@ impl Config {
 pub struct AppState {
     pub rooms: Arc<Mutex<HashMap<String, Arc<Mutex<Room>>>>>,
     pub config: Arc<Config>,
-    /// 用户 / 积分（SQLite）与战绩（JSONL）存储
+    /// 用户 / 积分 / 战绩（SQLite）存储
     pub store: Arc<Store>,
 }
 

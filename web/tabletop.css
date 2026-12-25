@@ -464,3 +464,6 @@ body {
 .uc-replay-detail { display: grid; gap: 6px; padding: 0 10px 10px; min-width: 0; }
 .uc-replay-attempt { padding-top: 7px; border-top: 1px dashed var(--rule-light); font-size: 13px; }
 .uc-replay-attempt .uc-vote-list { margin-top: 4px; }
+
+/* The displayed total remains the last committed balance during retry. */
+.room .points-badge.pending { background:#f7e5bd; border-color:#a47739; }

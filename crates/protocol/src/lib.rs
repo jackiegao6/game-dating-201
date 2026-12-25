@@ -319,7 +319,7 @@ pub struct LeaderboardEntry {
     pub points: i64,
 }
 
-/// 一局结束后的战绩记录（追加写入 `data/matches.jsonl`，首页「最近战绩」展示）。
+/// 一局结束后的战绩记录（SQLite 原子结算，首页「最近战绩」展示）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchRecord {
     /// 对局结束时间（服务端毫秒时间戳）。
@@ -398,6 +398,9 @@ pub struct RoomView {
     pub host_grace_secs: u64,
     #[serde(default)]
     pub host_grace_max_secs: u64,
+    /// 数据库暂不可用时，保留真实累计积分并明确告知结算待同步。
+    #[serde(default)]
+    pub settlement_pending: bool,
     /// 本局结算时补全已离场玩家的昵称，进行中为空。
     #[serde(default)]
     pub replay_names: Vec<ReplayName>,

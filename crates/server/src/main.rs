@@ -149,21 +149,22 @@ async fn cleanup_loop(state: AppState) {
                 })
                 .map(|p| p.id.clone())
                 .collect();
-            let mut changed = false;
+            let mut changed = r.settle_if_needed(now);
             for pid in expired {
                 tracing::info!("room {id}: 移除断线超时玩家 {pid}");
                 remove_player(&mut r, &pid, now);
                 changed = true;
             }
             if r.players.is_empty() {
-                gc.push(id);
+                if !r.has_pending_settlements() { gc.push(id); }
                 continue;
             }
-            if !r.has_online() && r.last_active.elapsed() >= Duration::from_secs(idle) {
+            if !r.has_online() && r.last_active.elapsed() >= Duration::from_secs(idle) && !r.has_pending_settlements() {
                 gc.push(id);
                 continue;
             }
             changed |= r.transfer_offline_host(now);
+            changed |= r.refresh_points();
             if changed {
                 r.broadcast(now);
             }

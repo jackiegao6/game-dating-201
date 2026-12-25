@@ -65,6 +65,13 @@ impl PlayerSlot {
     }
 }
 
+struct PendingSettlement {
+    id: String,
+    record: MatchRecord,
+    player_ids: Vec<PlayerId>,
+    user_ids: Vec<String>,
+}
+
 pub struct Room {
     pub id: String,
     pub host: PlayerId,
@@ -84,6 +91,8 @@ pub struct Room {
     pub recent_removed: Vec<RemovedPlayer>,
     /// 谁是卧底开局的公开昵称快照，结算后用于离场玩家复盘。
     replay_names: Vec<ReplayName>,
+    pending_settlements: VecDeque<PendingSettlement>,
+    last_settlement_failure: Option<Instant>,
 }
 
 const MAX_LOG: usize = 40;
@@ -108,6 +117,8 @@ impl Room {
             store: None,
             recent_removed: Vec::new(),
             replay_names: Vec::new(),
+            pending_settlements: VecDeque::new(),
+            last_settlement_failure: None,
         }
     }
 
@@ -357,84 +368,109 @@ impl Room {
         }
     }
 
-    /// 本局刚结束时把引擎的结算结果落账：累加积分（SQLite）、更新玩家积分、写战绩（JSONL）与日志。
-    /// 可以安全地重复调用：`take_outcome` 一次性取走，同一局不会重复结算。
-    pub fn settle_if_needed(&mut self, now_ms: u64) {
-        let Some(outcome) = self.game.take_outcome() else { return };
-        self.settle_outcome(outcome, now_ms);
-    }
-
-    fn settle_outcome(&mut self, outcome: MatchOutcome, now_ms: u64) {
-        struct Pending {
-            player: PlayerId,
-            name: String,
-            user_id: String,
-            /// 本局结束时已离开房间（积分仍记到用户账户，但不回填房间座位）
-            left: bool,
-            delta: i64,
+    /// 捕获引擎的一次性结果后立即生成不可变记录及结算键；即使切换游戏、
+    /// 离场或开始下一局，数据库失败的旧结算仍可按原始内容重试，绝不虚加积分。
+    pub fn settle_if_needed(&mut self, now_ms: u64) -> bool {
+        let mut changed = false;
+        if let Some(outcome) = self.game.take_outcome() {
+            self.capture_settlement(outcome, now_ms);
+            changed = true;
         }
-        let mut pending: Vec<Pending> = Vec::new();
-        for award in &outcome.awards {
-            // 玩家可能已在本局结束时离开房间（如五子棋中途离开判负）：从 recent_removed 里取昵称与用户
-            let (name, user_id, left) = if let Some(p) = self.players.iter().find(|p| p.id == award.player) {
-                (p.name.clone(), p.user_id.clone(), false)
-            } else if let Some(r) = self.recent_removed.iter().find(|r| r.id == award.player) {
-                (r.name.clone(), r.user_id.clone(), true)
-            } else {
-                (award.player.clone(), String::new(), false)
+        if self.last_settlement_failure.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return changed;
+        }
+        while let Some(pending) = self.pending_settlements.front() {
+            let totals = match &self.store {
+                Some(store) => match store.settle_match(&pending.id, &pending.record, &pending.user_ids) {
+                    Ok(totals) => totals,
+                    Err(e) => {
+                        tracing::error!("房间 {} 结算 {} 未提交，将重试: {e}", self.id, pending.id);
+                        if self.last_settlement_failure.is_none() {
+                            self.push_log("本局积分暂未入账，服务端将自动重试", now_ms);
+                            changed = true;
+                        }
+                        self.last_settlement_failure = Some(Instant::now());
+                        return changed;
+                    }
+                },
+                // 不带存储的引擎测试可以用内存模拟；正式房间不会走这里。
+                None => std::collections::HashMap::new(),
             };
-            pending.push(Pending { player: award.player.clone(), name, user_id, left, delta: award.points });
-        }
-        // 一次事务批量加积分（避免每个玩家一次提交/刷盘），再按返回值回填座位积分
-        let updates: Vec<(String, i64)> = pending
-            .iter()
-            .filter(|p| !p.user_id.is_empty() && p.delta != 0)
-            .map(|p| (p.user_id.clone(), p.delta))
-            .collect();
-        let totals = match &self.store {
-            Some(store) if !updates.is_empty() => store.add_points_batch(&updates),
-            _ => std::collections::HashMap::new(),
-        };
-        let mut names: Vec<String> = Vec::new();
-        let mut point_rows: Vec<MatchPoint> = Vec::new();
-        let mut log_parts: Vec<String> = Vec::new();
-        for p in &pending {
-            if !p.left {
-                if let Some(slot) = self.players.iter_mut().find(|s| s.id == p.player) {
-                    slot.points = totals
-                        .get(&p.user_id)
-                        .copied()
-                        .unwrap_or_else(|| slot.points.saturating_add(p.delta));
+            let pending = self.pending_settlements.pop_front().expect("front exists");
+            if self.store.is_some() {
+                for slot in &mut self.players {
+                    if let Some(&points) = totals.get(&slot.user_id) {
+                        slot.points = points;
+                    }
+                }
+            } else {
+                for (pid, award) in pending.player_ids.iter().zip(&pending.record.points) {
+                    if let Some(slot) = self.slot_mut(pid) {
+                        slot.points = slot.points.saturating_add(award.points);
+                    }
                 }
             }
-            names.push(p.name.clone());
-            point_rows.push(MatchPoint { name: p.name.clone(), points: p.delta });
-            log_parts.push(format!("{} {:+}", p.name, p.delta));
+            let parts: Vec<_> = pending.record.points.iter().map(|p| format!("{} {:+}", p.name, p.points)).collect();
+            if !parts.is_empty() {
+                let prefix = if self.last_settlement_failure.is_some() { "补记本局积分" } else { "本局积分" };
+                self.push_log(format!("{prefix}：{}", parts.join("，")), now_ms);
+            }
+            self.last_settlement_failure = None;
+            changed = true;
         }
-        let winner_name = outcome.winner.as_ref().and_then(|w| {
-            self.players
-                .iter()
-                .find(|p| &p.id == w)
-                .map(|p| p.name.clone())
-                .or_else(|| self.recent_removed.iter().find(|r| &r.id == w).map(|r| r.name.clone()))
-        });
+        changed
+    }
+
+    pub fn has_pending_settlements(&self) -> bool {
+        !self.pending_settlements.is_empty()
+    }
+
+    fn capture_settlement(&mut self, outcome: MatchOutcome, now_ms: u64) {
+        let identity = |pid: &str| {
+            self.players.iter().find(|p| p.id == pid).map(|p| (p.name.clone(), p.user_id.clone()))
+                .or_else(|| self.recent_removed.iter().find(|r| r.id == pid).map(|r| (r.name.clone(), r.user_id.clone())))
+        };
+        let mut player_ids = Vec::new();
+        let mut user_ids = Vec::new();
+        let mut points = Vec::new();
+        for award in &outcome.awards {
+            let (name, user_id) = identity(&award.player).unwrap_or_else(|| (award.player.clone(), String::new()));
+            player_ids.push(award.player.clone());
+            user_ids.push(user_id);
+            points.push(MatchPoint {name, points: award.points});
+        }
         let record = MatchRecord {
             ts: now_ms,
             game: self.kind(),
             room: self.id.clone(),
-            players: names,
-            winner: winner_name,
-            winner_label: outcome.winner_label.clone(),
-            points: point_rows,
-            detail: outcome.detail.clone(),
+            players: points.iter().map(|p| p.name.clone()).collect(),
+            winner: outcome.winner.as_deref().and_then(|w| identity(w).map(|(name, _)| name)),
+            winner_label: outcome.winner_label,
+            points,
+            detail: outcome.detail,
         };
-        if let Some(store) = &self.store {
-            store.append_match(&record);
-        }
-        if !log_parts.is_empty() {
-            self.push_log(format!("本局积分：{}", log_parts.join("，")), now_ms);
-        }
+        // 不公开内部结算键，生成一次后随队列保存。重复键由 SQLite 唯一约束验证。
+        let id = format!("match:{}:{}", now_ms, crate::state::gen_token());
+        self.pending_settlements.push_back(PendingSettlement { id, record, player_ids, user_ids });
         self.recent_removed.clear();
+    }
+
+    /// 跨房间同账号的累计分数以数据库为准，只有真实变化时才广播。
+    pub fn refresh_points(&mut self) -> bool {
+        let Some(store) = &self.store else { return false };
+        if !self.has_online() { return false; }
+        let ids: Vec<_> = self.players.iter().map(|p| p.user_id.clone()).collect();
+        let Ok(totals) = store.points_for(&ids) else { return false };
+        let mut changed = false;
+        for slot in &mut self.players {
+            if let Some(&points) = totals.get(&slot.user_id) {
+                if slot.points != points {
+                    slot.points = points;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn capture_replay_names(&mut self) {
@@ -488,6 +524,7 @@ impl Room {
             can_manage_room: self.can_manage_room(pid),
             host_grace_secs: self.host_grace_secs,
             host_grace_max_secs: self.host_grace_max_secs,
+            settlement_pending: self.has_pending_settlements(),
             replay_names: if self.kind() == GameKind::Undercover && self.game.phase_label() == "ended" {
                 self.replay_names.clone()
             } else { Vec::new() },
@@ -795,6 +832,55 @@ mod tests {
         room.game.handle(&seats, &"p1".into(), &"p1".into(), GameAction::Start, 6).unwrap();
         assert!(room.switch_options("p1").is_empty());
         assert_eq!(room.switch_game("p1", GameKind::DrawGuess, Box::new(Gomoku::new()), 7).unwrap_err().code, "wrong_phase");
+    }
+
+    #[test]
+    fn failed_settlement_keeps_snapshot_through_game_switch_and_recovers() {
+        let dir = std::env::temp_dir().join(format!("party-room-settlement-{}", crate::state::gen_token()));
+        let store = Arc::new(Store::open(&dir).unwrap());
+        let a = store.login_nickname("Alice", 0).unwrap();
+        let b = store.login_nickname("Bob", 0).unwrap();
+        let mut room = Room::with_store("RETRY1".into(), Box::new(Gomoku::new()), store.clone());
+        let (mut p1, _, _rx1) = seat("p1", 8);
+        let (mut p2, _, _rx2) = seat("p2", 8);
+        p1.user_id=a.id.clone(); p1.name=a.nickname.clone();
+        p2.user_id=b.id.clone(); p2.name=b.nickname.clone();
+        room.players.extend([p1,p2]);
+        room.host="p1".into();
+        let db = rusqlite::Connection::open(dir.join("party.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_second BEFORE UPDATE OF points ON users
+            WHEN OLD.nickname='Bob' BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+        let seats=room.seats();
+        room.game.on_seats_changed(&seats,0);
+        room.game.handle(&seats,&"p1".into(),&"p1".into(),GameAction::Resign,1).unwrap();
+        assert!(room.settle_if_needed(2));
+        assert!(room.state_for("p2",2,false).settlement_pending);
+        assert_eq!(room.players.iter().map(|p|p.points).collect::<Vec<_>>(),[0,0]);
+        assert_eq!(store.user_by_id(&a.id).unwrap().points,0);
+        assert!(store.recent_matches(10).unwrap().is_empty());
+        assert!(room.log.iter().any(|l|l.text.contains("暂未入账")));
+        assert!(!room.log.iter().any(|l|l.text.contains("本局积分：")));
+        room.switch_game("p1",GameKind::Gomoku,Box::new(engine::draw_guess::DrawGuess::new(5)),3).unwrap();
+        assert!(room.has_pending_settlements());
+        let key=room.pending_settlements.front().unwrap().id.clone();
+        crate::state::remove_player(&mut room,"p1",4);
+        assert_eq!(room.pending_settlements.front().unwrap().id,key);
+        db.execute_batch("DROP TRIGGER fail_second;").unwrap();
+        room.last_settlement_failure=Some(Instant::now()-Duration::from_secs(5));
+        assert!(room.settle_if_needed(5));
+        assert!(!room.has_pending_settlements());
+        assert_eq!(room.players[0].points,engine::POINTS_WIN);
+        assert_eq!(store.user_by_id(&a.id).unwrap().points,engine::POINTS_LOSE);
+        assert_eq!(store.user_by_id(&b.id).unwrap().points,engine::POINTS_WIN);
+        let recent=store.recent_matches(10).unwrap();
+        assert_eq!(recent.len(),1);
+        assert_eq!(recent[0].game,GameKind::Gomoku);
+        assert_eq!(recent[0].winner.as_deref(),Some("Bob"));
+        assert_eq!(recent[0].players,["Alice","Bob"]);
+        assert!(!room.settle_if_needed(6));
+        assert_eq!(store.recent_matches(10).unwrap().len(),1);
+        drop(room); drop(db); drop(store);
+        let _=std::fs::remove_dir_all(dir);
     }
 
     #[test]

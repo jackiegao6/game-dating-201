@@ -1,27 +1,42 @@
-//! 持久化存储：用户与积分（SQLite）、战绩（JSONL）。
-//!
-//! - `data/party.db`：`users` 表。昵称全局唯一（大小写不敏感），每个用户有一个登录 token
-//!   与一份**所有游戏共用**的累计积分。
-//! - `data/matches.jsonl`：每局结束追加一行 `MatchRecord`（时间、游戏、房间、玩家、胜者、积分）。
-//!   主文件写满 `MAX_MATCH_FILE_LINES` 行后轮转为 `matches.jsonl.1`（只保留一份归档），新战绩写进新主文件；
-//!   启动时把归档与主文件一起读回内存（保留最近若干条）。
-//!
-//! 数据目录默认 `data/`（可用 `DATA_DIR` 覆盖）。SQLite 用同步 `Mutex<Connection>` 串行化：
-//! 每次只做一条短 SQL，在 async 里直接调用（不跨 await 持锁）。
-
-use std::collections::{HashMap, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+//! SQLite 是用户积分与对局战绩的唯一事实来源。每局写入、参战者关联、积分
+//! 更新使用同一个事务；旧 JSONL 仅首次迁移且原文件保留、不重新发放历史积分。
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use protocol::{LeaderboardEntry, MatchRecord, UserProfile};
-use rusqlite::{params, Connection, OptionalExtension};
+use protocol::{GameKind, LeaderboardEntry, MatchRecord, UserProfile};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
-/// 内存里保留并能查询的最近战绩条数（首页只展示前 20 条）。
-const MAX_RECENT_MATCHES: usize = 200;
-/// 单个战绩文件的最大行数；超过后轮转成 `matches.jsonl.1`。
-const MAX_MATCH_FILE_LINES: usize = 5000;
+const MIGRATION: &str = "matches-jsonl-v1";
+const LEGACY_FILES: [&str; 2] = ["matches.jsonl.1", "matches.jsonl"];
+const MATCH_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS matches (
+        seq INTEGER PRIMARY KEY,
+        match_id TEXT NOT NULL UNIQUE,
+        ended_at INTEGER NOT NULL,
+        game TEXT NOT NULL,
+        record_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS matches_by_time ON matches(ended_at DESC, seq DESC);
+    CREATE INDEX IF NOT EXISTS matches_by_game ON matches(game, ended_at DESC, seq DESC);
+    CREATE TABLE IF NOT EXISTS match_players (
+        match_seq INTEGER NOT NULL REFERENCES matches(seq) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        nickname TEXT NOT NULL COLLATE NOCASE,
+        points_delta INTEGER,
+        PRIMARY KEY(match_seq, position)
+    );
+    CREATE INDEX IF NOT EXISTS match_players_by_user ON match_players(user_id, match_seq);
+    CREATE INDEX IF NOT EXISTS match_players_by_nickname ON match_players(nickname, match_seq);
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at INTEGER NOT NULL,
+        imported_rows INTEGER NOT NULL,
+        skipped_rows INTEGER NOT NULL
+    );";
 
 /// 用户表中的一行。
 #[derive(Debug, Clone)]
@@ -57,67 +72,133 @@ fn find_by_nickname(db: &Connection, nickname: &str) -> Result<Option<UserRow>, 
     .map_err(|e| format!("查询用户失败: {e}"))
 }
 
-/// 读一个 JSONL 文件里的全部有效记录（跳过空行与坏行，例如进程被杀时写了一半的最后一行）。
-fn read_records(path: &Path) -> Vec<MatchRecord> {
-    let mut out = Vec::new();
-    let Ok(file) = fs::File::open(path) else { return out };
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { continue };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Ok(rec) = serde_json::from_str::<MatchRecord>(line) {
-            out.push(rec);
+fn game_key(game: GameKind) -> &'static str {
+    match game {
+        GameKind::Gomoku => "gomoku",
+        GameKind::DrawGuess => "draw_guess",
+        GameKind::Tank => "tank",
+        GameKind::Undercover => "undercover",
+    }
+}
+
+fn json(record: &MatchRecord) -> Result<String, String> {
+    serde_json::to_string(record).map_err(|e| format!("序列化战绩失败: {e}"))
+}
+
+fn insert_match(tx: &Transaction<'_>, id: &str, record: &MatchRecord, payload: &str) -> Result<i64, String> {
+    let ended_at = i64::try_from(record.ts).map_err(|_| "战绩时间戳超出范围".to_string())?;
+    tx.execute(
+        "INSERT INTO matches(match_id, ended_at, game, record_json) VALUES (?1, ?2, ?3, ?4)",
+        params![id, ended_at, game_key(record.game), payload],
+    ).map_err(|e| format!("写入战绩失败: {e}"))?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn insert_player(tx: &Transaction<'_>, seq: i64, pos: usize, uid: Option<&str>, name: &str, delta: Option<i64>) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO match_players(match_seq, position, user_id, nickname, points_delta) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![seq, pos as i64, uid, name, delta],
+    ).map_err(|e| format!("写入战绩参战者失败: {e}"))?;
+    Ok(())
+}
+
+fn migration_done(db: &Connection) -> Result<bool, String> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')", [], |r| r.get(0)
+    ).map_err(|e| format!("检查迁移状态失败: {e}"))?;
+    if !exists { return Ok(false); }
+    db.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=?1)", [MIGRATION], |r| r.get(0))
+        .map_err(|e| format!("读取迁移状态失败: {e}"))
+}
+
+/// 旧版本必须已停止。VACUUM INTO 是 SQLite 一致性快照（含 WAL 已提交数据），
+/// 不直接复制打开的 DB 主文件；旧 JSONL 原样复制。失败不进行迁移。
+fn migration_backup(conn: &Connection, data_dir: &Path) -> Result<PathBuf, String> {
+    let backup = data_dir.join(format!("backup-before-matches-{}", crate::state::gen_token()));
+    fs::create_dir(&backup).map_err(|e| format!("创建迁移备份目录失败: {e}"))?;
+    let db_path = backup.join("party.db");
+    conn.execute("VACUUM INTO ?1", [db_path.to_string_lossy().as_ref()])
+        .map_err(|e| format!("创建 SQLite 备份失败: {e}"))?;
+    for filename in LEGACY_FILES {
+        let mut source = match fs::File::open(data_dir.join(filename)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("打开旧战绩 {filename} 失败: {e}")),
+        };
+        let mut target = fs::File::create(backup.join(filename)).map_err(|e| format!("创建旧战绩备份失败: {e}"))?;
+        io::copy(&mut source, &mut target).map_err(|e| format!("备份旧战绩失败: {e}"))?;
+        target.sync_all().map_err(|e| format!("同步旧战绩备份失败: {e}"))?;
+    }
+    tracing::info!("旧数据备份已保存: {}", backup.display());
+    Ok(backup)
+}
+
+/// 归档先于主文件；用来源文件名 + 物理行号作为旧记录的稳定标识，
+/// 两局即使时间、玩家和内容完全相同也分别保留。所有导入与迁移标记一起提交。
+fn migrate_matches(conn: &mut Connection, data_dir: &Path, had_data: bool) -> Result<(), String> {
+    if migration_done(conn)? { return Ok(()); }
+    let backup = if had_data { Some(migration_backup(conn, data_dir)?) } else { None };
+    let source_dir = backup.as_deref().unwrap_or(data_dir);
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| format!("开启迁移事务失败: {e}"))?;
+    tx.execute_batch(MATCH_SCHEMA).map_err(|e| format!("初始化战绩表失败: {e}"))?;
+    // 如果另一个新进程已完成迁移，不重复导入。禁止新旧版本并发写同一数据目录。
+    if migration_done(&tx)? { return Ok(()); }
+    let mut imported = 0i64;
+    let mut skipped = 0i64;
+    for filename in LEGACY_FILES {
+        let file = match fs::File::open(source_dir.join(filename)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("读取旧战绩失败: {e}")),
+        };
+        for (line_no, bytes) in BufReader::new(file).split(b'\n').enumerate() {
+            let bytes = bytes.map_err(|e| format!("读取旧战绩 {filename} 第 {} 行失败: {e}", line_no+1))?;
+            if bytes.iter().all(|b| b.is_ascii_whitespace()) { continue; }
+            let record: MatchRecord = match serde_json::from_slice(&bytes) {
+                Ok(record) => record,
+                Err(_) => {
+                    skipped += 1;
+                    tracing::warn!("旧战绩 {filename} 第 {} 行无法解析，原始文件保留", line_no+1);
+                    continue;
+                }
+            };
+            let id = format!("legacy:{filename}:{}", line_no+1);
+            let seq = insert_match(&tx, &id, &record, &json(&record)?)?;
+            for (pos, name) in record.players.iter().enumerate() {
+                let uid: Option<String> = tx.query_row("SELECT id FROM users WHERE nickname=?1", [name], |r| r.get(0))
+                    .optional().map_err(|e| format!("关联旧战绩用户失败: {e}"))?;
+                let delta = record.points.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.points);
+                insert_player(&tx, seq, pos, uid.as_deref(), name, delta)?;
+            }
+            imported += 1;
         }
     }
-    out
-}
-
-fn archive_path(matches_path: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.1", matches_path.display()))
-}
-
-/// 启动加载：先读归档（较旧），再读主文件（较新）；返回合并后的记录与主文件有效行数。
-fn load_matches(matches_path: &Path) -> (VecDeque<MatchRecord>, usize) {
-    let mut out: VecDeque<MatchRecord> = read_records(&archive_path(matches_path)).into();
-    let main = read_records(matches_path);
-    let main_lines = main.len();
-    for rec in main {
-        out.push_back(rec);
-    }
-    (out, main_lines)
-}
-
-struct MatchState {
-    recent: VecDeque<MatchRecord>,
-    /// 当前主文件里的有效行数（用于判断何时轮转）。
-    file_lines: usize,
+    tx.execute("INSERT INTO schema_migrations(name, applied_at, imported_rows, skipped_rows) VALUES (?1, ?2, ?3, ?4)",
+        params![MIGRATION, crate::state::now_ms() as i64, imported, skipped])
+        .map_err(|e| format!("记录迁移状态失败: {e}"))?;
+    tx.commit().map_err(|e| format!("提交战绩迁移失败: {e}"))?;
+    tracing::info!("旧战绩迁移完成: {imported} 条，跳过损坏行 {skipped} 条，未重新发放历史积分");
+    Ok(())
 }
 
 pub struct Store {
     db: Mutex<Connection>,
-    matches: Mutex<MatchState>,
-    matches_path: PathBuf,
-    max_recent: usize,
-    max_file_lines: usize,
 }
 
 impl Store {
-    /// 打开（或初始化）数据目录里的 SQLite 与战绩文件，并加载最近战绩到内存。
     pub fn open(data_dir: &Path) -> Result<Self, String> {
-        Self::open_with_limits(data_dir, MAX_RECENT_MATCHES, MAX_MATCH_FILE_LINES)
-    }
-
-    /// 同 `open`，可指定内存保留条数与单文件行数上限（测试用）。
-    pub fn open_with_limits(data_dir: &Path, max_recent: usize, max_file_lines: usize) -> Result<Self, String> {
-        fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录 {} 失败: {e}", data_dir.display()))?;
+        fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
         let db_path = data_dir.join("party.db");
-        let conn = Connection::open(&db_path).map_err(|e| format!("打开 {} 失败: {e}", db_path.display()))?;
+        // 判断是否有旧数据，元数据错误不能当作文件不存在。
+        let exists = |path: &Path| path.try_exists().map_err(|e| format!("检查数据文件失败: {e}"));
+        let mut had_data = exists(&db_path)?;
+        for file in LEGACY_FILES { had_data |= exists(&data_dir.join(file))?; }
+        let mut conn = Connection::open(&db_path).map_err(|e| format!("打开 SQLite 失败: {e}"))?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 3000;
+            "PRAGMA busy_timeout = 3000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS users (
                  id TEXT PRIMARY KEY,
                  nickname TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -125,20 +206,9 @@ impl Store {
                  points INTEGER NOT NULL DEFAULT 0,
                  created_at INTEGER NOT NULL
              );",
-        )
-        .map_err(|e| format!("初始化用户表失败: {e}"))?;
-        let matches_path = data_dir.join("matches.jsonl");
-        let (mut recent, file_lines) = load_matches(&matches_path);
-        while recent.len() > max_recent {
-            recent.pop_front();
-        }
-        Ok(Self {
-            db: Mutex::new(conn),
-            matches: Mutex::new(MatchState { recent, file_lines }),
-            matches_path,
-            max_recent,
-            max_file_lines,
-        })
+        ).map_err(|e| format!("初始化用户表失败: {e}"))?;
+        migrate_matches(&mut conn, data_dir, had_data)?;
+        Ok(Self { db: Mutex::new(conn) })
     }
 
     /// 按登录 token 找用户。
@@ -190,285 +260,272 @@ impl Store {
         Err("无法生成唯一的用户凭证".to_string())
     }
 
-    /// 给用户累加积分并返回最新累计值；用户不存在或写库失败返回 None。
-    pub fn add_points(&self, user_id: &str, delta: i64) -> Option<i64> {
-        self.add_points_batch(&[(user_id.to_string(), delta)]).get(user_id).copied()
-    }
-
-    /// 一次事务里给多个用户累加积分，返回 user_id → 最新积分。
-    /// 一局结算涉及 2–4 个玩家，合并成单次提交（WAL + synchronous=NORMAL，不逐条 fsync），
-    /// 避免在最坏情况下持着房间锁做多次磁盘同步。出错返回空表（调用方回退到内存累加）。
-    pub fn add_points_batch(&self, updates: &[(String, i64)]) -> HashMap<String, i64> {
-        let mut out = HashMap::new();
-        if updates.is_empty() {
-            return out;
+    /// 结算键由房间生成一次，重试时使用同一键和不可变记录。
+    /// 同键同内容直接查询真实最新积分；同键不同内容拒绝，避免错误去重。
+    /// 所有参战者必须存在，任意写入失败整个事务回滚。
+    pub fn settle_match(&self, id: &str, record: &MatchRecord, user_ids: &[String]) -> Result<HashMap<String, i64>, String> {
+        if !id.starts_with("match:") || user_ids.len() != record.players.len() || user_ids.len() != record.points.len()
+            || user_ids.iter().any(|u| u.is_empty())
+            || record.players.iter().zip(&record.points).any(|(n,p)| n != &p.name) {
+            return Err("结算记录与参战者不匹配".to_string());
         }
+        let payload = json(record)?;
         let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(tx) = db.transaction() else {
-            tracing::error!("开启积分事务失败");
-            return out;
-        };
-        {
-            let Ok(mut stmt) = tx.prepare("UPDATE users SET points = points + ?1 WHERE id = ?2") else {
-                tracing::error!("准备积分更新失败");
-                return out;
-            };
-            for (uid, delta) in updates {
-                if let Err(e) = stmt.execute(params![delta, uid]) {
-                    tracing::error!("更新积分失败: {e}");
-                }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| format!("开启结算事务失败: {e}"))?;
+        let existing: Option<(i64,String)> = tx.query_row(
+            "SELECT seq, record_json FROM matches WHERE match_id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?))
+        ).optional().map_err(|e| format!("检查结算键失败: {e}"))?;
+        if let Some((seq, previous)) = existing {
+            let mut stmt = tx.prepare("SELECT user_id FROM match_players WHERE match_seq=?1 ORDER BY position")
+                .map_err(|e| format!("读取已有结算参战者失败: {e}"))?;
+            let ids: Vec<String> = stmt.query_map([seq], |r| r.get(0))
+                .map_err(|e| format!("读取已有结算失败: {e}"))?
+                .collect::<rusqlite::Result<_>>().map_err(|e| format!("已有结算数据不完整: {e}"))?;
+            if previous != payload || ids != user_ids { return Err("结算键冲突：记录内容不同".to_string()); }
+        } else {
+            let seq = insert_match(&tx, id, record, &payload)?;
+            for (pos, (uid, point)) in user_ids.iter().zip(&record.points).enumerate() {
+                insert_player(&tx, seq, pos, Some(uid), &point.name, Some(point.points))?;
+                // checked_add 保证积分始终为 i64，不让 SQLite 溢出转成浮点。
+                let points = tx.query_row("SELECT points FROM users WHERE id=?1", [uid], |r| r.get::<_, i64>(0))
+                    .map_err(|e| format!("读取参战者积分失败: {e}"))?;
+                let total = points.checked_add(point.points).ok_or_else(|| "积分超出范围".to_string())?;
+                let n = tx.execute("UPDATE users SET points=?1 WHERE id=?2", params![total, uid])
+                    .map_err(|e| format!("更新积分失败: {e}"))?;
+                if n != 1 { return Err("参战用户不存在".to_string()); }
             }
         }
-        for (uid, _) in updates {
-            if let Ok(points) = tx.query_row("SELECT points FROM users WHERE id = ?1", params![uid], |r| r.get::<_, i64>(0)) {
-                out.insert(uid.clone(), points);
-            }
+        let mut totals = HashMap::new();
+        for uid in user_ids {
+            let points = tx.query_row("SELECT points FROM users WHERE id=?1", [uid], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("读取结算积分失败: {e}"))?;
+            totals.insert(uid.clone(), points);
         }
-        if let Err(e) = tx.commit() {
-            tracing::error!("提交积分事务失败: {e}");
-            out.clear();
-        }
-        out
+        tx.commit().map_err(|e| format!("提交对局结算失败: {e}"))?;
+        Ok(totals)
     }
 
-    /// 积分榜：累计积分 > 0 的用户按积分降序（同分按昵称），最多 `limit` 条。
-    pub fn leaderboard(&self, limit: usize) -> Vec<LeaderboardEntry> {
+    pub fn points_for(&self, user_ids: &[String]) -> Result<HashMap<String, i64>, String> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(mut stmt) =
-            db.prepare("SELECT nickname, points FROM users WHERE points > 0 ORDER BY points DESC, nickname ASC LIMIT ?1")
-        else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map(params![limit as i64], |r| {
-            Ok(LeaderboardEntry { nickname: r.get(0)?, points: r.get(1)? })
-        });
-        match rows {
-            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
-            Err(e) => {
-                tracing::warn!("查询积分榜失败: {e}");
-                Vec::new()
-            }
+        let mut stmt = db.prepare("SELECT points FROM users WHERE id=?1")
+            .map_err(|e| format!("准备积分查询失败: {e}"))?;
+        let mut totals = HashMap::new();
+        for uid in user_ids {
+            let points = stmt.query_row([uid], |r| r.get::<_,i64>(0)).map_err(|e| format!("查询积分失败: {e}"))?;
+            totals.insert(uid.clone(), points);
         }
+        Ok(totals)
     }
 
-    /// 追加一条战绩：更新内存环形缓冲 + 追加到 `matches.jsonl`（每行一条 JSON）。
-    /// 内存队列、文件写入与轮转都在同一把锁内完成：多个房间同时结算时行不会交错。
-    pub fn append_match(&self, rec: &MatchRecord) {
-        let Ok(line) = serde_json::to_string(rec) else {
-            tracing::warn!("序列化战绩失败");
-            return;
-        };
-        let mut st = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-        st.recent.push_back(rec.clone());
-        while st.recent.len() > self.max_recent {
-            st.recent.pop_front();
-        }
-        if self.max_file_lines > 0 && st.file_lines >= self.max_file_lines {
-            self.rotate();
-            st.file_lines = 0;
-        }
-        let mut buf = line.into_bytes();
-        buf.push(b'\n');
-        // 单次 write_all 写入整行，避免与其他线程/进程的片段交错
-        let res = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.matches_path)
-            .and_then(|mut f| f.write_all(&buf));
-        match res {
-            Ok(()) => st.file_lines += 1,
-            Err(e) => tracing::warn!("写入战绩文件失败: {e}"),
-        }
+    pub fn leaderboard(&self, limit: usize) -> Result<Vec<LeaderboardEntry>, String> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = db.prepare("SELECT nickname, points FROM users WHERE points > 0 ORDER BY points DESC, nickname ASC LIMIT ?1")
+            .map_err(|e| format!("准备积分榜查询失败: {e}"))?;
+        let entries = stmt.query_map(params![limit as i64], |r| Ok(LeaderboardEntry { nickname: r.get(0)?, points: r.get(1)? }))
+            .map_err(|e| format!("查询积分榜失败: {e}"))?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|e| format!("读取积分榜失败: {e}"))?;
+        Ok(entries)
     }
 
-    /// 把当前主文件改名为 `.1` 归档（覆盖旧归档），之后的新战绩写进新的主文件。
-    fn rotate(&self) {
-        let archive = archive_path(&self.matches_path);
-        let _ = fs::remove_file(&archive);
-        if let Err(e) = fs::rename(&self.matches_path, &archive) {
-            tracing::warn!("轮转战绩文件失败: {e}");
-        }
+    fn query_matches(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<MatchRecord>, String> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = db.prepare(sql).map_err(|e| format!("准备战绩查询失败: {e}"))?;
+        let values = stmt.query_map(params, |r| r.get::<_, String>(0))
+            .map_err(|e| format!("查询战绩失败: {e}"))?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|e| format!("读取战绩失败: {e}"))?;
+        values.iter().map(|s| serde_json::from_str(s).map_err(|e| format!("解析战绩失败: {e}"))).collect()
     }
 
-    /// 最近战绩（最新的在前），最多 `limit` 条。
-    pub fn recent_matches(&self, limit: usize) -> Vec<MatchRecord> {
-        let st = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-        st.recent.iter().rev().take(limit).cloned().collect()
+    /// 按实际结束时间、插入序号排序；不限内存最近 200 条。
+    pub fn recent_matches(&self, limit: usize) -> Result<Vec<MatchRecord>, String> {
+        self.query_matches("SELECT record_json FROM matches ORDER BY ended_at DESC,seq DESC LIMIT ?1", [limit as i64])
     }
 
-    /// 某个昵称参与过的最近战绩（最新的在前），最多 `limit` 条；昵称比较忽略 ASCII 大小写。
-    pub fn matches_for(&self, nickname: &str, limit: usize) -> Vec<MatchRecord> {
-        let st = self.matches.lock().unwrap_or_else(|e| e.into_inner());
-        st.recent
-            .iter()
-            .rev()
-            .filter(|m| m.players.iter().any(|p| p.eq_ignore_ascii_case(nickname)))
-            .take(limit)
-            .cloned()
-            .collect()
+    /// 以稳定用户 id 为主，未关联旧用户的历史仍可通过昵称查询。
+    pub fn matches_for(&self, nickname: &str, limit: usize) -> Result<Vec<MatchRecord>, String> {
+        self.query_matches(
+            "SELECT m.record_json FROM matches m JOIN (
+               SELECT DISTINCT match_seq FROM match_players
+               WHERE user_id=(SELECT id FROM users WHERE nickname=?1)
+                  OR (user_id IS NULL AND nickname=?1 COLLATE NOCASE)
+             ) p ON m.seq=p.match_seq ORDER BY m.ended_at DESC,m.seq DESC LIMIT ?2",
+            params![nickname, limit as i64],
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{GameKind, MatchPoint};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQ: AtomicU64 = AtomicU64::new(1);
+    use protocol::MatchPoint;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("party-store-test-{}-{tag}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+        std::env::temp_dir().join(format!("party-store-{tag}-{}", crate::state::gen_token()))
     }
 
-    fn rec(ts: u64, winner: &str, game: GameKind, players: &[&str]) -> MatchRecord {
+    fn rec(ts: u64, game: GameKind, names: &[&str], scores: &[i64]) -> MatchRecord {
         MatchRecord {
-            ts,
-            game,
-            room: "ABC234".to_string(),
-            players: players.iter().map(|s| s.to_string()).collect(),
-            winner: Some(winner.to_string()),
+            ts, game, room: "ABC234".into(),
+            players: names.iter().map(|n| n.to_string()).collect(),
+            winner: names.first().map(|n| n.to_string()),
             winner_label: None,
-            points: players.iter().map(|p| MatchPoint { name: p.to_string(), points: 10 }).collect(),
-            detail: Some("测试".to_string()),
+            points: names.iter().zip(scores).map(|(name, points)| MatchPoint {name: name.to_string(), points:*points}).collect(),
+            detail: Some("测试".into()),
         }
     }
 
-    fn file_lines(path: &Path) -> usize {
-        fs::read_to_string(path).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0)
+    fn legacy_db(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        let db = Connection::open(dir.join("party.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;
+            CREATE TABLE users (
+               id TEXT PRIMARY KEY, nickname TEXT NOT NULL UNIQUE COLLATE NOCASE,
+               token TEXT NOT NULL UNIQUE, points INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+            );
+            INSERT INTO users VALUES ('alice-id','Alice','alice-token',80,100);
+            INSERT INTO users VALUES ('bob-id','Bob','bob-token',40,100);").unwrap();
+    }
+
+    fn write_legacy(dir: &Path, filename: &str, records: &[MatchRecord], trailer: &str) -> Vec<u8> {
+        let mut text = records.iter().map(|r| json(r).unwrap()).collect::<Vec<_>>().join("\n");
+        text.push('\n');
+        text.push_str(trailer);
+        fs::write(dir.join(filename), text.as_bytes()).unwrap();
+        text.into_bytes()
+    }
+
+    fn backups(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("backup-before-matches-"))
+            .map(|e| e.path()).collect()
     }
 
     #[test]
-    fn nickname_is_unique_and_points_persist_across_reopen() {
-        let dir = temp_dir("users");
+    fn legacy_import_is_idempotent_preserves_points_duplicate_games_and_backup() {
+        let dir = temp_dir("legacy");
+        legacy_db(&dir);
+        let identical = rec(1000, GameKind::Gomoku, &["Alice","Bob"], &[30,10]);
+        let newest = rec(2000, GameKind::Tank, &["Alice","Guest"], &[30,10]);
+        let a = write_legacy(&dir, LEGACY_FILES[0], &[identical.clone()], "");
+        let b = write_legacy(&dir, LEGACY_FILES[1], &[identical,newest], "{broken");
         let store = Store::open(&dir).unwrap();
-        let u1 = store.login_nickname("小明", 1_000).unwrap();
-        assert_eq!(u1.points, 0);
-        assert!(u1.id.starts_with('u') && u1.token.len() == 32, "新建用户带 id 与 32 位 token");
-
-        // 同名（含大小写差异的英文昵称）再登录 → 同一个用户，不会重复创建
-        let u2 = store.login_nickname("小明", 2_000).unwrap();
-        assert_eq!(u2.id, u1.id);
-        assert_eq!(u2.token, u1.token);
-        let alice = store.login_nickname("Alice", 3_000).unwrap();
-        let alice2 = store.login_nickname("alice", 3_100).unwrap();
-        assert_eq!(alice2.id, alice.id, "英文昵称大小写不敏感，视为同一用户");
-        assert_ne!(alice.id, u1.id);
-
-        assert_eq!(store.add_points(&u1.id, 30), Some(30));
-        assert_eq!(store.add_points(&u1.id, 10), Some(40));
-        assert_eq!(store.user_by_token(&u1.token).unwrap().points, 40);
-        assert_eq!(store.user_by_id(&u1.id).unwrap().points, 40);
-        assert!(store.user_by_token("no-such-token").is_none());
-        assert_eq!(store.add_points("no-such-id", 5), None);
-
-        // 积分榜：只含有积分的用户，按积分降序
-        store.add_points(&alice.id, 15).unwrap();
-        let board = store.leaderboard(10);
-        assert_eq!(
-            board,
-            vec![
-                LeaderboardEntry { nickname: "小明".to_string(), points: 40 },
-                LeaderboardEntry { nickname: "Alice".to_string(), points: 15 },
-            ],
-            "积分榜按积分降序且不含 0 分用户"
-        );
-        assert_eq!(store.leaderboard(1).len(), 1, "limit 生效");
-        assert_eq!(store.leaderboard(1)[0].nickname, "小明");
-
-        // 重新打开（模拟服务重启）→ 用户与积分仍在
+        let alice = store.user_by_token("alice-token").unwrap();
+        assert_eq!((alice.id.as_str(),alice.points),("alice-id",80));
+        assert_eq!(store.user_by_token("bob-token").unwrap().points,40);
+        assert_eq!(store.login_nickname("alice",3000).unwrap().id,alice.id);
+        let recent = store.recent_matches(20).unwrap();
+        assert_eq!(recent.iter().map(|r|r.ts).collect::<Vec<_>>(),[2000,1000,1000]);
+        assert_eq!(store.matches_for("alice",20).unwrap().len(),3);
+        assert_eq!(store.matches_for("Guest",20).unwrap().len(),1);
+        assert!(store.matches_for("unknown",20).unwrap().is_empty());
+        let db = store.db.lock().unwrap();
+        assert_eq!(db.query_row("SELECT imported_rows FROM schema_migrations",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        assert_eq!(db.query_row("SELECT skipped_rows FROM schema_migrations",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM match_players WHERE user_id='alice-id'",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        drop(db);
+        let copies = backups(&dir);
+        assert_eq!(copies.len(),1);
+        let backup_db = Connection::open(copies[0].join("party.db")).unwrap();
+        assert_eq!(backup_db.query_row("SELECT points FROM users WHERE id='alice-id'",[],|r|r.get::<_,i64>(0)).unwrap(),80);
+        assert_eq!(backup_db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='matches'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        drop(backup_db);
+        assert_eq!(fs::read(copies[0].join(LEGACY_FILES[0])).unwrap(),a);
+        assert_eq!(fs::read(copies[0].join(LEGACY_FILES[1])).unwrap(),b);
+        assert_eq!(fs::read(dir.join(LEGACY_FILES[0])).unwrap(),a);
+        assert_eq!(fs::read(dir.join(LEGACY_FILES[1])).unwrap(),b);
         drop(store);
-        let store2 = Store::open(&dir).unwrap();
-        let again = store2.user_by_token(&u1.token).unwrap();
-        assert_eq!(again.nickname, "小明");
-        assert_eq!(again.points, 40);
-        let by_name = store2.login_nickname("小明", 9_000).unwrap();
-        assert_eq!(by_name.id, u1.id);
-        assert_eq!(by_name.points, 40);
-        assert_eq!(store2.leaderboard(10).len(), 2, "积分榜重启后仍在");
-        drop(store2);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn matches_append_reload_and_newest_first() {
-        let dir = temp_dir("matches");
         let store = Store::open(&dir).unwrap();
-        assert!(store.recent_matches(10).is_empty());
-
-        store.append_match(&rec(1_000, "甲", GameKind::Gomoku, &["甲", "乙"]));
-        store.append_match(&rec(2_000, "乙", GameKind::Tank, &["甲", "乙"]));
-        store.append_match(&rec(3_000, "甲", GameKind::DrawGuess, &["甲", "丙"]));
-
-        let latest = store.recent_matches(2);
-        assert_eq!(latest.len(), 2);
-        assert_eq!(latest[0].ts, 3_000, "最新的在前");
-        assert_eq!(latest[0].game, GameKind::DrawGuess);
-        assert_eq!(latest[1].ts, 2_000);
-        assert_eq!(latest[1].winner.as_deref(), Some("乙"));
-
-        // 个人战绩：只返回该昵称参与过的对局，最新在前
-        let of_jia = store.matches_for("甲", 10);
-        assert_eq!(of_jia.iter().map(|m| m.ts).collect::<Vec<_>>(), vec![3_000, 2_000, 1_000]);
-        let of_yi = store.matches_for("乙", 10);
-        assert_eq!(of_yi.iter().map(|m| m.ts).collect::<Vec<_>>(), vec![2_000, 1_000]);
-        let of_bing = store.matches_for("丙", 10);
-        assert_eq!(of_bing.iter().map(|m| m.ts).collect::<Vec<_>>(), vec![3_000]);
-        assert!(store.matches_for("不存在", 10).is_empty());
-        assert_eq!(store.matches_for("甲", 1).len(), 1, "limit 生效");
-        // 英文昵称大小写不敏感
-        store.append_match(&rec(4_000, "Alice", GameKind::Gomoku, &["Alice", "Bob"]));
-        assert_eq!(store.matches_for("alice", 10).len(), 1);
-
-        // 模拟重启：从 JSONL 读回
+        assert_eq!(store.recent_matches(20).unwrap().len(),3);
+        assert_eq!(store.user_by_id("alice-id").unwrap().points,80);
+        assert_eq!(backups(&dir).len(),1);
         drop(store);
-        let store2 = Store::open(&dir).unwrap();
-        let all = store2.recent_matches(10);
-        assert_eq!(all.len(), 4);
-        assert_eq!(all[3].ts, 1_000);
-        assert_eq!(all[3].players, vec!["甲".to_string(), "乙".to_string()]);
-        assert_eq!(all[3].points[0].points, 10);
-        assert_eq!(all[3].detail.as_deref(), Some("测试"));
-        drop(store2);
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn matches_file_rotates_and_keeps_archive() {
-        let dir = temp_dir("rotate");
-        // 单文件上限设为 3 行：写 5 条 → 主文件 2 条，归档 3 条
-        let store = Store::open_with_limits(&dir, 200, 3).unwrap();
-        for i in 1..=5u64 {
-            store.append_match(&rec(i * 1_000, "甲", GameKind::Gomoku, &["甲", "乙"]));
+    fn migration_failure_rolls_back_schema_and_import_and_can_retry() {
+        let dir = temp_dir("migration-fail");
+        legacy_db(&dir);
+        let good = rec(1000,GameKind::Gomoku,&["Alice","Bob"],&[30,10]);
+        let impossible = rec(u64::MAX,GameKind::Gomoku,&["Alice","Bob"],&[30,10]);
+        write_legacy(&dir,LEGACY_FILES[1],&[good.clone(),impossible],"");
+        assert!(Store::open(&dir).is_err());
+        let db = Connection::open(dir.join("party.db")).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('matches','match_players','schema_migrations')",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(db.query_row("SELECT points FROM users WHERE id='alice-id'",[],|r|r.get::<_,i64>(0)).unwrap(),80);
+        drop(db);
+        write_legacy(&dir,LEGACY_FILES[1],&[good],"");
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.recent_matches(10).unwrap().len(),1);
+        assert_eq!(store.user_by_id("alice-id").unwrap().points,80);
+        drop(store);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settlement_atomic_failure_retry_duplicate_and_reopen() {
+        let dir = temp_dir("atomic");
+        let store = Store::open(&dir).unwrap();
+        let a = store.login_nickname("Alice",1).unwrap();
+        let b = store.login_nickname("Bob",2).unwrap();
+        assert_eq!(store.login_nickname("alice",3).unwrap().id,a.id);
+        let ids = vec![a.id.clone(),b.id.clone()];
+        let record = rec(1000,GameKind::Gomoku,&["Alice","Bob"],&[30,10]);
+        let db = store.db.lock().unwrap();
+        db.execute_batch("CREATE TRIGGER injected_failure BEFORE UPDATE OF points ON users
+            WHEN OLD.nickname='Bob' BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+        drop(db);
+        assert!(store.settle_match("match:one",&record,&ids).is_err());
+        assert!(store.recent_matches(10).unwrap().is_empty());
+        assert_eq!(store.user_by_id(&a.id).unwrap().points,0);
+        assert_eq!(store.user_by_id(&b.id).unwrap().points,0);
+        let db = store.db.lock().unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM match_players",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        db.execute_batch("DROP TRIGGER injected_failure;").unwrap();
+        drop(db);
+        let totals=store.settle_match("match:one",&record,&ids).unwrap();
+        assert_eq!(totals[&a.id],30);
+        assert_eq!(totals[&b.id],10);
+        assert_eq!(store.settle_match("match:one",&record,&ids).unwrap(),totals);
+        let conflict=rec(1000,GameKind::Tank,&["Alice","Bob"],&[30,10]);
+        assert!(store.settle_match("match:one",&conflict,&ids).is_err());
+        assert!(store.settle_match("match:one",&record,&[b.id.clone(),a.id.clone()]).is_err());
+        assert!(store.settle_match("match:missing",&record,&[a.id.clone(),"missing".into()]).is_err());
+        assert_eq!(store.user_by_id(&a.id).unwrap().points,30);
+        assert_eq!(store.recent_matches(10).unwrap().len(),1);
+        // 相同内容但不同结算键是不同对局，不能因内容相似而去重。
+        store.settle_match("match:two",&record,&ids).unwrap();
+        assert_eq!(store.settle_match("match:one",&record,&ids).unwrap()[&a.id],60);
+        assert_eq!(store.leaderboard(10).unwrap()[0],LeaderboardEntry{nickname:"Alice".into(),points:60});
+        assert!(!dir.join("matches.jsonl").exists(),"新战绩只写 SQLite");
+        assert!(backups(&dir).is_empty(),"新数据目录不需要旧版备份");
+        drop(store);
+        let store=Store::open(&dir).unwrap();
+        assert_eq!(store.user_by_token(&a.token).unwrap().points,60);
+        assert_eq!(store.matches_for("alice",20).unwrap().len(),2);
+        assert_eq!(store.settle_match("match:one",&record,&ids).unwrap()[&a.id],60);
+        assert_eq!(store.recent_matches(20).unwrap().len(),2);
+        drop(store);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn personal_history_searches_all_matches_not_only_global_recent_200() {
+        let dir=temp_dir("full-history");
+        let store=Store::open(&dir).unwrap();
+        let a=store.login_nickname("Alice",1).unwrap();
+        let b=store.login_nickname("Bob",1).unwrap();
+        let rare=store.login_nickname("Rare",1).unwrap();
+        store.settle_match("match:rare",&rec(1,GameKind::Tank,&["Rare"],&[5]),&[rare.id.clone()]).unwrap();
+        for i in 2..=222 {
+            store.settle_match(&format!("match:{i}"),&rec(i,GameKind::Gomoku,&["Alice","Bob"],&[1,1]),&[a.id.clone(),b.id.clone()]).unwrap();
         }
-        let main = dir.join("matches.jsonl");
-        let archive = dir.join("matches.jsonl.1");
-        assert_eq!(file_lines(&main), 2, "轮转后主文件只剩最后 2 条");
-        assert_eq!(file_lines(&archive), 3, "前 3 条归档到 matches.jsonl.1");
-        assert_eq!(store.recent_matches(10).len(), 5, "内存仍保留全部 5 条");
-
-        let archived = read_records(&archive);
-        assert_eq!(archived.iter().map(|m| m.ts).collect::<Vec<_>>(), vec![1_000, 2_000, 3_000]);
-        let in_main = read_records(&main);
-        assert_eq!(in_main.iter().map(|m| m.ts).collect::<Vec<_>>(), vec![4_000, 5_000]);
-
-        // 重启：归档 + 主文件一起读回，顺序正确
+        assert_eq!(store.recent_matches(250).unwrap().len(),222);
+        assert_eq!(store.recent_matches(20).unwrap()[0].ts,222);
+        assert_eq!(store.matches_for("rare",20).unwrap()[0].ts,1);
+        assert_eq!(store.matches_for("alice",20).unwrap().len(),20);
+        assert_eq!(store.user_by_id(&a.id).unwrap().points,221);
         drop(store);
-        let store2 = Store::open_with_limits(&dir, 200, 3).unwrap();
-        let all = store2.recent_matches(10);
-        assert_eq!(all.iter().map(|m| m.ts).collect::<Vec<_>>(), vec![5_000, 4_000, 3_000, 2_000, 1_000]);
-        // 继续写：主文件到 3 条后，下一次写入前触发轮转
-        store2.append_match(&rec(6_000, "甲", GameKind::Gomoku, &["甲", "乙"]));
-        assert_eq!(file_lines(&main), 3, "主文件到达上限 3 条");
-        store2.append_match(&rec(7_000, "甲", GameKind::Gomoku, &["甲", "乙"]));
-        assert_eq!(file_lines(&main), 1, "第 7 条写入前触发轮转，主文件只留 1 条");
-        assert_eq!(file_lines(&archive), 3, "新归档是上一批的 3 条");
-        assert_eq!(read_records(&archive).iter().map(|m| m.ts).collect::<Vec<_>>(), vec![4_000, 5_000, 6_000]);
-        assert_eq!(read_records(&main).iter().map(|m| m.ts).collect::<Vec<_>>(), vec![7_000]);
-        drop(store2);
-        let _ = fs::remove_dir_all(&dir);
+        let _=fs::remove_dir_all(dir);
     }
 }

@@ -260,17 +260,26 @@ async fn handle_text(
         }
 
         ClientMsg::ListMatches => {
-            out.send(ServerMsg::MatchList { matches: state.store.recent_matches(20) });
+            match state.store.recent_matches(20) {
+                Ok(matches) => out.send(ServerMsg::MatchList { matches }),
+                Err(e) => { tracing::warn!("{e}"); out.send(err("store_error", "战绩暂不可用，请稍后重试")); }
+            }
         }
 
         ClientMsg::ListLeaderboard => {
-            out.send(ServerMsg::Leaderboard { entries: state.store.leaderboard(20) });
+            match state.store.leaderboard(20) {
+                Ok(entries) => out.send(ServerMsg::Leaderboard { entries }),
+                Err(e) => { tracing::warn!("{e}"); out.send(err("store_error", "积分榜暂不可用，请稍后重试")); }
+            }
         }
 
         ClientMsg::ListPlayerMatches { nickname } => {
             let clean = sanitize_name(&nickname).unwrap_or_default();
-            let matches = if clean.is_empty() { Vec::new() } else { state.store.matches_for(&clean, 20) };
-            out.send(ServerMsg::PlayerMatches { nickname: clean, matches });
+            let matches = if clean.is_empty() { Ok(Vec::new()) } else { state.store.matches_for(&clean, 20) };
+            match matches {
+                Ok(matches) => out.send(ServerMsg::PlayerMatches { nickname: clean, matches }),
+                Err(e) => { tracing::warn!("{e}"); out.send(err("store_error", "个人战绩暂不可用，请稍后重试")); }
+            }
         }
 
         ClientMsg::ListRooms { game } => {
@@ -523,7 +532,7 @@ async fn handle_text(
                     return;
                 }
                 remove_player(&mut r, &s.player, now);
-                empty = r.players.is_empty();
+                empty = r.players.is_empty() && !r.has_pending_settlements();
                 if !empty {
                     r.broadcast(now);
                 }
@@ -663,6 +672,10 @@ async fn join_room(
     };
     let now = now_ms();
     let mut r = arc.lock().await;
+    if r.players.is_empty() && r.has_pending_settlements() {
+        out.send(err("room_not_found", "房间已结束，正在完成后台结算"));
+        return;
+    }
     r.last_active = Instant::now();
 
     // 1) 凭房间重连 token 恢复原座位（无需密码）

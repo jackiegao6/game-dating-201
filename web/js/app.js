@@ -1262,7 +1262,9 @@ function updatePointsBadge(v) {
     return;
   }
   el.hidden = false;
-  el.innerHTML = `<span class="pb-label">积分</span><b class="pb-num">${Number(pts) || 0}</b>`;
+  el.title = v?.settlement_pending ? "有对局积分等待入账，当前显示已提交积分" : "我的累计积分（所有游戏通用）";
+  el.classList.toggle("pending", !!v?.settlement_pending);
+  el.innerHTML = `<span class="pb-label">${v?.settlement_pending ? "待同步" : "积分"}</span><b class="pb-num">${Number(pts) || 0}</b>`;
 }
 
 function chatMode(v) {
