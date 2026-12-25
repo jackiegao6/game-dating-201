@@ -1,5 +1,5 @@
 // @ts-check
-// All four games share the same authoritative last-ten-seconds presentation.
+// All games share the same authoritative last-ten-seconds presentation.
 // Values are milliseconds remaining, calculated from the server deadline.
 /** @param {number|null|undefined} remainMs @param {boolean} [paused] @returns {{seconds:number|null,urgent:boolean,pulse:boolean}} */
 export function countdownState(remainMs,paused=false){

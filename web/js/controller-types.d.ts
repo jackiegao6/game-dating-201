@@ -2,7 +2,7 @@
 // imported from Rust-generated declarations, never hand-copied.
 import type { ClientMsg, DrawEvent, GameKind, GameView, LeaderboardEntry, MatchRecord,
   PersonalMatchResult, PlayerArchiveProfile, PlayerId, RoomSummary, RoomView,
-  ServerMsg, TankTick, UserProfile } from './protocol.generated.js';
+  ServerMsg, TankTick, FighterTick, UserProfile } from './protocol.generated.js';
 import type { GameContext } from './game-context.js';
 import type { Connection } from './net.js';
 
@@ -43,6 +43,7 @@ export interface GameController {
   destroy(): void;
   onDraw?(event: DrawEvent): void;
   onTick?(tick: TankTick): void;
+  onFighterTick?(tick: FighterTick): void;
 }
 export interface RoomShell {
   title: HTMLElement; code: HTMLElement; copy: HTMLButtonElement;

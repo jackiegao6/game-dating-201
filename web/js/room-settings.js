@@ -24,6 +24,7 @@ export function gameFields(v) {
       field('dg-rounds','每局轮数',g.rounds_setting??3,opts([0,1,2,3,4,5],n=>n===0?'每人画一次（按人数）':n+' 轮'),'每局的绘画轮数'),
       field('dg-level','词库难度',g.word_level||'mixed',[['simple','简单（两字词）'],['mixed','标准（全部词库）'],['hard','进阶（三字 / 四字）']],'选词的难度范围'),
     ];
+    case 'fighter': return [field('fg-secs','对局限时',g.secs,withCurrent([30,60,90,120,180],g.secs,sec),'到点按剩余生命值判胜')];
     case 'tank': return [
       field('tk-mode','胜负模式',g.mode,[['elimination','每人 3 条命淘汰'],['kills','先到 N 杀（无限重生）']],'选择对局获胜条件'),
       ...(g.mode==='kills'?[field('tk-kills','击杀目标',g.kill_target,withCurrent([3,5,7,10,15,20],g.kill_target,n=>'先到 '+n+' 杀'),'先达到目标者获胜')]:[]),
@@ -50,6 +51,7 @@ export function gameRuleAction(v, id, value) {
     case 'tk-mode': case 'tk-kills': case 'tk-map':
       if(g.kind!=='tank') return null;
       return {type:'set_tank_rules', mode:id==='tk-mode'?(value==='kills'?'kills':'elimination'):g.mode,kill_target:id==='tk-kills'?Number(value):g.kill_target,map:id==='tk-map'?Number(value):g.map_setting};
+    case 'fg-secs': return {type:'set_fighter_rules',secs:Number(value)};
     case 'uc-vote-mode': return {type:'set_undercover_rules',blind_vote:value==='blind'};
     case 'uc-runoff-mode': return {type:'set_undercover_runoff',enabled:value==='on'};
     default: return null;

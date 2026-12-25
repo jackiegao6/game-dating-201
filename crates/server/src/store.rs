@@ -101,6 +101,7 @@ fn game_key(game: GameKind) -> &'static str {
         GameKind::DrawGuess => "draw_guess",
         GameKind::Tank => "tank",
         GameKind::Undercover => "undercover",
+        GameKind::Fighter => "fighter",
     }
 }
 

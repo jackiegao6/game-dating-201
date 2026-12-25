@@ -10,6 +10,7 @@ import { createGomoku } from './games/gomoku.js';
 import { createDrawGuess } from './games/draw_guess.js';
 import { createTank } from './games/tank.js';
 import { createUndercover } from './games/undercover.js';
+import { createFighter } from './games/fighter.js';
 import { createTurnReminder } from './turn-reminder.js';
 import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 
@@ -26,6 +27,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     if (kind === 'draw_guess') return createDrawGuess(stage, ctx);
     if (kind === 'tank') return createTank(stage, ctx);
     if (kind === 'undercover') return createUndercover(stage, ctx);
+    if (kind === 'fighter') return createFighter(stage, ctx);
     return createDrawGuess(stage, ctx);
   }
 
@@ -377,7 +379,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     state.game.update(v.game, v);
     reminder.update(v,state.status);
     if (v.readiness?.enforced && v.readiness.open) {
-      for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start]')) {
+      for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start], [data-fighter-start]')) {
         if (!(btn instanceof HTMLButtonElement)) continue;
         btn.disabled = !v.readiness.all_ready;
         btn.title = btn.disabled ? '等全员在线并准备' : '';
@@ -480,6 +482,8 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   function handleTankTick(tick) {
     if (state.game && state.game.onTick) state.game.onTick(tick);
   }
+  /** @param {import("./protocol.generated.js").FighterTick} tick */
+  function handleFighterTick(tick) { state.game?.onFighterTick?.(tick); }
   return {renderRoom, enterRoomPath, clearGame, leaveToHomeLocal, failJoin, handleWelcome,
-    handleRoomState, handleDraw, handleTankTick, handleError, connectionChanged};
+    handleRoomState, handleDraw, handleTankTick, handleFighterTick, handleError, connectionChanged};
 }

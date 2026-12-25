@@ -28,10 +28,11 @@ pub enum GameKind {
     DrawGuess,
     Tank,
     Undercover,
+    Fighter,
 }
 
 impl GameKind {
-    pub const ALL: [Self; 4] = [Self::Gomoku, Self::DrawGuess, Self::Tank, Self::Undercover];
+    pub const ALL: [Self; 5] = [Self::Gomoku, Self::DrawGuess, Self::Tank, Self::Undercover, Self::Fighter];
 
     pub fn title(&self) -> &'static str {
         match self {
@@ -39,6 +40,7 @@ impl GameKind {
             GameKind::DrawGuess => "你画我猜",
             GameKind::Tank => "坦克大战",
             GameKind::Undercover => "谁是卧底",
+            GameKind::Fighter => "纸上擂台",
         }
     }
     /// 该游戏房间允许的最大人数（观战不算，五子棋允许观战所以放宽）。
@@ -48,6 +50,7 @@ impl GameKind {
             GameKind::DrawGuess => 8,
             GameKind::Tank => TANK_MAX_PLAYERS,
             GameKind::Undercover => UNDERCOVER_MAX_PLAYERS,
+            GameKind::Fighter => FIGHTER_MAX_PLAYERS,
         }
     }
     pub fn min_players(&self) -> usize {
@@ -56,6 +59,7 @@ impl GameKind {
             GameKind::DrawGuess => 3,
             GameKind::Tank => 2,
             GameKind::Undercover => UNDERCOVER_MIN_PLAYERS,
+            GameKind::Fighter => 2,
         }
     }
 }
@@ -168,6 +172,8 @@ pub enum ClientMsg {
         #[serde(default)]
         fire: bool,
     },
+    /// 格斗输入状态，服务器权威判定动作与命中。
+    FighterInput { input: FighterInput },
     /// 主动离开房间。
     Leave,
     /// 请求一份发给自己的完整快照（含完整笔画列表）。
@@ -245,6 +251,7 @@ pub enum GameAction {
     SetUndercoverRules { blind_vote: bool },
     /// 谁是卧底：房主是否开启平票时一次加赛。
     SetUndercoverRunoff { enabled: bool },
+    SetFighterRules { secs: u32 },
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +303,7 @@ pub enum ServerMsg {
     Draw { event: DrawEvent },
     /// 坦克大战实时帧（约 30Hz），发给房间内所有在线连接（含观战/已淘汰）。
     TankTick { tick: TankTick },
+    FighterTick { tick: FighterTick },
     /// 公开房间列表（响应 `list_rooms`）。
     RoomList {
         rooms: Vec<RoomSummary>,
@@ -481,6 +489,7 @@ pub enum GameView {
     DrawGuess(DrawGuessView),
     Tank(TankView),
     Undercover(UndercoverView),
+    Fighter(FighterView),
 }
 
 // ------------------------------- 五子棋 -------------------------------------
@@ -737,6 +746,67 @@ pub struct TankView {
     /// 当前玩家是否可以修改规则（房主，且处于大厅 / 结算阶段）。
     pub can_config: bool,
     /// 当前帧序号。
+    pub seq: u32,
+}
+
+// ------------------------------- 纸上擂台 -------------------------------------
+pub const FIGHTER_MAX_PLAYERS: usize = 4;
+pub const FIGHTER_WIDTH: u32 = 1000;
+pub const FIGHTER_HEIGHT: u32 = 420;
+pub const FIGHTER_HP: u32 = 100;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct FighterInput {
+    #[serde(default)] pub left: bool,
+    #[serde(default)] pub right: bool,
+    #[serde(default)] pub jump: bool,
+    #[serde(default)] pub punch: bool,
+    #[serde(default)] pub kick: bool,
+    #[serde(default)] pub guard: bool,
+    #[serde(default)] pub special: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FighterPhase { Lobby, Playing, Finished }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FighterPose { Idle, Walk, Jump, Punch, Kick, Guard, Special, Hit, Ko }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FighterEntity {
+    pub player: PlayerId,
+    pub x: f32,
+    pub y: f32,
+    pub facing: i8,
+    pub hp: u32,
+    pub energy: u32,
+    pub pose: FighterPose,
+    pub combo: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FighterHit {
+    pub x: f32,
+    pub y: f32,
+    pub blocked: bool,
+    pub special: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FighterTick {
+    pub seq: u32,
+    pub now_ms: u64,
+    pub fighters: Vec<FighterEntity>,
+    pub hits: Vec<FighterHit>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FighterView {
+    pub phase: FighterPhase,
+    pub fighters: Vec<FighterEntity>,
+    pub deadline_ms: u64,
+    pub winner: Option<PlayerId>,
+    pub result_text: Option<String>,
+    pub can_start: bool,
+    pub can_config: bool,
+    pub you_are_player: bool,
+    pub secs: u32,
     pub seq: u32,
 }
 

@@ -11,6 +11,8 @@ for(const f of fixtures){
   pass(error===null,'Rust Serde fixture '+f.schema+': '+(f.value?.type||f.value?.kind||'value')+(error?' / '+error:''));
 }
 pass(validateClientMessage({type:'ready',ready:true})===null,'known ready shape');
+pass(validateClientMessage({type:'fighter_input',input:{punch:true}})===null,'fighter input shape');
+pass(validateClientMessage({type:'fighter_input',input:{x:400}})!==null,'client cannot set fighter position');
 pass(validateClientMessage({type:'login',nickname:'demo',pin:'48392175'})===null,'PIN login wire shape');
 pass(validateClientMessage({type:'set_account_pin',token:'fixture',new_pin:'48392175',disable:false})===null,'explicit PIN enable');
 pass(validateClientMessage({type:'set_account_pin',token:'fixture',current_pin:'48392175',new_pin:null,disable:true})===null,'explicit PIN disable');

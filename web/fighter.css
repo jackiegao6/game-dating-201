@@ -1,0 +1,38 @@
+.lobby .pick-btn[data-create="fighter"] { --card-fill:#f1cc9e; }
+.profile-game-card[data-profile-game="fighter"] { --card-tint:#f1cc9e; }
+.room[data-game-kind="fighter"] { --game-tint:#e5b67f; }
+.fg-wrap{display:grid;gap:12px;min-width:0}
+.fg-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.fg-kicker{font-size:11px;letter-spacing:.16em;color:#827059;font-weight:800}
+.fg-head strong{font-size:23px;line-height:1.1}
+.fg-clock{font-size:25px;font-weight:900;font-variant-numeric:tabular-nums;color:#3c4334;min-width:70px;text-align:center}
+.fg-hud{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}
+.fg-card{min-width:0;background:#fff9ec;border:1.5px solid #494b3b;border-radius:11px 7px 9px 6px;padding:7px 9px;box-shadow:2px 2px #3d453544}
+.fg-card.me{outline:2px solid #8b9e57;outline-offset:1px}
+.fg-card.ko{opacity:.55}
+.fg-card-head{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:12px;font-weight:700}
+.fg-card-head b{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fg-hp,.fg-energy{overflow:hidden;background:#e4ddc6;border-radius:4px;border:1px solid #494b3b;height:9px;margin-top:5px}
+.fg-energy{height:5px;border:0;background:#e2d7b6}
+.fg-hp i,.fg-energy i{display:block;height:100%;width:100%;transform-origin:left;transition:transform .13s linear;background:var(--fighter-color)}
+.fg-energy i{background:#d69b30}
+.fg-arena{position:relative;overflow:hidden;isolation:isolate;border:2px solid #494b3b;border-radius:13px 9px 13px 8px;box-shadow:3px 3px #3d45354d;background:#f0dfb6}
+.fg-canvas{display:block;width:100%;aspect-ratio:1000/420;min-height:0;touch-action:none}
+.fg-overlay{position:absolute;inset:0;display:grid;place-items:center;background:#493d2930;padding:12px;text-align:center}
+.fg-overlay[hidden]{display:none}
+.fg-paper{max-width:88%;background:#fff8e6;border:2px solid #494b3b;border-radius:12px 8px 13px 9px;box-shadow:5px 5px #493c3655;padding:14px 22px;transform:rotate(-.8deg)}
+.fg-paper h2{font-size:clamp(18px,3vw,32px);margin:3px 0 6px;line-height:1.15}
+.fg-paper p{font-size:13px;margin:5px 0 12px;color:#665846}
+.fg-controls{display:flex;justify-content:space-between;align-items:center;gap:8px;touch-action:none;user-select:none;flex-wrap:wrap}
+.fg-buttons{display:flex;gap:6px;flex-wrap:wrap}
+.fg-controls button{min-width:43px;min-height:45px;border:1.6px solid #514b3b;border-radius:8px 5px 9px 6px;background:#fff8e6;box-shadow:2px 2px #514b3b55;color:#514b3b;font-weight:800;touch-action:none}
+.fg-controls button[data-key="punch"]{background:#ead3b9}
+.fg-controls button[data-key="kick"]{background:#e9bfae}
+.fg-controls button[data-key="guard"]{background:#d7e0c4}
+.fg-controls button[data-key="special"]{background:#f5d67e}
+.fg-controls button.active{transform:translate(2px,2px);box-shadow:none;background:#adce9f}
+.fg-controls button:disabled{opacity:.45}
+.fg-controls small{display:block;font-size:9px;font-weight:500}
+.fg-help{font-size:12px;color:#665846;margin:0;line-height:1.55}
+@media(max-width:550px){.fg-hud{grid-template-columns:repeat(2,minmax(0,1fr))}.fg-controls{justify-content:center}.fg-buttons{gap:4px}.fg-controls button{min-width:40px}.fg-paper{padding:8px 11px}.fg-paper p{font-size:11px;margin:4px 0}.fg-paper .btn{padding:5px 12px}.fg-clock{font-size:22px}}
+@media(prefers-reduced-motion:reduce){.fg-hp i,.fg-energy i{transition:none}}

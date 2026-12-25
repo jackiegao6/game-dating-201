@@ -5,6 +5,7 @@ const GAMES = [
   ['draw_guess','你画我猜','第一名率','✎'],
   ['tank','坦克大战','对局胜率','◇'],
   ['undercover','谁是卧底','阵营胜率','?'],
+  ['fighter','纸上擂台','对局胜率','✦'],
 ];
 export function avatarHtml(name, size='small') {
   let hash=2166136261;

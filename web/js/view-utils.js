@@ -9,5 +9,5 @@ export function fmtTs(ts) {
 }
 
 export function gameTitle(kind) {
-  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : kind === 'tank' ? '坦克大战' : kind === 'undercover' ? '谁是卧底' : '游戏';
+  return kind === 'gomoku' ? '五子棋' : kind === 'draw_guess' ? '你画我猜' : kind === 'tank' ? '坦克大战' : kind === 'undercover' ? '谁是卧底' : kind === 'fighter' ? '纸上擂台' : '游戏';
 }

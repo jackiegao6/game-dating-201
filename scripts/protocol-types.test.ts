@@ -12,6 +12,10 @@ declare const game: GameView;
 declare const room: RoomView;
 ctx.send(minimal);
 ctx.send(draw);
+ctx.send({type:'fighter_input',input:{left:true,kick:true}});
+ctx.send({type:'action',action:{type:'set_fighter_rules',secs:60}});
+// @ts-expect-error fighter input is booleans, not position authority.
+ctx.send({type:'fighter_input',input:{x:123}});
 ctx.send({type:"login",nickname:"demo",pin:"48392175"});
 ctx.send({type:"set_account_pin",token:"fixture",new_pin:"48392175",disable:false});
 // @ts-expect-error disabling must be explicit, never inferred from missing new PIN.

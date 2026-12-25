@@ -154,6 +154,50 @@ async function until(fn, label, timeout = 4000) {
   throw new Error(`until 超时: ${label}`);
 }
 
+async function testFighter(){
+  console.log('\n== Fighter realtime and settlement ==');
+  const clients=Array.from({length:4},(_,i)=>new Client('F'+i)),[host,p2,p3,p4]=clients;
+  const suffix=Date.now().toString(36).slice(-5);
+  try {
+    await Promise.all(clients.map(c=>c.opened));
+    await host.create('fighter','Arena'+suffix);
+    await host.waitState(s=>s.game.kind==='fighter'&&s.game.phase==='lobby','fighter lobby');
+    for(let i=1;i<4;i++){await clients[i].join(host.room,'Arena'+i+suffix);await host.waitState(s=>s.players.length===i+1,'seat');}
+    host.action({type:'set_fighter_rules',secs:60});
+    await host.waitState(s=>s.game.secs===60,'rules');
+    host.action({type:'start'});
+    await host.waitState(s=>s.game.phase==='playing'&&s.game.fighters.length===4,'started');
+    const latest=c=>c.msgs.filter(m=>m.type==='fighter_tick').at(-1)?.tick;
+    await until(()=>clients.every(c=>latest(c)?.fighters.length===4),'4 receivers');
+    ok(true,'4 clients receive authoritative frames with four fighters');
+    const start=latest(host).fighters.find(f=>f.player===host.playerId).x;
+    host.send({type:'fighter_input',input:{right:true}});
+    await until(()=>latest(host).fighters.find(f=>f.player===host.playerId).x>start+65,'move');
+    host.send({type:'fighter_input',input:{}});
+    ok(true,'server moves fighter from input');
+    // Approach second spawn, then strike; keep beating until server sees HP loss.
+    let right=true;
+    const keep=setInterval(()=>host.send({type:'fighter_input',input:{right,punch:true}}),180);
+    try{
+      await until(()=>latest(host).fighters.find(f=>f.player===p2.playerId).hp<100,'hit',5000);
+      right=false;
+    }finally{clearInterval(keep);host.send({type:'fighter_input',input:{}});}
+    ok(latest(p2).fighters.find(f=>f.player===p2.playerId).hp<100 || await until(()=>latest(p2).fighters.find(f=>f.player===p2.playerId).hp<100,'remote hp'),'damage synchronizes');
+    for(const c of [p2,p3,p4])c.send({type:'leave'});
+    await host.waitState(s=>s.game.phase==='finished'&&s.game.winner===host.playerId,'winner');
+    ok(true,'remaining player wins and settles');
+    host.send({type:'list_matches'});
+    const match=await host.waitFor(m=>m.type==='match_list'&&m.matches.some(x=>x.room===host.room&&x.game==='fighter'),'record');
+    ok(match.matches.find(x=>x.room===host.room).points.length===4,'settlement includes all four participants');
+    host.send({type:'list_player_matches',nickname:'Arena'+suffix,game:'fighter',page:0});
+    const archive=await host.waitFor(m=>m.type==='player_matches'&&m.game==='fighter','archive');
+    ok(archive.profile.games.find(x=>x.game==='fighter').wins===1,'fighter profile aggregates win');
+    host.action({type:'start'});
+    const err=await host.waitFor(m=>m.type==='error'&&m.code==='not_enough_players','minimum');
+    ok(!!err,'requires two players for rematch');
+  }finally{clients.forEach(c=>c.close());}
+}
+
 async function testRoomsAndPassword() {
   console.log('\n== 房间发现：公开列表 / 快速加入 / 房间密码 ==');
   const hostA = new Client('R1');
@@ -1062,7 +1106,7 @@ async function testUsersMatches() {
   const pmA = await a.waitFor((m) => m.type === 'player_matches' && m.nickname === nameA, '甲的个人战绩');
   ok(pmA.matches.length === 2 && pmA.matches.every((x) => x.players.includes(nameA)), '甲的个人战绩为 2 局且都包含甲');
   ok(pmA.matches[0].game === 'tank' && pmA.matches[1].game === 'gomoku', '个人战绩最新在前（坦克局 → 五子棋局）');
-  ok(pmA.profile.account_points === 40 && pmA.profile.games.length === 4, '档案展示账户积分及四游戏统计');
+  ok(pmA.profile.account_points === 40 && pmA.profile.games.length === 5, '档案展示账户积分及五游戏统计');
   const gm = pmA.profile.games.find(g=>g.game==='gomoku');
   const tk = pmA.profile.games.find(g=>g.game==='tank');
   ok(gm.played===1 && gm.losses===1 && tk.played===1 && tk.wins===1, '跨游戏胜负分别统计');
@@ -1540,7 +1584,7 @@ async function testErrors() {
 async function testPlayerReadiness() {
   console.log('\n== Room preparation / ready gate ==');
   const stamp = Date.now().toString(36).slice(-5);
-  for (const [game, minimum] of [['gomoku', 2], ['draw_guess', 3], ['tank', 2], ['undercover', 4]]) {
+  for (const [game, minimum] of [['gomoku', 2], ['draw_guess', 3], ['tank', 2], ['undercover', 4], ['fighter',2]]) {
     const clients = [];
     try {
       const host = new Client(`ready-${game}-host`); clients.push(host);
@@ -1622,7 +1666,7 @@ async function testSwitchGame() {
     for (let i = 1; i < clients.length; i++) await clients[i].join(welcome.room, 'Switch' + i + stamp);
     await until(() => host.state()?.players.length === 5, 'five members');
     const ids = host.state().players.map(p => p.id).join(',');
-    ok(host.state().switch_games.length === 3 && guest.state().switch_games.length === 0, 'only host sees switching choices');
+    ok(host.state().switch_games.length === 4 && guest.state().switch_games.length === 0, 'only host sees switching choices');
     sendSwitch(guest, 'undercover', 'gomoku'); await expectError(guest, 'not_host');
     sendSwitch(host, 'undercover', 'tank'); await expectError(host, 'switch_capacity');
     ok(host.state().game_kind === 'undercover' && host.state().players.length === 5, 'capacity rejection never removes seats');
@@ -1914,6 +1958,7 @@ try {
     console.log('Validated '+checkedServerMessages+' real ServerMsg frames against Rust contract');
     console.log('Room core checks passed: '+passed);process.exit(0);
   }
+  if(process.env.FIGHTER_ONLY==='1'){await testFighter();console.log('Fighter WS checks passed: '+passed);process.exit(0);}
   if(process.env.WS_HANDLERS_ONLY==='1'){
     await testRoomsAndPassword();
     await testAccountPin();
@@ -1961,6 +2006,7 @@ try {
   await testUsersMatches();
   await testKickOtherTab();
   await testUndercover();
+  await testFighter();
   await testErrors();
   console.log("Validated "+checkedServerMessages+" real ServerMsg frames against Rust contract");
   console.log(`\n全部通过（${passed} 项断言）`);

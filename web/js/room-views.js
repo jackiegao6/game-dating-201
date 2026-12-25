@@ -20,6 +20,10 @@ function gameStatusTag(v, p) {
     if (g.phase === 'drawing' && (g.guessed || []).includes(p.id)) return '<span class="game-tag done">已猜中</span>';
     return '';
   }
+  if (g.kind === 'fighter' && g.phase === 'playing') {
+    const fighter=g.fighters.find(f=>f.player===p.id);
+    return fighter ? (fighter.hp ? '<span class="game-tag turn">参战</span>' : '<span class="game-tag out">KO</span>') : '<span class="game-tag">观战</span>';
+  }
   if (g.kind !== 'undercover') return '';
   if (!g || g.phase === 'lobby') return '';
   const participants = g.participants || [];
@@ -78,7 +82,7 @@ export function buildPlayersHtml(v) {
 /** @param {import("./protocol.generated.js").RoomView} v @param {import("./game-context.js").GameContext['nameOf']} nameOf */
 export function chatMode(v, nameOf) {
   const g = v.game;
-  if (g.kind === 'gomoku' || g.kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
+  if (g.kind === 'gomoku' || g.kind === 'tank' || g.kind === 'fighter') return { enabled: true, placeholder: '说点什么…' };
   if (g.kind === 'undercover') {
     if (g.phase === 'reveal') return { enabled: false, placeholder: '看词阶段：先记住自己的词…' };
     if (g.phase === 'describe') {

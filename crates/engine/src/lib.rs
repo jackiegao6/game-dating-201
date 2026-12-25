@@ -5,6 +5,7 @@
 
 pub mod draw_guess;
 pub mod gomoku;
+pub mod fighter;
 pub mod rng;
 pub mod tank;
 pub mod undercover;
@@ -58,6 +59,7 @@ pub struct RealtimeStep {
     pub state_changed: bool,
     /// 紧凑的实时帧，发给房间内所有在线连接。
     pub tick: Option<TankTick>,
+    pub fighter_tick: Option<FighterTick>,
 }
 
 /// 状态机返回的日志文本里用 `@<player_id>` 标记玩家，由 server 层替换成昵称。
@@ -166,6 +168,11 @@ pub trait Game: Send {
     /// 实时游戏输入（坦克大战：方向 + 是否按住开火）。返回是否接受。
     fn tank_input(&mut self, actor: &PlayerId, dir: Option<u8>, fire: bool) -> bool {
         let _ = (actor, dir, fire);
+        false
+    }
+
+    fn fighter_input(&mut self, actor: &PlayerId, input: FighterInput, now_ms: u64) -> bool {
+        let _ = (actor, input, now_ms);
         false
     }
 

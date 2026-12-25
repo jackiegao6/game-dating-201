@@ -1,7 +1,7 @@
 //! 房间内请求：房主管理、准备、切换游戏以及各游戏动作与同步。
 use std::time::{Duration, Instant};
 use protocol::{DrawEvent, GameAction, GameKind, ServerMsg, TimeControl, MAX_CHAT_LEN};
-use engine::{draw_guess::DrawGuess, gomoku::Gomoku, tank::TankGame, undercover::Undercover, Game};
+use engine::{draw_guess::DrawGuess, gomoku::Gomoku, tank::TankGame, fighter::FighterGame, undercover::Undercover, Game};
 use crate::state::{now_ms, random_u64};
 use super::membership::{current_room, is_current_conn};
 use super::{err, RequestCtx};
@@ -22,6 +22,7 @@ pub(super) fn new_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bo
         GameKind::DrawGuess => Box::new(DrawGuess::new(random_u64())),
         GameKind::Tank => Box::new(TankGame::new(random_u64())),
         GameKind::Undercover => Box::new(Undercover::new(random_u64())),
+        GameKind::Fighter => Box::new(FighterGame::new()),
     }
 }
 
@@ -169,6 +170,16 @@ pub(super) async fn tank_input(req: RequestCtx<'_>, dir: Option<u8>, fire: bool)
     }
     // 只更新意图（方向 + 是否按住开火），不触发全量广播；位置由 30Hz 实时循环权威模拟
     r.game.tank_input(&pid, dir, fire);
+}
+
+pub(super) async fn fighter_input(req: RequestCtx<'_>, input: protocol::FighterInput) {
+    let RequestCtx { state, conn_id, out, session } = req;
+    let Some(arc) = current_room(state, session, out).await else { return };
+    let pid = session.as_ref().unwrap().player.clone();
+    let mut r = arc.lock().await;
+    if !is_current_conn(&r, &pid, conn_id) { return; }
+    r.last_active = Instant::now();
+    r.game.fighter_input(&pid, input, now_ms());
 }
 
 pub(super) async fn guess(req: RequestCtx<'_>, last_guess: &mut Option<Instant>, text: String) {

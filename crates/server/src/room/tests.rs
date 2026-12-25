@@ -144,7 +144,7 @@ fn switch_keeps_room_and_seats_and_resets_game_state() {
     }
     room.push_log("hello table", 0);
     let before = room.seats();
-    assert_eq!(room.switch_options("p1").len(), 3);
+    assert_eq!(room.switch_options("p1").len(), 4);
     assert!(room.switch_options("p2").is_empty());
     let tank = Box::new(engine::tank::TankGame::new(5));
     assert_eq!(room.switch_game("p1", GameKind::Undercover, tank, 1).unwrap_err().code, "switch_capacity");

@@ -5,6 +5,10 @@
 export declare const DRAW_GUESS_DRAW_MS: 90000;
 export declare const DRAW_GUESS_PICK_MS: 15000;
 export declare const DRAW_GUESS_REVEAL_MS: 5000;
+export declare const FIGHTER_HEIGHT: 420;
+export declare const FIGHTER_HP: 100;
+export declare const FIGHTER_MAX_PLAYERS: 4;
+export declare const FIGHTER_WIDTH: 1000;
 export declare const GOMOKU_CELLS: 225;
 export declare const GOMOKU_SIZE: 15;
 export declare const MAX_CHAT_LEN: 120;
@@ -55,6 +59,7 @@ export type ClientMsg =
   | { "type": "draw"; "clear"?: boolean; "undo"?: boolean; "stroke"?: Stroke | null; }
   | { "type": "guess"; "text": string; }
   | { "type": "tank_input"; "dir"?: number | null; "fire"?: boolean; }
+  | { "type": "fighter_input"; "input": FighterInput; }
   | { "type": "leave"; }
   | { "type": "sync"; }
   | { "type": "ping"; };
@@ -69,6 +74,32 @@ export type DgPhase =
 export type DrawEvent = { "clear"?: boolean; "undo"?: boolean; "stroke"?: Stroke | null; };
 
 export type DrawGuessView = { "phase": DgPhase; "round": number; "max_rounds": number; "rounds_setting": number; "word_level": WordLevel; "drawer"?: PlayerId | null; "word"?: string | null; "word_len"?: number | null; "candidates"?: Array<string> | null; "strokes": Array<Stroke>; "strokes_rev": number; "strokes_complete": boolean; "deadline_ms": number; "scores": Array<ScoreEntry>; "guessed": Array<PlayerId>; "guesses": Array<GuessItem>; "you_are_drawer": boolean; "you_guessed": boolean; "you_are_player": boolean; "can_start": boolean; "can_pick": boolean; "ranking": Array<ScoreEntry>; "loose_matching": boolean; "hint_enabled": boolean; "hint_first_char"?: string | null; "guesser_total": number; "round_scores": Array<RoundScore>; };
+
+export type FighterEntity = { "player": PlayerId; "x": number; "y": number; "facing": number; "hp": number; "energy": number; "pose": FighterPose; "combo": number; };
+
+export type FighterHit = { "x": number; "y": number; "blocked": boolean; "special": boolean; };
+
+export type FighterInput = { "left"?: boolean; "right"?: boolean; "jump"?: boolean; "punch"?: boolean; "kick"?: boolean; "guard"?: boolean; "special"?: boolean; };
+
+export type FighterPhase =
+  | "lobby"
+  | "playing"
+  | "finished";
+
+export type FighterPose =
+  | "idle"
+  | "walk"
+  | "jump"
+  | "punch"
+  | "kick"
+  | "guard"
+  | "special"
+  | "hit"
+  | "ko";
+
+export type FighterTick = { "seq": number; "now_ms": number; "fighters": Array<FighterEntity>; "hits": Array<FighterHit>; };
+
+export type FighterView = { "phase": FighterPhase; "fighters": Array<FighterEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "can_config": boolean; "you_are_player": boolean; "secs": number; "seq": number; };
 
 export type GameAction =
   | { "type": "start"; }
@@ -86,19 +117,22 @@ export type GameAction =
   | { "type": "set_tank_rules"; "mode": TankMode; "kill_target": number; "map": number; }
   | { "type": "vote"; "target": PlayerId; }
   | { "type": "set_undercover_rules"; "blind_vote": boolean; }
-  | { "type": "set_undercover_runoff"; "enabled": boolean; };
+  | { "type": "set_undercover_runoff"; "enabled": boolean; }
+  | { "type": "set_fighter_rules"; "secs": number; };
 
 export type GameKind =
   | "gomoku"
   | "draw_guess"
   | "tank"
-  | "undercover";
+  | "undercover"
+  | "fighter";
 
 export type GameView =
   | { "kind": "gomoku"; "board": Array<number>; "turn": number; "phase": GomokuPhase; "your_stone": number; "last_move"?: number | null; "rematch": Array<PlayerId>; "black"?: PlayerId | null; "white"?: PlayerId | null; "can_place": boolean; "manual_start"?: boolean; "result_text"?: string | null; "undo_request"?: PlayerId | null; "total_secs": number; "move_secs": number; "total_deadline_ms": number; "move_deadline_ms": number; "time_paused": boolean; }
   | { "kind": "draw_guess"; "phase": DgPhase; "round": number; "max_rounds": number; "rounds_setting": number; "word_level": WordLevel; "drawer"?: PlayerId | null; "word"?: string | null; "word_len"?: number | null; "candidates"?: Array<string> | null; "strokes": Array<Stroke>; "strokes_rev": number; "strokes_complete": boolean; "deadline_ms": number; "scores": Array<ScoreEntry>; "guessed": Array<PlayerId>; "guesses": Array<GuessItem>; "you_are_drawer": boolean; "you_guessed": boolean; "you_are_player": boolean; "can_start": boolean; "can_pick": boolean; "ranking": Array<ScoreEntry>; "loose_matching": boolean; "hint_enabled": boolean; "hint_first_char"?: string | null; "guesser_total": number; "round_scores": Array<RoundScore>; }
   | { "kind": "tank"; "phase": TankPhase; "map": Array<number>; "tanks": Array<TankEntity>; "bullets": Array<BulletEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "you_are_player": boolean; "mode": TankMode; "kill_target": number; "map_setting": number; "can_config": boolean; "seq": number; }
-  | { "kind": "undercover"; "phase": UndercoverPhase; "round": number; "participants": Array<PlayerId>; "alive": Array<PlayerId>; "speaker"?: PlayerId | null; "deadline_ms": number; "your_word"?: string | null; "your_role"?: UndercoverRole | null; "you_are_player": boolean; "you_alive": boolean; "votes": Array<UnderVote>; "voted_count": number; "last_vote"?: UnderVoteResult | null; "round_descriptions": Array<UnderDescription>; "can_config": boolean; "can_start": boolean; "blind_vote": boolean; "runoff_enabled"?: boolean; "runoff_candidates"?: Array<PlayerId>; "replay"?: UnderReplay | null; "undercover_count": number; "winner"?: UndercoverTeam | null; "result_text"?: string | null; "roles": Array<UnderRoleView>; };
+  | { "kind": "undercover"; "phase": UndercoverPhase; "round": number; "participants": Array<PlayerId>; "alive": Array<PlayerId>; "speaker"?: PlayerId | null; "deadline_ms": number; "your_word"?: string | null; "your_role"?: UndercoverRole | null; "you_are_player": boolean; "you_alive": boolean; "votes": Array<UnderVote>; "voted_count": number; "last_vote"?: UnderVoteResult | null; "round_descriptions": Array<UnderDescription>; "can_config": boolean; "can_start": boolean; "blind_vote": boolean; "runoff_enabled"?: boolean; "runoff_candidates"?: Array<PlayerId>; "replay"?: UnderReplay | null; "undercover_count": number; "winner"?: UndercoverTeam | null; "result_text"?: string | null; "roles": Array<UnderRoleView>; }
+  | { "kind": "fighter"; "phase": FighterPhase; "fighters": Array<FighterEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "can_config": boolean; "you_are_player": boolean; "secs": number; "seq": number; };
 
 export type GomokuPhase =
   | "waiting"
@@ -156,6 +190,7 @@ export type ServerMsg =
   | { "type": "room_state"; "state": RoomView; }
   | { "type": "draw"; "event": DrawEvent; }
   | { "type": "tank_tick"; "tick": TankTick; }
+  | { "type": "fighter_tick"; "tick": FighterTick; }
   | { "type": "room_list"; "rooms": Array<RoomSummary>; "game"?: GameKind | null; }
   | { "type": "notice"; "text": string; }
   | { "type": "error"; "code": string; "message": string; }

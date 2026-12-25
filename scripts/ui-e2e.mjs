@@ -1061,7 +1061,7 @@ async function testUserPointsUi() {
   ok(pmTxt.includes(nameA) && pmTxt.includes(nameB) && pmTxt.includes('胜者'), `个人战绩行展示玩家与胜者：${pmTxt}`);
   await p1.wait("document.querySelector('#profile-account-points')?.textContent==='30' && document.querySelector('[data-profile-game=gomoku] [data-stat=played]')?.textContent==='1'",'档案显示真实累计积分和对局数');
   ok(await p1.eval("document.querySelector('#player-panel').matches(':modal') && document.querySelector('[data-profile-game=gomoku] [data-stat=rate]').textContent==='100%' && !!document.querySelector('#player-matches [data-personal-outcome=win]')"),'个人档案包含胜率及结果标签');
-  ok(await p1.eval("document.querySelectorAll('.profile-game-card').length===4 && document.querySelectorAll('.profile-stamp.unlocked').length===1 && !!document.querySelector('.profile-head .paper-avatar')"),'四组统计、头像与首局成就');
+  ok(await p1.eval("document.querySelectorAll('.profile-game-card').length===5 && document.querySelectorAll('.profile-stamp.unlocked').length===1 && !!document.querySelector('.profile-head .paper-avatar')"),'五组统计、头像与首局成就');
   await p1.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
   ok(await p1.eval("document.querySelector('#player-panel').getBoundingClientRect().width<=320 && document.querySelector('.profile-scroll').scrollWidth<=document.querySelector('.profile-scroll').clientWidth+1"),'个人档案 320px 无横向溢出');
   if(process.env.UI_PROFILE_SCREENSHOT_DIR) {
@@ -1365,7 +1365,7 @@ async function testLobbyResponsive() {
           noOverflow: document.documentElement.scrollWidth <= viewport + 1,
           columns: Math.abs(play.top - activity.top) < 2,
           stacked: activity.top > play.bottom,
-          games: games.length === 4 && games.every(el => {
+          games: games.length === 5 && games.every(el => {
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.left >= -1 && r.right <= viewport + 1;
           }),
@@ -1611,6 +1611,7 @@ async function testTabletopRooms() {
     ['draw_guess', '#dg-canvas'],
     ['tank', '.tk-wrap'],
     ['undercover', '#uc-root'],
+    ['fighter', '.fg-wrap'],
   ];
   const sfx = Date.now().toString(36).slice(-5);
   for (const [kind, gameSelector] of games) {
@@ -1767,6 +1768,7 @@ async function testLowTimeAcrossGames() {
     ['draw_guess',3,'#dg-timer-text','[data-start]'],
     ['tank',2,'#tk-timer','[data-tk-start]'],
     ['undercover',4,'#uc-timer-text','[data-uc-start]'],
+    ['fighter',2,'#fg-clock','[data-fighter-start]'],
   ];
   for(const [kind,n,clock,start] of games){
     const pages=[];
@@ -2248,7 +2250,78 @@ async function testAccountPinUi(){
   }finally{owner.close();guest?.close();recovery?.close();}
 }
 
+async function testFighterUi(){
+  console.log('\n== Paper arena UI ==');
+  const host=await Page.open(APP),pages=[host],suffix=Date.now().toString(36).slice(-5);
+  try{
+    await host.wait("!!document.querySelector('#name-input')",'fighter lobby');
+    await resetToGuest(host,'fighter guest');
+    await setInput(host,'#name-input','FightA'+suffix);
+    await host.eval("document.querySelector('[data-create=fighter]').click()");
+    const code=await host.wait("(()=>{const v=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(v||'')?v:''})()",'fighter room');
+    await host.wait("!!document.querySelector('.fg-canvas')",'arena canvas');
+    ok(await host.eval("document.querySelector('.room').dataset.gameKind==='fighter'"),'fighter card opens arena');
+    await setSelect(host,'#fg-secs','60');
+    for(let i=1;i<4;i++){
+      const p=await Page.open(APP+'/r/'+code);pages.push(p);
+      await p.wait("!!document.querySelector('#join-name')",'fighter join');
+      await setInput(p,'#join-name','Fight'+i+suffix);
+      await p.eval("document.querySelector('#join-go').click()");
+      await host.wait(`document.querySelectorAll('#players .chip').length===${i+1}`,'fighter seats');
+    }
+    await host.send('Page.bringToFront');
+    await host.wait("!!document.querySelector('[data-fighter-start]:not(:disabled)')",'fighter start');
+    await host.eval("document.querySelector('[data-fighter-start]').click()");
+    await host.wait("Number(document.querySelector('.fg-wrap')?.dataset.seq)>3",'real time frames');
+    ok(await host.eval("document.querySelectorAll('.fg-hud .fg-card').length===4 && !document.querySelector('.fg-controls button').disabled"),'4 fighters and active controls');
+    ok(await host.eval("/^00:5[0-9]$|^01:00$/.test(document.querySelector('#fg-clock').textContent)"),'configured match clock');
+    await host.eval("window.__fgSent=[];const old=WebSocket.prototype.send;WebSocket.prototype.send=function(x){try{const m=JSON.parse(x);if(m.type==='fighter_input')window.__fgSent.push(m.input)}catch{}return old.call(this,x)}");
+    await host.eval("document.activeElement?.blur();window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyD',bubbles:true}));");
+    await sleep(550);
+    await host.eval("window.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyD',bubbles:true}));");
+    ok(await host.eval("__fgSent.some(x=>x.right)&&__fgSent.at(-1).right===false"),'keyboard input and release reach server');
+    await host.eval("window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyJ',bubbles:true}));");
+    await sleep(200);
+    await host.eval("window.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyJ',bubbles:true}));");
+    ok(await host.eval("__fgSent.some(x=>x.punch)&&__fgSent.at(-1).punch===false"),'attack input and release');
+    if(process.env.UI_SCREENSHOT_DIR){
+      const {writeFile}=await import('node:fs/promises'),{join}=await import('node:path');
+      const {data}=await host.send('Page.captureScreenshot',{format:'png'});
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR,'paper-arena.png'),Buffer.from(data,'base64'));
+    }
+    await host.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await sleep(200);
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1 && document.querySelectorAll('.fg-controls button').length===7"),'mobile no overflow and touch controls');
+    await host.eval("document.querySelector('[data-key=kick]').scrollIntoView({block:'center'})");
+    const pos=await host.eval("(()=>{const r=document.querySelector('[data-key=kick]').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}})()");
+    await host.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[pos]});
+    await sleep(150);
+    await host.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    ok(await host.eval("__fgSent.some(x=>x.kick)&&__fgSent.at(-1).kick===false"),'touch attack and release');
+    await host.eval("window.__fgNow=Date.now;Date.now=()=>window.__fgNow()+52000");
+    await host.wait("document.querySelector('#fg-clock').classList.contains('countdown-pulse')",'last ten seconds warning');
+    ok(await host.eval("document.querySelector('#fg-clock').classList.contains('countdown-urgent')"),'last ten seconds red pulse');
+    await host.eval("Date.now=window.__fgNow");
+    for(const p of pages.slice(1)){
+      await p.eval("document.querySelector('#leave-btn')?.click()");
+      await sleep(120);
+    }
+    await host.wait("document.querySelector('.fg-paper h2')?.textContent.includes('获胜')",'fighter result');
+    ok(await host.eval("document.querySelector('.fg-paper')?.textContent.includes('至少 2 人')"),'settlement shows minimum-player requirement');
+    const rematch=await Page.open(APP+'/r/'+code);pages.push(rematch);
+    await rematch.wait("!!document.querySelector('#join-name')",'rematch guest join');
+    await setInput(rematch,'#join-name','FightR'+suffix);
+    await rematch.eval("document.querySelector('#join-go').click()");
+    await host.wait("!!document.querySelector('[data-fighter-start]:not(:disabled)')",'rematch available');
+    await host.eval("document.querySelector('[data-fighter-start]').click()");
+    await host.wait("document.querySelector('.fg-overlay')?.hidden && document.querySelectorAll('.fg-hud .fg-card').length===2",'new round');
+    ok(true,'rematch resets arena for new participants');
+    ok(pages.every(p=>p.errors.length===0),'no JS errors across four clients');
+  }finally{pages.forEach(p=>p.close());}
+}
+
 try {
+  if(process.env.UI_FIGHTER_ONLY==='1'){await testFighterUi();console.log('Fighter UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_ARCHIVE_AUDIT_ONLY==='1'){await testArchiveScrollAudit();console.log('Archive scroll checks passed: '+passed);process.exit(0);}
   if(process.env.UI_SCROLL_ONLY==='1'){await testDialogScrollPerf();console.log('Dialog scroll checks passed: '+passed);process.exit(0);}
   if(process.env.UI_LOW_TIME_ONLY==='1'){await testLowTimeAcrossGames();console.log('Low time UI checks passed: '+passed);process.exit(0);}
@@ -2311,6 +2384,7 @@ try {
   await testTankRulesUi();
   await testDrawGuessSaveUi();
   await testUndercoverUi();
+  await testFighterUi();
   console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

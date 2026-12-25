@@ -184,6 +184,7 @@ function handleMessage(msg) {
     case 'room_state': room.handleRoomState(msg); break;
     case 'draw': room.handleDraw(msg.event); break;
     case 'tank_tick': room.handleTankTick(msg.tick); break;
+    case 'fighter_tick': room.handleFighterTick(msg.tick); break;
     case 'notice': toast(msg.text || ''); break;
     case 'error':
       if (!lobby.handleProfileError(msg.code,msg.message) && !account.handleError(msg.code,msg.message)) {

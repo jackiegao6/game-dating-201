@@ -173,6 +173,7 @@ async fn handle_text(
         ClientMsg::Action { action } => gameplay::action(req, action).await,
         ClientMsg::Draw(event) => gameplay::draw(req, event).await,
         ClientMsg::TankInput { dir, fire } => gameplay::tank_input(req, dir, fire).await,
+        ClientMsg::FighterInput { input } => gameplay::fighter_input(req, input).await,
         ClientMsg::Guess { text } => gameplay::guess(req, last_guess, text).await,
         ClientMsg::Sync => gameplay::sync(req).await,
         ClientMsg::Ping => out.send(ServerMsg::Pong),

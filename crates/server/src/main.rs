@@ -122,6 +122,9 @@ async fn realtime_loop(state: AppState) {
             if let Some(tick) = step.tick {
                 r.send_all(ServerMsg::TankTick { tick });
             }
+            if let Some(tick) = step.fighter_tick {
+                r.send_all(ServerMsg::FighterTick { tick });
+            }
             if step.state_changed {
                 r.broadcast(now);
             }

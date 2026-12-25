@@ -325,6 +325,11 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
                     <strong>谁是卧底</strong>
                     <span>4–8 人，轮流描述 + 投票</span>
                   </button>
+                  <button class="pick-btn" data-create="fighter" type="button">
+                    <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none"><g stroke="#39433a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m48 2-7 18-18-5 10 15-13 11 20 0 5 21 11-19 19 6-10-17 12-11-20 2Z" fill="#f6d887"/><path d="m6 23 14-8 13 5 8 11-11 13-17 5-7-12Z" fill="#d9826b"/><path d="m90 23-14-8-13 5-8 11 11 13 17 5 7-12Z" fill="#7399a9"/><path d="m13 27 14-4 9 8m47-4-14-4-9 8M17 46l-4-12m66 12 4-12"/></g></svg></span>
+                    <strong>纸上擂台</strong>
+                    <span>2–4 人同屏格斗，最后存活</span>
+                  </button>
                 </div>
                 <div class="time-opts">
                   <span class="time-opts-title">五子棋限时</span>
@@ -369,7 +374,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
                 </div>
                 <div class="room-filter-row">
                   <label for="room-filter">游戏</label>
-                  <select id="room-filter" aria-label="筛选房间游戏">${['', 'gomoku', 'draw_guess', 'tank', 'undercover'].map(g => '<option value="' + g + '"' + (g === state.roomFilter ? ' selected' : '') + '>' + (g ? gameTitle(g) : '全部游戏') + '</option>').join('')}</select>
+                  <select id="room-filter" aria-label="筛选房间游戏">${['', 'gomoku', 'draw_guess', 'tank', 'undercover', 'fighter'].map(g => '<option value="' + g + '"' + (g === state.roomFilter ? ' selected' : '') + '>' + (g ? gameTitle(g) : '全部游戏') + '</option>').join('')}</select>
                   <span id="rooms-live-status" class="room-live-status" aria-live="polite">正在同步</span>
                 </div>
                 <div id="rooms-list" class="rooms-list">${roomsListHtml(visibleRooms(), state.roomList === null, state.roomFilter)}</div>

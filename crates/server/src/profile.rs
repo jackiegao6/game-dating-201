@@ -15,7 +15,7 @@ pub(crate) struct PlayerArchive {
 fn outcome(record: &MatchRecord, name: &str, delta: Option<i64>) -> PersonalOutcome {
     use PersonalOutcome::*;
     match record.game {
-        GameKind::Gomoku | GameKind::Tank => match &record.winner {
+        GameKind::Gomoku | GameKind::Tank | GameKind::Fighter => match &record.winner {
             Some(w) if w.eq_ignore_ascii_case(name) => Win,
             Some(w) if record.players.iter().any(|p|p.eq_ignore_ascii_case(w)) => Loss,
             Some(_) => Unknown,
