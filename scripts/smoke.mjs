@@ -1721,6 +1721,7 @@ async function testRoomManagement() {
     b.action({type:'start'});
     await b.waitState(s => s.game.phase === 'playing','host starts');
     await reject(b,{type:'set_ready_gate',wait_ready:true},'wrong_phase');
+    await reject(b,{type:'set_host_grace',secs:90},'wrong_phase');
     await reject(b,{type:'transfer_host',target:host.playerId},'wrong_phase');
     await reject(b,{type:'remove_offline',target:host.playerId},'wrong_phase');
   } finally { for (const cl of clients) cl.close(); }
@@ -1728,22 +1729,35 @@ async function testRoomManagement() {
   // Test real cleanup loop, not just a direct method call. A disconnected host
   // retains the seat/token, while management is handed off after the grace.
   const a = new Client('grace-host'), next = new Client('grace-next');
-  let resumed;
+  let resumed, early;
   try {
     await Promise.all([a.opened,next.opened]);
     await a.create('draw_guess','GraceA' + stamp);
     await next.join(a.room,'GraceB' + stamp);
     await next.waitState(s => s.players.length === 2,'grace seats');
+    ok(next.state().host_grace_secs === 60, 'default grace is 60 seconds');
+    await reject(next,{type:'set_host_grace',secs:90},'not_host');
+    await reject(a,{type:'set_host_grace',secs:121},'bad_host_grace');
+    a.send({type:'set_host_grace',secs:30});
+    await next.waitState(s => s.host_grace_secs === 30,'grace synced');
     a.close(); await a.closed;
     const initial = (await next.waitState(s => s.players.some(p => p.id === a.playerId && !p.online),'original host offline')).state;
     ok(initial.host === a.playerId, 'short disconnect preserves host during grace');
+    early = new Client('grace-early'); await early.opened;
+    const earlyWelcome = await early.join(a.room,'GraceA' + stamp,a.token);
+    await next.waitState(s=>s.host===a.playerId && s.players.some(p=>p.id===a.playerId && p.online),'host reconnects within grace');
+    ok(earlyWelcome.resumed && earlyWelcome.player_id===a.playerId,'early reconnect retains original host');
+    early.close(); await early.closed;
+    await next.waitState(s=>s.players.some(p=>p.id===a.playerId && !p.online),'host disconnected again');
+    await sleep(16000);
+    ok(next.state().host===a.playerId,'host remains after old 15-second grace');
     const takeover = (await next.waitState(s => s.host === next.playerId && s.can_manage_room,'automatic host handoff',25000)).state;
     ok(takeover.players.length === 2, 'automatic handoff preserves offline seat');
     resumed = new Client('grace-resumed'); await resumed.opened;
     const w = await resumed.join(a.room,'GraceA' + stamp,a.token);
     await resumed.waitState(s => s.host === next.playerId,'old host reconnected');
     ok(w.resumed && w.player_id === a.playerId && !resumed.state().can_manage_room, 'old host can reconnect without reclaiming ownership');
-  } finally {a.close();next.close();resumed?.close();}
+  } finally {a.close();next.close();early?.close();resumed?.close();}
 }
 
 async function testUndercoverRunoffReplay() {

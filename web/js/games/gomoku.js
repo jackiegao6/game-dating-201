@@ -2,20 +2,6 @@
 
 const SIZE = 15;
 
-const TOTAL_OPTS = [
-  [0, '总限时 不限'],
-  [300, '总限时 5 分钟'],
-  [600, '总限时 10 分钟'],
-  [900, '总限时 15 分钟'],
-  [1800, '总限时 30 分钟'],
-];
-const MOVE_OPTS = [
-  [0, '每步 不限'],
-  [15, '每步 15 秒'],
-  [30, '每步 30 秒'],
-  [60, '每步 60 秒'],
-];
-
 function limitLabel(secs) {
   if (!secs) return '不限';
   if (secs >= 120 && secs % 60 === 0) return `${secs / 60} 分钟`;
@@ -35,14 +21,12 @@ export function createGomoku(stage, ctx) {
       <div class="gomoku-status" id="gm-status"></div>
       <div class="board-box" id="gm-box"><canvas id="gm-canvas"></canvas></div>
       <div id="gm-actions"></div>
-      <div class="gm-settings" id="gm-settings"></div>
     </div>`;
 
   const box = stage.querySelector('#gm-box');
   const canvas = stage.querySelector('#gm-canvas');
   const statusEl = stage.querySelector('#gm-status');
   const actionsEl = stage.querySelector('#gm-actions');
-  const settingsEl = stage.querySelector('#gm-settings');
   const g = canvas.getContext('2d');
 
   let view = null;
@@ -318,35 +302,6 @@ export function createGomoku(stage, ctx) {
     }
   }
 
-  function renderSettings(v) {
-    const isHost = ctx.view()?.host === ctx.me();
-    const ended = typeof v.phase === 'object' || v.phase === 'draw';
-    const editable = isHost && (v.phase === 'waiting' || ended);
-    if (!editable) {
-      settingsEl.innerHTML = '';
-      return;
-    }
-    const opts = (list, cur, label) => {
-      const arr = list.some(([val]) => val === cur) ? list : [...list, [cur, `${label} ${cur} 秒`]];
-      return arr
-        .map(([val, text]) => `<option value="${val}"${val === cur ? ' selected' : ''}>${text}</option>`)
-        .join('');
-    };
-    settingsEl.innerHTML = `<span class="muted">限时设置（房主）</span>
-      <select id="gm-set-total" aria-label="总限时">${opts(TOTAL_OPTS, v.total_secs, '总限时')}</select>
-      <select id="gm-set-move" aria-label="每步限时">${opts(MOVE_OPTS, v.move_secs, '每步')}</select>`;
-  }
-
-  settingsEl.addEventListener('change', (ev) => {
-    const t = ev.target;
-    if (!t || !t.id || !t.id.startsWith('gm-set-') || !view) return;
-    const totalEl = settingsEl.querySelector('#gm-set-total');
-    const moveEl = settingsEl.querySelector('#gm-set-move');
-    const total = Number(totalEl ? totalEl.value : view.total_secs);
-    const move = Number(moveEl ? moveEl.value : view.move_secs);
-    ctx.send({ type: 'action', action: { type: 'set_time_control', total_secs: total, move_secs: move } });
-  });
-
   function renderActions(v) {
     const ended = (typeof v.phase === 'object' && v.phase !== null) || v.phase === 'draw';
     if (v.phase === 'playing' && v.your_stone !== 0) {
@@ -388,7 +343,6 @@ export function createGomoku(stage, ctx) {
     }
     renderStatus(v);
     renderActions(v);
-    renderSettings(v);
     resize();
     draw();
     updateClocks();

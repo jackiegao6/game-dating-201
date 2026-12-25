@@ -156,8 +156,12 @@ async function setInput(page, sel, value) {
 async function setSelect(page, sel, value) {
   await page.eval(`(() => {
     const el = document.querySelector(${JSON.stringify(sel)});
+    const modal = el.closest('dialog');
+    const alreadyOpen = modal?.open;
+    if (modal && !alreadyOpen) document.querySelector('#room-settings-btn').click();
     el.value = ${JSON.stringify(value)};
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (modal && !alreadyOpen) document.querySelector('#settings-done').click();
     return el.value;
   })()`);
   await sleep(120);
@@ -1706,6 +1710,8 @@ async function testSwitchGameUi() {
     await host.eval("document.querySelector('#ready-toggle').click()");
     await host.wait("document.querySelectorAll('.ready-tag.ready').length === 1", 'ready before switching');
     await host.send('Emulation.setDeviceMetricsOverride', {width:320,height:900,deviceScaleFactor:1,mobile:true});
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    ok(await host.eval("document.querySelector('#room-settings').matches(':modal')"), 'switch opens native settings modal');
     ok(await host.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.querySelector('#switch-game-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"), 'switch form fits at 320px');
     await setSelect(host, '#switch-game', 'draw_guess');
     await host.wait("!document.querySelector('#switch-game-btn').disabled", 'choose draw guess');
@@ -1735,6 +1741,7 @@ async function testSwitchGameUi() {
     await host.wait("document.querySelector('#gm-canvas') && document.querySelector('[data-act=start]')", 'gomoku waits for explicit host start');
     await guest.wait("document.querySelector('#gm-canvas')", 'guest board switched');
     ok(await guest.eval("!document.querySelector('[data-act=start]') && document.querySelector('#switch-game-form').hidden"), 'guest cannot start or switch');
+    await host.eval("document.querySelector('#settings-done').click()");
     await host.eval("document.querySelector('[data-act=start]').click()");
     await host.wait("document.querySelector('#switch-game-form').hidden && document.querySelector('.room').dataset.phase === 'playing'", 'active match hides switch form');
     ok(true, 'host start hides selector');
@@ -1761,19 +1768,36 @@ async function testRoomManagementUi() {
     await host.wait("document.querySelectorAll('#players .chip').length === 2",'both seats');
     await guest.wait("document.querySelector('#manage-room')?.hidden",'guest has no manager');
     ok(true,'only host sees management panel');
-    await host.eval("document.querySelector('#manage-room').open = true; document.querySelector('#manage-ready-gate').click()");
+    ok(await host.eval("!document.querySelector('#room-settings').open && !document.querySelector('#stage select[id^=tk-]') && document.querySelector('#settings-grace').value === '60'"), 'settings closed by default; stage clear; grace defaults to 60');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    await guest.eval("document.querySelector('#room-settings-btn').click()");
+    ok(await guest.eval("document.querySelector('#room-settings').matches(':modal') && document.querySelector('#settings-grace').disabled && document.querySelector('#manage-ready-gate').disabled && !document.querySelector('#tk-mode')"), 'guest sees read-only settings');
+    await guest.eval("document.querySelector('#settings-done').click()");
+    await setSelect(host,'#settings-grace','90');
+    await guest.wait("document.querySelector('#settings-grace').value === '90'",'grace setting synchronized');
+    ok(await host.eval("document.querySelector('#settings-grace').value === '90' && document.querySelector('#settings-grace-hint').textContent.includes('90')"),'grace updates in settings');
+    await host.eval("document.querySelector('#manage-ready-gate').click()");
     await host.wait("document.querySelector('#manage-ready-gate').checked && document.querySelector('#ready-hint').innerText.includes('全员') && document.querySelector('[data-tk-start]').disabled",'gate enforced');
     await guest.wait("document.querySelector('#ready-hint').innerText.includes('全员')",'gate change syncs');
     ok(true,'gate syncs and restricts start');
     await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
-    ok(await host.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.querySelector('#manage-remove-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"),'320px management layout fits');
+    ok(await host.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.querySelector('#room-settings').getBoundingClientRect().width <= 320 && document.querySelector('.settings-body').scrollWidth <= document.querySelector('.settings-body').clientWidth + 1 && document.querySelector('#manage-remove-btn').getBoundingClientRect().right <= document.documentElement.clientWidth"),'320px management layout fits');
+    await host.eval("document.querySelector('#settings-done').click()");
+    await host.wait("!document.querySelector('#room-settings').open && document.activeElement.id === 'room-settings-btn'",'close restores focus');
+    ok(true,'close restores focus');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    await host.send('Page.bringToFront');
+    await host.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await host.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await host.wait("!document.querySelector('#room-settings').open",'Escape closes settings');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
     await host.eval("document.querySelector('#manage-transfer').selectedIndex = 1; document.querySelector('#manage-transfer').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#manage-transfer-btn').click()");
     await host.wait("document.querySelector('#manage-room').hidden",'old owner panel hidden');
     await guest.wait("!document.querySelector('#manage-room').hidden",'new owner panel shows');
     ok(true,'room ownership controls transfer live');
     host.close();
     await guest.wait("document.querySelectorAll('.ready-tag.offline').length === 1",'old host offline');
-    await guest.eval("document.querySelector('#manage-room').open = true; document.querySelector('#manage-remove').selectedIndex = 1; document.querySelector('#manage-remove').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#manage-remove-btn').click()");
+    await guest.eval("document.querySelector('#room-settings-btn').click(); document.querySelector('#manage-remove').selectedIndex = 1; document.querySelector('#manage-remove').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#manage-remove-btn').click()");
     await guest.wait("document.querySelectorAll('#players .chip').length === 1",'offline seat released');
     ok(true,'new owner releases offline seat');
     // Finder starts before a second room exists. With focus restored, lobby

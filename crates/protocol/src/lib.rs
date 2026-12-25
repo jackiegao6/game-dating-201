@@ -144,6 +144,8 @@ pub enum ClientMsg {
     RemoveOffline { target: PlayerId },
     /// 等待/结算时修改房间准备规则，变更时重新准备。
     SetReadyGate { wait_ready: bool },
+    /// 等待/结算时设置房主断线后的移交宽限期（秒）。
+    SetHostGrace { secs: u64 },
     /// 你画我猜：画手的高频绘制增量（不进全量快照广播）。
     Draw(DrawEvent),
     /// 房间聊天 / 你画我猜猜词。
@@ -392,6 +394,10 @@ pub struct RoomView {
     pub switch_games: Vec<SwitchGameOption>,
     #[serde(default)]
     pub can_manage_room: bool,
+    #[serde(default)]
+    pub host_grace_secs: u64,
+    #[serde(default)]
+    pub host_grace_max_secs: u64,
     /// 本局结算时补全已离场玩家的昵称，进行中为空。
     #[serde(default)]
     pub replay_names: Vec<ReplayName>,

@@ -1,3 +1,4 @@
+import { ruleSummaryHtml } from "../room-settings.js";
 // 你画我猜：Canvas 画板（归一化坐标）+ 选词/计分/猜词记录面板。
 // 画手本地即时绘制，同时把笔画分片发给服务端（同一笔的多个分片共享 sid，支持整笔撤销）；
 // 其他人通过 room_state / draw（stroke / undo / clear）消息重绘。
@@ -335,18 +336,6 @@ export function createDrawGuess(stage, ctx) {
       ctx.send({ type: 'action', action: { type: 'start' } });
     }
   });
-  $word.addEventListener('change', (ev) => {
-    const t = ev.target;
-    if (!t) return;
-    if (t.id === 'dg-mode') {
-      ctx.send({ type: 'action', action: { type: 'set_guess_mode', loose: t.value === 'loose' } });
-    } else if (t.id === 'dg-rounds') {
-      ctx.send({ type: 'action', action: { type: 'set_rounds', rounds: Number(t.value) } });
-    } else if (t.id === 'dg-level') {
-      ctx.send({ type: 'action', action: { type: 'set_word_level', level: t.value } });
-    }
-  });
-
   /** 把当前画布导出为 PNG（白底 + 画作 + 底部答案/画手脚注），触发浏览器下载。公布 / 结算阶段可用。 */
   function saveArt() {
     if (!view) return;
@@ -484,53 +473,6 @@ export function createDrawGuess(stage, ctx) {
     fill.classList.toggle('low', remain <= 10000);
   }
 
-  function ruleRow(g, editable) {
-    if (editable) {
-      return `<div class="rule-row"><span class="muted">猜词规则</span>
-        <select id="dg-mode" aria-label="猜词规则">
-          <option value="exact"${g.loose_matching ? '' : ' selected'}>精确（同词 / 常见别名）</option>
-          <option value="loose"${g.loose_matching ? ' selected' : ''}>宽松（包含答案也算）</option>
-        </select>
-      </div>`;
-    }
-    return `<p class="rule-text muted">猜词规则：${g.loose_matching ? '宽松（包含答案也算）' : '精确（同词 / 常见别名）'}</p>`;
-  }
-
-  function roundsRow(g, editable) {
-    const cur = g.rounds_setting ?? 3;
-    if (editable) {
-      const list = [
-        [0, '每人画一次（按人数）'],
-        [1, '1 轮'],
-        [2, '2 轮'],
-        [3, '3 轮'],
-        [4, '4 轮'],
-        [5, '5 轮'],
-      ];
-      const opts = list
-        .map(([v, label]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`)
-        .join('');
-      return `<div class="rule-row"><span class="muted">每局轮数</span><select id="dg-rounds" aria-label="每局轮数">${opts}</select></div>`;
-    }
-    const label = cur === 0 ? '每人画一次（按开局人数）' : `${cur} 轮`;
-    return `<p class="rule-text muted">每局轮数：${label}</p>`;
-  }
-
-  function levelRow(g, editable) {
-    const cur = g.word_level || 'mixed';
-    if (editable) {
-      return `<div class="rule-row"><span class="muted">词库难度</span>
-        <select id="dg-level" aria-label="词库难度">
-          <option value="simple"${cur === 'simple' ? ' selected' : ''}>简单（两字词）</option>
-          <option value="mixed"${cur === 'mixed' ? ' selected' : ''}>标准（全部词库）</option>
-          <option value="hard"${cur === 'hard' ? ' selected' : ''}>进阶（三字 / 四字）</option>
-        </select>
-      </div>`;
-    }
-    const label = cur === 'simple' ? '简单（两字词）' : cur === 'hard' ? '进阶（三字 / 四字）' : '标准（全部词库）';
-    return `<p class="rule-text muted">词库难度：${label}</p>`;
-  }
-
   function isHostNow() {
     const room = ctx.view();
     return !!room && room.host === ctx.me();
@@ -542,22 +484,17 @@ export function createDrawGuess(stage, ctx) {
 
   function renderWordPanel(g) {
     if (g.phase === 'lobby') {
-      const host = isHostNow();
       if (g.can_start) {
         $word.innerHTML = `<h3>开始游戏</h3>
           <p class="muted" style="font-size:13px;margin:0 0 8px">人齐了（至少 3 人），你是房主，可以开始了。</p>
-          ${ruleRow(g, true)}
-          ${roundsRow(g, true)}
-          ${levelRow(g, true)}
+          ${ruleSummaryHtml("draw_guess",g)}
           <button class="btn primary" data-start type="button" style="width:100%;margin-top:8px">开始你画我猜</button>`;
       } else {
         const onlineCount = (ctx.view()?.players || []).filter((p) => p.online).length;
         const hostName = ctx.nameOf(ctx.view()?.host || '');
         $word.innerHTML = `<h3>等待开始</h3>
           <p class="muted" style="font-size:13px;margin:0 0 8px">等待房主 ${esc(hostName)} 开始游戏。当前 ${onlineCount} 人在线，至少 3 人；把房间链接发给朋友吧。</p>
-          ${host ? ruleRow(g, true) : ruleRow(g, false)}
-          ${host ? roundsRow(g, true) : roundsRow(g, false)}
-          ${host ? levelRow(g, true) : levelRow(g, false)}`;
+          ${ruleSummaryHtml("draw_guess",g)}`;
       }
       return;
     }
@@ -632,9 +569,7 @@ export function createDrawGuess(stage, ctx) {
     const host = isHostNow();
     const btn = g.can_start ? `<button class="btn primary" data-start type="button" style="width:100%;margin-top:10px">再来一局</button>` : '';
     $word.innerHTML = `<h3>最终排名</h3>${rows || '<p class="muted">暂无数据</p>'}
-      ${host ? ruleRow(g, true) : ruleRow(g, false)}
-      ${host ? roundsRow(g, true) : roundsRow(g, false)}
-      ${host ? levelRow(g, true) : levelRow(g, false)}
+      ${ruleSummaryHtml("draw_guess",g)}
       <button class="btn small" id="dg-save" type="button" style="margin-top:8px;width:100%">保存画作</button>${btn}
       ${host ? '' : '<p class="muted" style="font-size:12px;margin:8px 0 0">等待房主开始新一局</p>'}`;
   }

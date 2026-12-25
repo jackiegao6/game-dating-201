@@ -1,3 +1,4 @@
+import { ruleSummaryHtml } from "../room-settings.js";
 // 坦克大战：2–4 人实时对战（30Hz 服务端权威模拟 + 客户端插值）。
 // 渲染：Canvas 800×600 逻辑坐标（20×15 格，每格 40px）；操作：方向键/WASD 移动，
 // 空格/J 开火；手机端提供虚拟方向键与开火键。收到 tank_tick 实时帧后做约 80ms 插值。
@@ -331,6 +332,7 @@ export function createTank(stage, ctx) {
   }
 
   function onKeyDown(e) {
+    if (document.querySelector('#room-settings')?.open) { onBlur(); return; }
     const code = keyCodeOf(e);
     const dir = DIR_KEYS[code];
     const isFire = FIRE_KEYS.has(code);
@@ -447,59 +449,13 @@ export function createTank(stage, ctx) {
     return '每人 3 条命，最后存活获胜';
   }
 
-  function mapSettingLabel(v) {
-    return v === 1 ? '地图 1' : v === 2 ? '地图 2' : v === 3 ? '地图 3' : '随机地图';
-  }
-
-  /** 房主在大厅/结算阶段可改规则（模式 / 击杀目标 / 地图）；其他人只看到文字说明。 */
-  function rulesEditorHtml(g) {
-    if (!g.can_config) {
-      return `<p class="muted tk-hint">当前规则：${esc(ruleSummary(g))} · ${esc(mapSettingLabel(g.map_setting))}</p>`;
-    }
-    const targets = [3, 5, 7, 10, 15, 20];
-    if (!targets.includes(g.kill_target)) targets.push(g.kill_target);
-    targets.sort((a, b) => a - b);
-    const targetOpts = targets
-      .map((n) => `<option value="${n}"${n === g.kill_target ? ' selected' : ''}>先到 ${n} 杀</option>`)
-      .join('');
-    const mapOpts = [
-      [0, '随机地图'],
-      [1, '地图 1'],
-      [2, '地图 2'],
-      [3, '地图 3'],
-    ]
-      .map(([v, l]) => `<option value="${v}"${v === g.map_setting ? ' selected' : ''}>${l}</option>`)
-      .join('');
-    return `<div class="tk-rule-editor">
-      <div class="rule-row"><span class="muted">胜负模式</span>
-        <select id="tk-mode" aria-label="胜负模式">
-          <option value="elimination"${g.mode === 'elimination' ? ' selected' : ''}>每人 3 条命淘汰</option>
-          <option value="kills"${g.mode === 'kills' ? ' selected' : ''}>先到 N 杀（无限重生）</option>
-        </select>
-      </div>
-      ${g.mode === 'kills' ? `<div class="rule-row"><span class="muted">击杀目标</span><select id="tk-kills" aria-label="击杀目标">${targetOpts}</select></div>` : ''}
-      <div class="rule-row"><span class="muted">地图</span><select id="tk-map" aria-label="地图">${mapOpts}</select></div>
-      <p class="muted tk-hint" style="margin:4px 0 0">规则修改后下一局生效。</p>
-    </div>`;
-  }
-
-  // 房主改规则：三处控件任意一处变化都整组提交（未显示的击杀目标沿用当前值）
-  $panel.addEventListener('change', (ev) => {
-    const t = ev.target;
-    if (!t || !view || !['tk-mode', 'tk-kills', 'tk-map'].includes(t.id)) return;
-    const mode = $panel.querySelector('#tk-mode')?.value || view.mode;
-    const killTarget = Number($panel.querySelector('#tk-kills')?.value || view.kill_target);
-    const map = Number($panel.querySelector('#tk-map')?.value ?? view.map_setting);
-    ctx.send({ type: 'action', action: { type: 'set_tank_rules', mode, kill_target: killTarget, map } });
-  });
-
   function renderPanel(g) {
     if (g.phase === 'lobby') {
       $panel.innerHTML = `<h3>怎么玩</h3>
         <p class="muted tk-hint">${esc(ruleSummary(g))}。</p>
         <p class="muted tk-hint">砖墙能被炮弹打碎，钢墙不能；场地限时 3 分钟，到点按规则判定。</p>
         <p class="muted tk-hint">方向键 / WASD 移动（朝向即炮口），空格 / J 开火；手机用屏幕下方虚拟按键。</p>
-        ${rulesEditorHtml(g)}`;
+        ${ruleSummaryHtml("tank",g)}`;
       return;
     }
     if (g.phase === 'playing') {
@@ -513,7 +469,7 @@ export function createTank(stage, ctx) {
     }
     $panel.innerHTML = `<h3>本局结束</h3>
       <p class="muted tk-hint">房主可以直接点「再来一局」重置地图、命数与击毁数重新开打。</p>
-      ${rulesEditorHtml(g)}`;
+      ${ruleSummaryHtml("tank",g)}`;
   }
 
   function tintOf(pid) {

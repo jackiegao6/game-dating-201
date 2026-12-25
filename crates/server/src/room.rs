@@ -71,6 +71,8 @@ pub struct Room {
     pub players: Vec<PlayerSlot>,
     pub game: Box<dyn Game>,
     pub wait_ready: bool,
+    pub host_grace_secs: u64,
+    pub host_grace_max_secs: u64,
     pub log: VecDeque<LogEntry>,
     pub next_pid: u32,
     pub last_active: Instant,
@@ -86,7 +88,8 @@ pub struct Room {
 
 const MAX_LOG: usize = 40;
 /// 房主短暂掉线时保留管理权，超出此时间后让在线好友接管。
-pub const HOST_TRANSFER_GRACE: Duration = Duration::from_secs(15);
+pub const DEFAULT_HOST_GRACE_SECS: u64 = 60;
+const MAX_HOST_GRACE_SECS: u64 = 120;
 
 impl Room {
     pub fn new(id: String, game: Box<dyn Game>) -> Self {
@@ -96,6 +99,8 @@ impl Room {
             players: Vec::new(),
             game,
             wait_ready: false,
+            host_grace_secs: DEFAULT_HOST_GRACE_SECS,
+            host_grace_max_secs: MAX_HOST_GRACE_SECS,
             log: VecDeque::new(),
             next_pid: 1,
             last_active: Instant::now(),
@@ -185,10 +190,28 @@ impl Room {
         Ok(())
     }
 
+    /// 宽限期不能超过服务端保留席位的时间；由房主在本房间内调整。
+    pub fn configure_host_grace_limit(&mut self, offline_keep_secs: u64) {
+        self.host_grace_max_secs = MAX_HOST_GRACE_SECS.min(offline_keep_secs);
+        self.host_grace_secs = DEFAULT_HOST_GRACE_SECS.min(self.host_grace_max_secs);
+    }
+
+    pub fn set_host_grace(&mut self, actor: &str, secs: u64, now: u64) -> Result<(), GameError> {
+        self.require_idle_host(actor)?;
+        if secs < 30.min(self.host_grace_max_secs) || secs > self.host_grace_max_secs {
+            return Err(GameError::new("bad_host_grace", "房主掉线宽限期超出可选范围"));
+        }
+        if self.host_grace_secs == secs { return Ok(()); }
+        self.host_grace_secs = secs;
+        self.push_log(format!("房主将掉线移交宽限期设置为 {secs} 秒"), now);
+        self.last_active = Instant::now();
+        Ok(())
+    }
+
     /// 离线超时仍保留原玩家的座位/凭证，仅把管理权交给在线好友。
     pub fn transfer_offline_host(&mut self, now: u64) -> bool {
         let expired = self.slot(&self.host).is_some_and(|p|
-            !p.online() && p.offline_since.is_some_and(|t| t.elapsed() >= HOST_TRANSFER_GRACE));
+            !p.online() && p.offline_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(self.host_grace_secs)));
         if !expired { return false; }
         let Some(next) = self.players.iter().find(|p| p.online()).map(|p| p.id.clone()) else { return false };
         self.host = next.clone();
@@ -463,6 +486,8 @@ impl Room {
             readiness: self.readiness(),
             switch_games: self.switch_options(pid),
             can_manage_room: self.can_manage_room(pid),
+            host_grace_secs: self.host_grace_secs,
+            host_grace_max_secs: self.host_grace_max_secs,
             replay_names: if self.kind() == GameKind::Undercover && self.game.phase_label() == "ended" {
                 self.replay_names.clone()
             } else { Vec::new() },
@@ -657,6 +682,32 @@ mod tests {
     }
 
     #[test]
+    fn host_grace_is_room_scoped_and_validated() {
+        let mut room = Room::new("MANAGE".into(), Box::new(engine::undercover::Undercover::new(5)));
+        let (a, _, _rx1) = seat("p1", 8);
+        let (b, _, _rx2) = seat("p2", 8);
+        room.players.extend([a, b]);
+        room.host = "p1".into();
+        assert_eq!(room.set_host_grace("p2", 90, 0).unwrap_err().code, "not_host");
+        assert_eq!(room.set_host_grace("p1", 29, 0).unwrap_err().code, "bad_host_grace");
+        assert_eq!(room.set_host_grace("p1", 121, 0).unwrap_err().code, "bad_host_grace");
+        room.set_host_grace("p1", 90, 0).unwrap();
+        assert_eq!(room.state_for("p2", 0, false).host_grace_secs, 90);
+        let other = Room::new("OTHER".into(), Box::new(engine::undercover::Undercover::new(5)));
+        assert_eq!(other.host_grace_secs, 60);
+        room.configure_host_grace_limit(40);
+        assert_eq!(room.host_grace_secs, 40);
+        assert_eq!(room.set_host_grace("p1", 60, 0).unwrap_err().code, "bad_host_grace");
+        room.set_host_grace("p1", 30, 0).unwrap();
+        room.slot_mut("p1").unwrap().conn = None;
+        room.slot_mut("p1").unwrap().offline_since = Some(Instant::now() - Duration::from_secs(29));
+        assert!(!room.transfer_offline_host(0));
+        room.slot_mut("p1").unwrap().offline_since = Some(Instant::now() - Duration::from_secs(30));
+        room.slot_mut("p2").unwrap().conn = None;
+        assert!(!room.transfer_offline_host(0), "没有在线接管者");
+    }
+
+    #[test]
     fn host_offline_grace_preserves_seat_and_token() {
         let mut room = Room::new("MANAGE".into(), Box::new(engine::undercover::Undercover::new(5)));
         let (a, _, _rx1) = seat("p1", 8);
@@ -668,7 +719,10 @@ mod tests {
         p.offline_since = Some(Instant::now());
         assert!(!room.transfer_offline_host(0));
         assert_eq!(room.host, "p1");
-        room.slot_mut("p1").unwrap().offline_since = Some(Instant::now() - HOST_TRANSFER_GRACE);
+        assert_eq!(room.host_grace_secs, 60);
+        room.slot_mut("p1").unwrap().offline_since = Some(Instant::now() - Duration::from_secs(59));
+        assert!(!room.transfer_offline_host(0));
+        room.slot_mut("p1").unwrap().offline_since = Some(Instant::now() - Duration::from_secs(60));
         assert!(room.transfer_offline_host(1));
         assert_eq!(room.host, "p2");
         assert_eq!(room.players.len(), 2);

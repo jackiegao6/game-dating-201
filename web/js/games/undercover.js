@@ -1,3 +1,4 @@
+import { ruleSummaryHtml } from "../room-settings.js";
 // 谁是卧底：词卡、看词、轮流描述、投票淘汰、本轮描述回顾、最近投票与身份揭晓。
 // 只渲染服务端下发的裁剪视图（UndercoverView）：自己的词/身份、当前发言者、公开或自己的票、
 // 本轮描述回顾、最近一次计票结果与各阶段倒计时。
@@ -55,14 +56,6 @@ export function createUndercover(stage, ctx) {
       ctx.send({ type: 'action', action: { type: 'vote', target: vote.dataset.vote } });
     }
   });
-  $root.addEventListener('change', (ev) => {
-    if (ev.target.id === 'uc-vote-mode') {
-      ctx.send({ type: 'action', action: { type: 'set_undercover_rules', blind_vote: ev.target.value === 'blind' } });
-    } else if (ev.target.id === 'uc-runoff-mode') {
-      ctx.send({ type: 'action', action: { type: 'set_undercover_runoff', enabled: ev.target.value === 'on' } });
-    }
-  });
-
   function updateTimer() {
     if (!view) return;
     const g = view;
@@ -136,25 +129,6 @@ export function createUndercover(stage, ctx) {
     return `<div class="uc-desc-block"><h3>本轮描述</h3><div class="uc-desc-list">${items}</div></div>`;
   }
 
-  function ruleControls(g) {
-    const modeText = g.blind_vote ? '盲投（全部投完再亮票）' : '公开实时票型';
-    const modeRow = g.can_config
-        ? `<div class="uc-rule-row">
-            <label for="uc-vote-mode">投票方式</label>
-            <select id="uc-vote-mode" aria-label="投票方式">
-              <option value="public"${g.blind_vote ? '' : ' selected'}>公开实时票型（默认）</option>
-              <option value="blind"${g.blind_vote ? ' selected' : ''}>盲投（全部投完再亮票）</option>
-            </select>
-          </div>`
-        : `<p class="uc-rule"><b>投票方式：</b>${modeText}（由房主设置）</p>`;
-    const runoffRow = typeof g.runoff_enabled !== 'boolean' ? '' : g.can_config
-      ? '<div class="uc-rule-row"><label for="uc-runoff-mode">平票处理</label><select id="uc-runoff-mode" aria-label="平票处理">' +
-        '<option value="off"' + (!g.runoff_enabled ? ' selected' : '') + '>无人淘汰（默认）</option>' +
-        '<option value="on"' + (g.runoff_enabled ? ' selected' : '') + '>一次加赛（15 秒）</option></select></div>'
-      : '<p class="uc-rule"><b>平票处理：</b>' + (g.runoff_enabled ? '一次加赛（15 秒）' : '无人淘汰') + '（由房主设置）</p>';
-    return modeRow + runoffRow;
-  }
-
   function renderPlay(g) {
     const room = ctx.view();
     const isHost = room && room.host === ctx.me();
@@ -175,7 +149,7 @@ export function createUndercover(stage, ctx) {
           <li>投票：每人 1 票，不能投自己，可改票；全部投完或 ${VOTE_MS / 1000} 秒到计票；最高票出局并公开身份；平票时按房主选择处理。</li>
           <li>卧底全部出局 → 平民阵营胜；卧底人数 ≥ 平民人数 → 卧底阵营胜。</li>
         </ul>
-        ${ruleControls(g)}
+        ${ruleSummaryHtml("undercover",g)}
         ${isHost && g.can_start && needReady ? '<p class="muted uc-note">等待所有参战玩家在线并准备就绪后开始。</p>' : ''}
         ${startArea}`;
       return;
@@ -268,7 +242,7 @@ export function createUndercover(stage, ctx) {
       ${g.replay ? '<div class="uc-reveal-pair"><div><small>平民词</small><strong>' + esc(g.replay.civilian_word) + '</strong></div><div><small>卧底词</small><strong>' + esc(g.replay.undercover_word) + '</strong></div></div>' : ''}
       <h3 style="margin-top:12px">身份揭晓</h3>
       <div class="uc-roles">${roles || '<p class="muted">暂无</p>'}</div>
-      ${ruleControls(g)}
+      ${ruleSummaryHtml("undercover",g)}
       ${tail}`;
   }
 

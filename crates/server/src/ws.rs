@@ -192,6 +192,7 @@ async fn handle_text(
             }
             let mut room = Room::with_store(code.clone(), new_game(game, time, wait_ready), state.store.clone());
             room.wait_ready = wait_ready;
+            room.configure_host_grace_limit(state.config.offline_keep_secs);
             let locked = password.is_some();
             room.password = password;
             let pid: PlayerId = format!("p{}", room.next_pid);
@@ -354,6 +355,18 @@ async fn handle_text(
             let mut r = arc.lock().await;
             if !is_current_conn(&r, &pid, conn_id) { return; }
             match r.set_ready_gate(&pid, wait_ready, now) {
+                Ok(()) => r.broadcast(now),
+                Err(e) => out.send(err(e.code, &e.message)),
+            }
+        }
+
+        ClientMsg::SetHostGrace { secs } => {
+            let Some(arc) = current_room(state, session, out).await else { return };
+            let pid = session.as_ref().unwrap().player.clone();
+            let now = now_ms();
+            let mut r = arc.lock().await;
+            if !is_current_conn(&r, &pid, conn_id) { return; }
+            match r.set_host_grace(&pid, secs, now) {
                 Ok(()) => r.broadcast(now),
                 Err(e) => out.send(err(e.code, &e.message)),
             }
