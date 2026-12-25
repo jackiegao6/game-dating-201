@@ -1904,6 +1904,16 @@ async function testAccountPin(){
 }
 
 try {
+  if(process.env.ROOM_CORE_ONLY==='1'){
+    await testAccountPin();
+    await testRoomManagement({waitForHandoff:false});
+    await testSwitchGame();
+    await testDrawGuess();
+    await testTank();
+    await testUsersMatches();
+    console.log('Validated '+checkedServerMessages+' real ServerMsg frames against Rust contract');
+    console.log('Room core checks passed: '+passed);process.exit(0);
+  }
   if(process.env.WS_HANDLERS_ONLY==='1'){
     await testRoomsAndPassword();
     await testAccountPin();
