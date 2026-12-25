@@ -1825,6 +1825,10 @@ async function testSwitchGameUi() {
     await host.eval("document.querySelector('[data-act=start]').click()");
     await host.wait("document.querySelector('#switch-game-form').hidden && document.querySelector('.room').dataset.phase === 'playing'", 'active match hides switch form');
     ok(true, 'host start hides selector');
+    await guest.eval("window.__beforeControllerReload = true");
+    await guest.send('Page.reload');
+    await guest.wait("window.__beforeControllerReload === undefined && document.querySelector('.room')?.dataset.phase === 'playing' && document.querySelectorAll('#players .chip').length === 2", 'reconnect to same game and seat');
+    ok(await guest.eval("document.querySelector('#room-code').textContent === "+JSON.stringify(code)+" && document.querySelectorAll('#players .chip.me').length === 1"), 'reload restores previous room and own seat');
     ok(host.errors.length === 0 && guest.errors.length === 0, 'switching frontends has no JS errors');
   } finally { host.close(); guest?.close(); }
 }
@@ -1972,6 +1976,13 @@ async function testAccountPinUi(){
 }
 
 try {
+  if(process.env.UI_CONTROLLERS_ONLY==='1'){
+    await testRoomsUi();
+    await testAccountPinUi();
+    await testSwitchGameUi();
+    await testUserPointsUi();
+    console.log('Controller flow checks passed: '+passed);process.exit(0);
+  }
   if(process.env.UI_SEATS_ONLY==='1'){await testSeatCards();console.log('Seat UI checks passed: '+passed);process.exit(0);}
   await testSeatCards();
   await testAccountPinUi();
