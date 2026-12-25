@@ -1,13 +1,20 @@
+// @ts-check
 import { UNDERCOVER_RUNOFF_MS } from "./protocol.generated.js";
 // Shared game settings: one descriptor for each rule, plus ordinary protocol actions.
+/** @typedef {{id:string,label:string,value:string|number,choices:Array<[string|number,string]>,hint:string}} RuleField */
+/** @param {number[]} values @param {(n:number)=>string} format @returns {Array<[number,string]>} */
 const opts = (values, format) => values.map(v => [v, format(v)]);
+/** @param {number[]} values @param {number} current @param {(n:number)=>string} format */
 const withCurrent = (values, current, format) => opts([...new Set([...values, current])].sort((a,b) => a-b), format);
+/** @param {number} n */
 const sec = n => n === 0 ? '不限' : n >= 60 && n % 60 === 0 ? (n / 60) + ' 分钟' : n + ' 秒';
+/** @param {string} id @param {string} label @param {string|number} value @param {Array<[string|number,string]>} choices @param {string} hint @returns {RuleField} */
 const field = (id, label, value, choices, hint) => ({id, label, value, choices, hint});
 
+/** @param {Pick<import("./protocol.generated.js").RoomView,"game_kind"|"game">} v @returns {RuleField[]} */
 export function gameFields(v) {
   const g = v.game;
-  switch(v.game_kind) {
+  switch(g.kind) {
     case 'gomoku': return [
       field('gm-set-total', '总限时', g.total_secs, withCurrent([0,300,600,900,1800],g.total_secs,sec), '每方累计思考时间'),
       field('gm-set-move', '每步限时', g.move_secs, withCurrent([0,15,30,60],g.move_secs,sec), '单次落子的时间上限'),
@@ -30,17 +37,19 @@ export function gameFields(v) {
   }
 }
 
+/** @param {import("./protocol.generated.js").RoomView} v @param {string} id @param {string} value @returns {import("./protocol.generated.js").GameAction|null} */
 export function gameRuleAction(v, id, value) {
   const g = v.game;
   if (!gameFields(v).some(f => f.id === id && f.choices.some(([val])=>String(val)===value))) return null;
   switch(id) {
-    case 'gm-set-total': return {type:'set_time_control',total_secs:Number(value),move_secs:g.move_secs};
-    case 'gm-set-move': return {type:'set_time_control',total_secs:g.total_secs,move_secs:Number(value)};
+    case 'gm-set-total': return g.kind==='gomoku' ? {type:'set_time_control',total_secs:Number(value),move_secs:g.move_secs} : null;
+    case 'gm-set-move': return g.kind==='gomoku' ? {type:'set_time_control',total_secs:g.total_secs,move_secs:Number(value)} : null;
     case 'dg-mode': return {type:'set_guess_mode',loose:value==='loose'};
     case 'dg-rounds': return {type:'set_rounds',rounds:Number(value)};
-    case 'dg-level': return {type:'set_word_level',level:value};
+    case 'dg-level': return value==='simple'||value==='mixed'||value==='hard' ? {type:'set_word_level',level:value} : null;
     case 'tk-mode': case 'tk-kills': case 'tk-map':
-      return {type:'set_tank_rules', mode:id==='tk-mode'?value:g.mode,kill_target:id==='tk-kills'?Number(value):g.kill_target,map:id==='tk-map'?Number(value):g.map_setting};
+      if(g.kind!=='tank') return null;
+      return {type:'set_tank_rules', mode:id==='tk-mode'?(value==='kills'?'kills':'elimination'):g.mode,kill_target:id==='tk-kills'?Number(value):g.kill_target,map:id==='tk-map'?Number(value):g.map_setting};
     case 'uc-vote-mode': return {type:'set_undercover_rules',blind_vote:value==='blind'};
     case 'uc-runoff-mode': return {type:'set_undercover_runoff',enabled:value==='on'};
     default: return null;
@@ -50,13 +59,16 @@ export function gameRuleAction(v, id, value) {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+/** @param {RuleField} f */
 function selectedText(f) {
   return f.choices.find(([value]) => String(value) === String(f.value))?.[1] ?? String(f.value);
 }
+/** @param {import("./protocol.generated.js").GameKind} kind @param {import("./protocol.generated.js").GameView} g */
 export function ruleSummaryHtml(kind,g) {
   const list=gameFields({game_kind:kind,game:g});
   return '<p class="muted rule-text room-rule-summary">当前规则 · '+list.map(f=>esc(f.label)+'：'+esc(selectedText(f))).join(' · ')+'</p>';
 }
+/** @param {import("./protocol.generated.js").RoomView} v @param {boolean} editable */
 export function gameFieldsHtml(v, editable) {
   return gameFields(v).map(f => '<div class="setting-row"><label for="'+esc(f.id)+'"><strong>'+esc(f.label)+'</strong><small>'+esc(f.hint)+'</small></label>'+
     (editable?'<select id="'+esc(f.id)+'" aria-label="'+esc(f.label)+'">'+f.choices.map(([value,label])=>'<option value="'+esc(value)+'"'+(String(value)===String(f.value)?' selected':'')+'>'+esc(label)+'</option>').join('')+'</select>':'<span class="setting-value">'+esc(selectedText(f))+'</span>')+'</div>').join('');

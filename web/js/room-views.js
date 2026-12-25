@@ -1,23 +1,25 @@
+// @ts-check
 // 玩家席、聊天可用状态与日志渲染，不读取 app 的全局状态。
 import { UNDERCOVER_DESCRIBE_MS } from "./protocol.generated.js";
 import { esc, fmtTs } from './view-utils.js';
 import { avatarHtml } from './player-profile.js';
 
-/** 玩家席只使用公开的对局状态，不读取私人身份或词语。 */
+/** 玩家席只使用公开的对局状态，不读取私人身份或词语。
+ * @param {import("./protocol.generated.js").RoomView} v @param {import("./protocol.generated.js").PlayerView} p */
 function gameStatusTag(v, p) {
   const g = v.game;
-  if (v.game_kind === 'gomoku' && g?.phase === 'playing') {
+  if (g.kind === 'gomoku' && g.phase === 'playing') {
     if (p.id !== g.black && p.id !== g.white) return '<span class="game-tag">观战</span>';
     const black = p.id === g.black;
     const current = g.turn === (black ? 1 : 2);
     return `<span class="game-tag ${current ? 'turn' : ''}">${black ? '黑棋' : '白棋'}${current ? ' · 落子' : ''}</span>`;
   }
-  if (v.game_kind === 'draw_guess' && ['choosing', 'drawing'].includes(g?.phase)) {
+  if (g.kind === 'draw_guess' && ['choosing', 'drawing'].includes(g.phase)) {
     if (g.drawer === p.id) return '<span class="game-tag turn">' + (g.phase === 'choosing' ? '选词中' : '画画中') + '</span>';
     if (g.phase === 'drawing' && (g.guessed || []).includes(p.id)) return '<span class="game-tag done">已猜中</span>';
     return '';
   }
-  if (v.game_kind !== 'undercover') return '';
+  if (g.kind !== 'undercover') return '';
   if (!g || g.phase === 'lobby') return '';
   const participants = g.participants || [];
   const alive = g.alive || [];
@@ -31,7 +33,7 @@ function gameStatusTag(v, p) {
   if (g.phase === 'reveal') return '<span class="game-tag">看词</span>';
   if (g.phase === 'describe') {
     if (g.speaker === p.id) return '<span class="game-tag turn">发言中</span>';
-    const idx = alive.indexOf(g.speaker);
+    const idx = g.speaker ? alive.indexOf(g.speaker) : -1;
     if (idx > 0 && alive.slice(0, idx).includes(p.id)) return '<span class="game-tag done">已描述</span>';
     return '';
   }
@@ -47,6 +49,7 @@ function gameStatusTag(v, p) {
   return '';
 }
 
+/** @param {import("./protocol.generated.js").RoomView} v */
 export function buildPlayersHtml(v) {
   return v.players
     .map((p) => {
@@ -71,10 +74,11 @@ export function buildPlayersHtml(v) {
     .join('');
 }
 
+/** @param {import("./protocol.generated.js").RoomView} v @param {import("./game-context.js").GameContext['nameOf']} nameOf */
 export function chatMode(v, nameOf) {
-  if (v.game_kind === 'gomoku' || v.game_kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
-  if (v.game_kind === 'undercover') {
-    const g = v.game;
+  const g = v.game;
+  if (g.kind === 'gomoku' || g.kind === 'tank') return { enabled: true, placeholder: '说点什么…' };
+  if (g.kind === 'undercover') {
     if (g.phase === 'reveal') return { enabled: false, placeholder: '看词阶段：先记住自己的词…' };
     if (g.phase === 'describe') {
       if (g.speaker && g.speaker === v.you) {
@@ -92,7 +96,6 @@ export function chatMode(v, nameOf) {
     if (g.phase === 'lobby') return { enabled: true, placeholder: '说点什么…' };
     return { enabled: true, placeholder: '本局结束，聊聊吧' };
   }
-  const g = v.game;
   if (g.phase === 'drawing') {
     if (g.you_are_drawer) return { enabled: true, placeholder: '你在作画；/ 开头可发聊天' };
     if (g.you_guessed) return { enabled: false, placeholder: '已猜中，等其他人…' };
@@ -105,6 +108,7 @@ export function chatMode(v, nameOf) {
 }
 
 /** 玩家发言/描述（日志卡片），其余为系统消息（小字单行）。 */
+/** @param {string} text @param {import("./protocol.generated.js").PlayerView[]} players */
 function logTone(text, players) {
   for (const p of players) {
     if (!p.name) continue;
@@ -113,6 +117,7 @@ function logTone(text, players) {
   return 'sys';
 }
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView} v */
 export function updateLog(shell, v) {
   const log = v.log || [];
   const last = log.length ? `${log.length}|${log[log.length - 1].ts}|${log[log.length - 1].text}` : '0';

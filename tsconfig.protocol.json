@@ -3,16 +3,29 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "strict": true,
     "noImplicitAny": false,
     "allowJs": true,
-    "checkJs": true,
+    "checkJs": false,
     "noEmit": true
   },
   "files": [
     "scripts/protocol-types.test.ts",
     "web/js/net.js",
-    "web/js/wire-contract.js"
+    "web/js/wire-contract.js",
+    "web/js/app.js",
+    "web/js/account-controller.js",
+    "web/js/lobby-controller.js",
+    "web/js/room-controller.js",
+    "web/js/storage.js",
+    "web/js/dom-types.js",
+    "web/js/room-settings.js",
+    "web/js/room-views.js",
+    "web/js/room-controls.js"
   ]
 }

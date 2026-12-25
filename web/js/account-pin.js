@@ -45,6 +45,7 @@ function field(id,label,auto='current-password'){
   return '<label class="pin-field" for="'+id+'"><strong>'+label+'</strong><input id="'+id+'" class="input" type="password" inputmode="numeric" maxlength="12" autocomplete="'+auto+'" placeholder="6–12 位数字" required></label>';
 }
 
+/** @param {string} nickname @param {(pin:string)=>boolean} onSubmit @param {()=>void} onCancel @param {string} [message] */
 export function openLoginPin(nickname,onSubmit,onCancel,message='该账号已开启保护，登录后继续组局。'){
   if(active?.mode==='login' && active.name===nickname){pinDialogError(message);return;}
   const a=mount('login','输入账号 PIN',nickname,'<p class="pin-help">'+esc(message)+'</p>'+field('pin-login','账号 PIN')+'<p class="muted pin-note">请勿使用他人的昵称或 PIN。5 次验证失败会暂停 PIN 登录 5 分钟。</p>',a=>{
@@ -55,6 +56,7 @@ export function openLoginPin(nickname,onSubmit,onCancel,message='该账号已开
   a.name=nickname;
 }
 
+/** @param {import("./controller-types.js").RememberedUser} user @param {(currentPin:string|null,newPin:string|null)=>boolean} onSubmit */
 export function openPinSettings(user,onSubmit){
   const enabled=!!user.pinEnabled;
   const a=mount('settings',enabled?'修改账号 PIN':'开启账号 PIN',user.nickname,

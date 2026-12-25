@@ -1,3 +1,4 @@
+// @ts-check
 // 应用入口仅协调路由、连接、消息分发与三个独立控制器。
 import { ROOM_CODE_LEN } from './protocol.generated.js';
 import { loadSession, saveSession, loadUser, lastName } from './storage.js';
@@ -6,9 +7,10 @@ import { createAccountController } from './account-controller.js';
 import { createLobbyController } from './lobby-controller.js';
 import { createRoomController } from './room-controller.js';
 
-const app = document.getElementById('app');
-const toastEl = document.getElementById('toast');
+const app = /** @type {HTMLElement} */ (document.getElementById('app'));
+const toastEl = /** @type {HTMLElement} */ (document.getElementById('toast'));
 
+/** @type {import("./controller-types.js").AppState} */
 const state = {
   screen: 'home', // home | join | room
   code: '',
@@ -34,18 +36,23 @@ const state = {
   joinFrom: 'home', // 'home' | 'join'：加入失败时回到哪个入口
 };
 
+/** @type {number|undefined} */
+let settingsTimer;
+/** @type {number|undefined} */
+let toastTimer;
+/** @param {string} text */
 function toast(text) {
   const feedback = state.roomShell?.settingsFeedback;
   if (state.roomShell?.settingsDialog.open && feedback) {
     feedback.textContent = text;
-    clearTimeout(toast._settingsTimer);
-    toast._settingsTimer = setTimeout(() => { feedback.textContent = ''; }, 3200);
+    clearTimeout(settingsTimer);
+    settingsTimer = setTimeout(() => { feedback.textContent = ''; }, 3200);
     return;
   }
   toastEl.textContent = text;
   toastEl.classList.remove('hidden');
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => toastEl.classList.add('hidden'), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
 }
 
 function roomFromPath() {
@@ -53,6 +60,7 @@ function roomFromPath() {
   return m ? m[1].toUpperCase() : null;
 }
 
+/** @param {string} path */
 function go(path, replace = false) {
   if (location.pathname === path) return;
   if (replace) history.replaceState({}, '', path);
@@ -81,6 +89,7 @@ const conn = new Connection({
       return;
     }
     if (state.screen === 'room' && state.session && state.session.room === state.code) {
+      /** @type {Extract<import("./protocol.generated.js").ClientMsg,{type:"join"}>} */
       const msg = {
         type: 'join',
         room: state.session.room,
@@ -104,6 +113,7 @@ const conn = new Connection({
 });
 
 /** 同一账号在另一个标签页打开了这个房间：本连接被顶替（关闭码 4001），退出房间且不自动重连。 */
+/** @param {number} code */
 function handleKicked(code) {
   if(code===4002)account.clearStaleUser();
   account.clearPinChange();

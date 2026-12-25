@@ -43,3 +43,30 @@ const bad: bigint = room.now_ms;
 // @ts-expect-error invalid enum value.
 const badPhase: GomokuPhase = "won";
 void phase; void badStroke; void bad; void badPhase;
+
+// Controller contracts use the same generated DTOs as the socket transport.
+import type { AppState, AccountApi, LobbyMessage, MessageOf } from "../web/js/controller-types.js";
+import type { createRoomController } from "../web/js/room-controller.js";
+import type { createLobbyController } from "../web/js/lobby-controller.js";
+declare const appState: AppState;
+declare const account: AccountApi;
+declare const roomController: ReturnType<typeof createRoomController>;
+declare const lobbyController: ReturnType<typeof createLobbyController>;
+declare const loggedIn: MessageOf<'logged_in'>;
+declare const snapshot: MessageOf<'room_state'>;
+declare const list: LobbyMessage;
+account.handleLoggedIn(loggedIn);
+roomController.handleRoomState(snapshot);
+lobbyController.handleMessage(list);
+// @ts-expect-error a room snapshot is not a login response.
+account.handleLoggedIn(snapshot);
+// @ts-expect-error an account response must not be routed to room-state handling.
+roomController.handleRoomState(loggedIn);
+// @ts-expect-error lobby receives only public list response variants.
+lobbyController.handleMessage(snapshot);
+// @ts-expect-error even queued messages must match the generated wire shape.
+appState.pending = {type:'ready',ready:'yes'};
+// @ts-expect-error the room view exposes now_ms, not a camel-case approximation.
+appState.view?.nowMs;
+// @ts-expect-error PIN input must not be part of persisted account state.
+appState.user?.pin;

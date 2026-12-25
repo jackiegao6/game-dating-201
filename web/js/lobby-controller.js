@@ -1,14 +1,19 @@
+// @ts-check
 import { MAX_NAME_LEN, ROOM_CODE_LEN, DRAW_GUESS_DRAW_MS } from './protocol.generated.js';
 import { saveName } from './storage.js';
 import { esc, gameTitle } from './view-utils.js';
 import { matchesListHtml, leaderboardHtml, playerPanelHtml, roomsListHtml } from './lobby-views.js';
+import { findElement, requireElement } from './dom-types.js';
+import { isGameKind } from './wire-contract.js';
 
 // 大厅与加入页控制器：房间入口、列表请求、公开档案与事件绑定。
+/** @param {import("./controller-types.js").LobbyDeps} deps */
 export function createLobbyController({state, app, conn, account, sendOrQueue, render, clearGame, leaveToHomeLocal, go}) {
   const {displayName, userBarHtml, bindUserBar, ensureLogin, syncUserPoints} = account;
 
+  /** @param {import("./protocol.generated.js").GameKind} game */
   function createRoom(game) {
-    const input = document.getElementById('name-input');
+    const input = findElement('name-input',HTMLInputElement);
     const name = (input?.value || '').trim();
     if (!name) {
       state.homeError = '先起个昵称吧';
@@ -23,14 +28,15 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     const time =
       game === 'gomoku'
         ? {
-            total_secs: Number(document.getElementById('home-total')?.value ?? 600),
-            move_secs: Number(document.getElementById('home-move')?.value ?? 30),
+            total_secs: Number(findElement('home-total',HTMLSelectElement)?.value ?? 600),
+            move_secs: Number(findElement('home-move',HTMLSelectElement)?.value ?? 30),
           }
         : null;
-    const password = (document.getElementById('home-password')?.value || '').trim();
-    const waitReady = document.getElementById('home-wait-ready')?.checked === true;
+    const password = (findElement('home-password',HTMLInputElement)?.value || '').trim();
+    const waitReady = findElement('home-wait-ready',HTMLInputElement)?.checked === true;
     ensureLogin(name, (user) => {
-      const msg = { type: 'create', game, name, user_token: user.token, wait_ready: waitReady };
+      /** @type {Extract<import('./protocol.generated.js').ClientMsg,{type:'create'}>} */
+    const msg = { type: 'create', game, name, user_token: user.token, wait_ready: waitReady };
       if (time) msg.time = time;
       if (password) msg.password = password;
       sendOrQueue(msg);
@@ -38,8 +44,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   function joinByCode() {
-    const nameInput = document.getElementById('name-input');
-    const codeInput = document.getElementById('code-input');
+    const nameInput = findElement('name-input',HTMLInputElement);
+    const codeInput = findElement('code-input',HTMLInputElement);
     const name = (nameInput?.value || '').trim();
     const code = (codeInput?.value || '').trim().toUpperCase();
     if (!name) {
@@ -60,6 +66,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   /** 统一的加入入口：从首页房间码 / 公开列表 / 加入页进来都走这里。 */
+  /** @param {string} code @param {string} password @param {string} nameFromInput */
   function joinRoomByCode(code, password, nameFromInput) {
     const name = (nameFromInput || '').trim();
     if (!name) {
@@ -79,7 +86,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     go('/r/' + code);
     render();
     ensureLogin(name, (user) => {
-      const msg = { type: 'join', room: code, name, token: null, user_token: user.token };
+      /** @type {Extract<import('./protocol.generated.js').ClientMsg,{type:'join'}>} */
+    const msg = { type: 'join', room: code, name, token: null, user_token: user.token };
       if (password && password.trim()) msg.password = password.trim();
       sendOrQueue(msg);
     });
@@ -87,7 +95,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
 
   /** 快速加入：让服务端挑一个可加入的公开房间。 */
   function quickJoin() {
-    const name = (document.getElementById('name-input')?.value || '').trim();
+    const name = (findElement('name-input',HTMLInputElement)?.value || '').trim();
     if (!name) {
       state.homeError = '先起个昵称吧';
       render();
@@ -131,6 +139,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     }
   }
 
+  /** @param {string} nickname @param {import("./controller-types.js").GameFilter|null} game @param {number} page */
   function requestPlayerMatches(nickname, game=null, page=0) {
     if (conn.isOpen) {
       conn.send({ type: 'list_player_matches', nickname, game:game||null, page });
@@ -140,10 +149,13 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   /** 公开个人档案：原生对话框保持键盘焦点及独立滚动。 */
+  /** @type {HTMLElement|null} */
   let profileReturnFocus = null;
+  /** @type {WeakMap<HTMLElement,string>} */
+  const roomMarkup = new WeakMap();
   function closePlayerPanel() {
     state.playerPanel=null;
-    const dialog=document.getElementById('player-panel');
+    const dialog=findElement('player-panel',HTMLDialogElement);
     if(dialog?.open) dialog.close();
     dialog?.remove();
     if(profileReturnFocus?.isConnected) profileReturnFocus.focus({preventScroll:true});
@@ -154,7 +166,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   function renderPlayerPanel() {
     const slot=document.getElementById('player-panel-slot');
     if(!slot||!state.playerPanel) return;
-    let dialog=document.getElementById('player-panel');
+    let dialog=findElement('player-panel',HTMLDialogElement);
     if(!dialog) {
       dialog=document.createElement('dialog');
       dialog.id='player-panel';
@@ -164,7 +176,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
       slot.append(dialog);
     }
     const scroll=dialog.querySelector('.profile-scroll')?.scrollTop||0;
-    const focused=dialog.contains(document.activeElement)?document.activeElement.id:'';
+    const active = document.activeElement;
+    const focused=active && dialog.contains(active)?active.id:'';
     dialog.innerHTML=playerPanelHtml(state.playerPanel, state.user?.nickname);
     if(!dialog.open) dialog.showModal();
     const scrollBox=dialog.querySelector('.profile-scroll');
@@ -172,14 +185,16 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     if(focused) (document.getElementById(focused)||document.getElementById('player-panel-close'))?.focus({preventScroll:true});
   }
 
+  /** @param {string} nickname @param {HTMLElement|null} trigger */
   function openPlayer(nickname, trigger) {
     if (!nickname || state.screen!=='home') return;
-    if (!state.playerPanel) profileReturnFocus=trigger||document.activeElement;
+    if (!state.playerPanel) profileReturnFocus=trigger||(document.activeElement instanceof HTMLElement ? document.activeElement : null);
     state.playerPanel = {nickname,game:'',page:0,loading:true,matches:null,profile:null,results:[],hasMore:false,error:''};
     renderPlayerPanel();
     requestPlayerMatches(nickname,'',0);
   }
 
+  /** @param {import("./controller-types.js").GameFilter} game @param {number} page */
   function changeProfilePage(game,page) {
     const p=state.playerPanel;
     if(!p) return;
@@ -198,19 +213,21 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     if (!box) return;
     const rooms = visibleRooms();
     const markup = roomsListHtml(rooms, state.roomList === null, state.roomFilter);
-    if (box.roomMarkup !== markup) {
-      const drafts = new Map([...box.querySelectorAll('[data-pw]')].map(el => [el.dataset.pw, el.value]));
-      const active = document.activeElement;
-      const focusKey = box.contains(active) ? active?.dataset?.pw : null;
-      const selection = focusKey ? [active.selectionStart, active.selectionEnd] : null;
+    if (roomMarkup.get(box) !== markup) {
+      const passwordInputs = () => [...box.querySelectorAll('input')].filter(el => el.hasAttribute('data-pw'));
+      const drafts = new Map(passwordInputs().map(el => [el.dataset.pw, el.value]));
+      const active = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
+      const focusKey = active && box.contains(active) ? active.dataset.pw : null;
+      const selection = focusKey && active ? [active.selectionStart, active.selectionEnd] : null;
       const scroll = box.scrollTop;
       box.innerHTML = markup;
-      box.roomMarkup = markup;
-      for (const el of box.querySelectorAll('[data-pw]')) {
-        if (drafts.has(el.dataset.pw)) el.value = drafts.get(el.dataset.pw);
+      roomMarkup.set(box,markup);
+      for (const el of passwordInputs()) {
+        const draft = drafts.get(el.dataset.pw);
+        if (draft !== undefined) el.value = draft;
         if (focusKey === el.dataset.pw) {
           el.focus({ preventScroll: true });
-          if (selection) el.setSelectionRange(...selection);
+          if (selection) el.setSelectionRange(selection[0],selection[1]);
         }
       }
       box.scrollTop = scroll;
@@ -339,52 +356,59 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
         <div class="home-foot">规则由服务端判定 · 掉线自动重连回原座位 · 无需密码，昵称自动记住</div>
       </div>`;
 
-    app.querySelectorAll('[data-create]').forEach((btn) => btn.addEventListener('click', () => createRoom(btn.dataset.create)));
-    document.getElementById('join-btn').addEventListener('click', joinByCode);
-    document.getElementById('code-input').addEventListener('keydown', (e) => {
+    app.querySelectorAll('button[data-create]').forEach(btn => {
+      if (!(btn instanceof HTMLButtonElement)) return;
+      btn.addEventListener('click', () => { const game=btn.dataset.create; if (isGameKind(game)) createRoom(game); });
+    });
+    requireElement('join-btn',HTMLElement).addEventListener('click', joinByCode);
+    requireElement('code-input',HTMLInputElement).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') joinByCode();
     });
-    document.getElementById('name-input').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') document.getElementById('code-input')?.focus();
+    requireElement('name-input',HTMLInputElement).addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') findElement('code-input',HTMLInputElement)?.focus();
     });
-    document.getElementById('quick-join').addEventListener('click', quickJoin);
-    document.getElementById('matches-refresh').addEventListener('click', () => {
+    requireElement('quick-join',HTMLElement).addEventListener('click', quickJoin);
+    requireElement('matches-refresh',HTMLElement).addEventListener('click', () => {
       state.matches = null;
       const box = document.getElementById('matches-list');
       if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
       requestMatches();
     });
-    document.getElementById('leaderboard-refresh').addEventListener('click', () => {
+    requireElement('leaderboard-refresh',HTMLElement).addEventListener('click', () => {
       state.leaderboard = null;
       const box = document.getElementById('leaderboard-list');
       if (box) box.innerHTML = '<div class="muted rooms-empty">加载中…</div>';
       requestLeaderboard();
     });
     bindUserBar();
-    document.getElementById('rooms-refresh').addEventListener('click', () => {
+    requireElement('rooms-refresh',HTMLElement).addEventListener('click', () => {
       requestRoomList();
     });
-    document.getElementById('room-filter').addEventListener('change', (e) => {
-      state.roomFilter = e.target.value;
+    const roomFilter = requireElement('room-filter',HTMLSelectElement);
+    roomFilter.addEventListener('change', () => {
+      const game=roomFilter.value;
+      if (game !== '' && !isGameKind(game)) return;
+      state.roomFilter = game;
       state.roomList = null;
       renderRoomList();
       requestRoomList();
     });
     renderRoomList();
     // 公开房间列表：点击行内「加入」（有锁的房间读同行密码框）
-    const listBox = document.getElementById('rooms-list');
+    const listBox = requireElement('rooms-list',HTMLElement);
     listBox.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-join-room]');
-      if (!btn) return;
+      const btn = e.target instanceof Element ? e.target.closest('[data-join-room]') : null;
+      if (!(btn instanceof HTMLButtonElement) || !btn.dataset.joinRoom) return;
       const room = btn.dataset.joinRoom;
       const row = btn.closest('.room-row');
-      const pw = row?.querySelector('[data-pw]')?.value || '';
-      const name = (document.getElementById('name-input')?.value || '').trim();
+      const pwInput = row?.querySelector('[data-pw]');
+      const pw = pwInput instanceof HTMLInputElement ? pwInput.value : '';
+      const name = (findElement('name-input',HTMLInputElement)?.value || '').trim();
       if (!name) {
         state.homeError = '先起个昵称吧';
         const err = document.getElementById('home-err');
         if (err) err.textContent = state.homeError;
-        document.getElementById('name-input')?.focus();
+        findElement('name-input',HTMLInputElement)?.focus();
         return;
       }
       state.joinFrom = 'home';
@@ -392,10 +416,10 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     });
     listBox.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
-      const pwInput = e.target.closest('[data-pw]');
+      const pwInput = e.target instanceof Element ? e.target.closest('[data-pw]') : null;
       if (!pwInput) return;
-      const row = pwInput.closest('.room-row');
-      row?.querySelector('[data-join-room]')?.click();
+      const btn = pwInput.closest('.room-row')?.querySelector('[data-join-room]');
+      if (btn instanceof HTMLButtonElement) btn.click();
     });
 
     requestRoomList();
@@ -430,31 +454,32 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
       </div>`;
 
     const go2 = () => {
-      const name = (document.getElementById('join-name')?.value || '').trim();
+      const name = (findElement('join-name',HTMLInputElement)?.value || '').trim();
       if (!name) {
         state.joinError = '先起个昵称吧';
         render();
         return;
       }
-      const password = (document.getElementById('join-password')?.value || '').trim();
+      const password = (findElement('join-password',HTMLInputElement)?.value || '').trim();
       state.joinFrom = 'join';
       joinRoomByCode(state.code, password, name);
     };
-    document.getElementById('join-go').addEventListener('click', go2);
-    document.getElementById('join-name').addEventListener('keydown', (e) => {
+    requireElement('join-go',HTMLElement).addEventListener('click', go2);
+    requireElement('join-name',HTMLInputElement).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') go2();
     });
-    document.getElementById('join-password').addEventListener('keydown', (e) => {
+    requireElement('join-password',HTMLInputElement).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') go2();
     });
-    document.getElementById('back-home').addEventListener('click', (e) => {
+    requireElement('back-home',HTMLElement).addEventListener('click', (e) => {
       e.preventDefault();
       leaveToHomeLocal('');
     });
     bindUserBar();
-    document.getElementById('join-name').focus();
+    requireElement('join-name',HTMLInputElement).focus();
   }
 
+  /** @param {import("./controller-types.js").LobbyMessage} msg */
   function handleMessage(msg) {
     switch (msg.type) {
       case 'match_list': {
@@ -498,6 +523,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
 
+  /** @param {string} code @param {string} message */
   function handleProfileError(code, message) {
     if (code === 'store_error' && state.screen === 'home' && state.playerPanel?.loading) {
       state.playerPanel.loading=false;
@@ -513,6 +539,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     profileReturnFocus = null;
   }
 
+  /** @param {string} st */
   function connectionChanged(st) {
     if (state.screen === 'home' && st !== 'open') {
       const live = document.getElementById('rooms-live-status');
@@ -523,8 +550,9 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   function bindProfileActions() {
     // 首页：点击玩家昵称（积分榜 / 最近战绩 / 个人面板内）查看其最近战绩；关闭面板
     app.addEventListener('click', (e) => {
+      if (!(e.target instanceof Element)) return;
       const pl = e.target.closest('.player-link');
-      if (pl && pl.dataset.player) {
+      if (pl instanceof HTMLElement && pl.dataset.player) {
         openPlayer(pl.dataset.player, pl);
         return;
       }
@@ -532,7 +560,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
       const filter=e.target.closest('button[data-profile-game]');
       const p=state.playerPanel;
       if(!p)return;
-      if(filter) { changeProfilePage(filter.dataset.profileGame,0); return; }
+      if(filter instanceof HTMLElement) { const game=filter.dataset.profileGame; if (game === '' || isGameKind(game)) changeProfilePage(game,0); return; }
       if(e.target.closest('#profile-prev') && p.page>0 && !p.loading) changeProfilePage(p.game,p.page-1);
       if(e.target.closest('#profile-next') && p.hasMore && !p.loading) changeProfilePage(p.game,p.page+1);
       if(e.target.closest('#profile-refresh')) changeProfilePage(p.game,p.page);

@@ -681,6 +681,15 @@ async function testRoomsUi() {
   await setInput(finder, '#name-input', '发现者');
   await finder.wait(`!!document.querySelector('.room-row[data-room="${roomPub}"]')`, '列表出现公开房');
   await finder.wait(`!!document.querySelector('.room-row[data-room="${roomLock}"]')`, '列表出现带锁房');
+  await setSelect(finder,'#room-filter','draw_guess');
+  await finder.wait(`!document.querySelector('.room-row[data-room="${roomPub}"]') && !!document.querySelector('.room-row[data-room="${roomLock}"]')`, '选择游戏筛选');
+  await setSelect(finder,'#room-filter','');
+  await finder.wait(`!!document.querySelector('.room-row[data-room="${roomPub}"]') && !!document.querySelector('.room-row[data-room="${roomLock}"]')`, '恢复全部游戏');
+  const pwSelector = `.room-row[data-room="${roomLock}"] [data-pw]`;
+  await setInput(finder,pwSelector,'draft123');
+  await finder.eval(`document.querySelector(${JSON.stringify(pwSelector)}).focus(); document.querySelector('#rooms-refresh').click()`);
+  await sleep(300);
+  ok(await finder.eval(`document.querySelector(${JSON.stringify(pwSelector)}).value==='draft123' && document.activeElement===document.querySelector(${JSON.stringify(pwSelector)})`),'大厅刷新保留密码草稿和焦点');
   ok(
     (await finder.eval(`!!document.querySelector('.room-row[data-room="${roomPub}"] .lock-tag')`)) === false,
     '公开房没有锁标记'
@@ -1697,7 +1706,7 @@ async function testSeatCards() {
     ok(await host.eval(`(async()=>{
       const {buildPlayersHtml}=await import('/js/room-views.js');
       const players=[{id:'a',name:'Alpha',points:10,online:true,ready:true,is_host:true},{id:'b',name:'Beta',points:20,online:true}];
-      const render=(game_kind,game)=>{const el=document.createElement('div');el.innerHTML=buildPlayersHtml({players,you:'a',game_kind,game});return [...el.querySelectorAll('.seat-card')].map(x=>x.textContent)};
+      const render=(game_kind,game)=>{const el=document.createElement('div');el.innerHTML=buildPlayersHtml({players,you:'a',game_kind,game:{...game,kind:game_kind}});return [...el.querySelectorAll('.seat-card')].map(x=>x.textContent)};
       const g=render('gomoku',{phase:'playing',black:'a',white:'b',turn:2});
       const d=render('draw_guess',{phase:'drawing',drawer:'b',guessed:['a']});
       const u=render('undercover',{phase:'voting',participants:['a','b'],alive:['a','b'],blind_vote:true,votes:[{voter:'a'},{voter:'b'}]});
@@ -1976,6 +1985,15 @@ async function testAccountPinUi(){
 }
 
 try {
+  if(process.env.UI_TYPES_ONLY==='1'){
+    await testRoomsUi();
+    await testAccountPinUi();
+    await testSwitchGameUi();
+    await testSeatCards();
+    await testTankRulesUi();
+    await testUserPointsUi();
+    console.log('Typed controller flow checks passed: '+passed);process.exit(0);
+  }
   if(process.env.UI_CONTROLLERS_ONLY==='1'){
     await testRoomsUi();
     await testAccountPinUi();

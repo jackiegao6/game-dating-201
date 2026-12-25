@@ -1,3 +1,4 @@
+// @ts-check
 // Runtime guard generated from the same Rust/Serde contract as the editor types.
 // Never print raw message values: some variants carry login and reconnect tokens.
 import { WIRE_SCHEMA } from './protocol.generated.js';
@@ -79,3 +80,7 @@ export function isServerMessage(value) { return validateServerMessage(value)===n
 // Production receives use a lightweight envelope check so older/newer backends
 // and high-rate tank frames remain compatible. Full validation runs in smoke.
 export function isMessageEnvelope(value) { return isObject(value)&&typeof value.type==='string'; }
+
+/** Validate select/data-attribute values against the Rust-derived enum.
+ * @param {unknown} value @returns {value is import('./protocol.generated.js').GameKind} */
+export function isGameKind(value) { return validateWire('GameKind',value)===null; }

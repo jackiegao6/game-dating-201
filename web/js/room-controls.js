@@ -1,7 +1,9 @@
+// @ts-check
 // 房间准备、切换游戏和设置同步。UI 输入、服务器快照和连接状态显式传入。
 import { esc, gameTitle } from './view-utils.js';
 import { gameFieldsHtml } from './room-settings.js';
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView} v @param {string} status */
 export function renderReadiness(shell, v, status) {
   const r = v.readiness;
   shell.readyStrip.hidden = !r?.open;
@@ -30,6 +32,7 @@ export function renderReadiness(shell, v, status) {
   }).join('');
 }
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView|null} v @param {string} status */
 export function updateSwitchButton(shell, v, status) {
   const selected = v?.switch_games?.find(x => x.game_kind === shell.switchSelect.value);
   const count = v?.players?.length || 0;
@@ -41,6 +44,7 @@ export function updateSwitchButton(shell, v, status) {
         : '切换后按新游戏规则重新准备，不会移除任何玩家。';
 }
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView} v @param {string} status */
 function renderSwitchGame(shell, v, status) {
   const choices = v.switch_games || [];
   shell.switchForm.hidden = choices.length === 0;
@@ -62,6 +66,7 @@ function renderSwitchGame(shell, v, status) {
   updateSwitchButton(shell, v, status);
 }
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView|null} v @param {string} status */
 export function updateManagementButtons(shell, v, status) {
   const enabled = status === 'open' && !!v?.can_manage_room;
   const transfer = v?.players.find(p => p.id === shell.manageTransfer.value);
@@ -69,10 +74,11 @@ export function updateManagementButtons(shell, v, status) {
   shell.manageGate.disabled = !enabled;
   shell.manageTransfer.disabled = !enabled || shell.manageTransfer.options.length < 2;
   shell.manageRemove.disabled = !enabled || shell.manageRemove.options.length < 2;
-  shell.manageTransferButton.disabled = !enabled || !transfer?.online || transfer.id === v.host;
-  shell.manageRemoveButton.disabled = !enabled || !remove || remove.online || remove.id === v.host;
+  shell.manageTransferButton.disabled = !enabled || !transfer?.online || transfer.id === v?.host;
+  shell.manageRemoveButton.disabled = !enabled || !remove || remove.online || remove.id === v?.host;
 }
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView} v @param {string} status */
 function renderManagement(shell, v, status) {
   shell.manageRoom.hidden = !v.can_manage_room;
   shell.manageGate.checked = !!v.readiness?.enforced;
@@ -84,6 +90,7 @@ function renderManagement(shell, v, status) {
   const key = v.host + ':' + JSON.stringify(v.players.map(p => [p.id, p.name, p.online]));
   if (key !== shell.manageKey) {
     shell.manageKey = key;
+    /** @param {HTMLSelectElement} el @param {import("./protocol.generated.js").PlayerView[]} players @param {string} empty */
     const options = (el, players, empty) => {
       const selected = el.value;
       el.innerHTML = '<option value="">' + esc(players.length ? '请选择玩家' : empty) + '</option>' +
@@ -97,9 +104,10 @@ function renderManagement(shell, v, status) {
   updateManagementButtons(shell, v, status);
 }
 
+/** @param {import("./controller-types.js").RoomShell} shell @param {import("./protocol.generated.js").RoomView} v @param {string} status */
 export function renderSettings(shell, v, status) {
   const editable = !!v.can_manage_room && status === 'open';
-  const phase = shell.room.dataset.phase;
+  const phase = shell.room.dataset.phase ?? '';
   const playing = !['waiting','lobby','finished','draw'].includes(phase);
   if (playing && shell.settingsPhase && shell.settingsPhase !== 'playing' && shell.settingsDialog.open) shell.settingsDialog.close();
   shell.settingsPhase = playing ? 'playing' : 'idle';
@@ -110,16 +118,17 @@ export function renderSettings(shell, v, status) {
   shell.settingsGameName.textContent = gameTitle(v.game_kind) + '规则';
   const html = gameFieldsHtml(v, editable);
   if (html !== shell.gameSettingsKey) {
-    const focus = shell.settingsGameFields.contains(document.activeElement) ? document.activeElement.id : '';
+    const active = document.activeElement;
+    const focus = active && shell.settingsGameFields.contains(active) ? active.id : '';
     shell.gameSettingsKey = html;
     shell.settingsGameFields.innerHTML = html;
     if (focus && shell.settingsDialog.open) {
-      (document.getElementById(focus) || document.getElementById('settings-close')).focus({preventScroll:true});
+      (document.getElementById(focus) || document.getElementById('settings-close'))?.focus({preventScroll:true});
     }
   }
   const max = v.host_grace_max_secs;
   const current = v.host_grace_secs;
-  const hasGrace = Number.isInteger(max) && Number.isInteger(current);
+  const hasGrace = typeof max==='number' && typeof current==='number' && Number.isInteger(max) && Number.isInteger(current);
   shell.settingsGraceRow.hidden = !hasGrace;
   shell.settingsGraceHint.textContent = hasGrace ? '设为 ' + current + ' 秒；座位保留时间独立由服务端决定。主动离开仍立即移交。' : '当前服务端版本暂不支持调整移交时间。';
   if (hasGrace) {

@@ -1,9 +1,11 @@
+// @ts-check
 import { MAX_CHAT_LEN } from './protocol.generated.js';
 import { saveSession, lastName } from './storage.js';
 import { gameTitle } from './view-utils.js';
 import { buildPlayersHtml, chatMode, updateLog } from './room-views.js';
 import { renderReadiness, renderSettings, updateSwitchButton, updateManagementButtons } from './room-controls.js';
 import { gameFields, gameRuleAction } from './room-settings.js';
+import { requireElement } from './dom-types.js';
 import { createGomoku } from './games/gomoku.js';
 import { createDrawGuess } from './games/draw_guess.js';
 import { createTank } from './games/tank.js';
@@ -11,9 +13,11 @@ import { createUndercover } from './games/undercover.js';
 
 // 房间控制器：会话进入/离开、快照、游戏挂载、房间 UI 与实时帧。
 // 只依赖传入的连接、渲染器及账号方法；协议与游戏实现不变。
+/** @param {import("./controller-types.js").RoomDeps} deps */
 export function createRoomController({state, app, conn, ctx, account, sendOrQueue, render, go, toast, resetProfile}) {
   const {adoptUser, syncUserPoints} = account;
 
+  /** @param {import("./protocol.generated.js").GameKind} kind @param {HTMLElement} stage @param {import("./game-context.js").GameContext} ctx @returns {import("./controller-types.js").GameController} */
   function createGame(kind, stage, ctx) {
     if (kind === 'gomoku') return createGomoku(stage, ctx);
     if (kind === 'draw_guess') return createDrawGuess(stage, ctx);
@@ -31,6 +35,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     'no_room',
   ]);
 
+  /** @param {string} message */
   function failJoin(message) {
     clearGame();
     if (state.joinFrom === 'join' && state.code) {
@@ -79,7 +84,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
 
   function buildRoomShell() {
     app.innerHTML = `
-      <div class="room">
+      <div class="room" id="room-shell">
         <div class="topbar">
           <div class="title"><span class="room-title-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><rect x="4" y="4" width="20" height="20" rx="5" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="9" r="1.7" fill="currentColor"/><circle cx="19" cy="19" r="1.7" fill="currentColor"/><circle cx="14" cy="14" r="1.7" fill="currentColor"/></svg></span><span id="game-title">房间</span></div>
           <div class="roomcode"><span id="room-code">------</span><button id="copy-btn" class="btn small ghost" type="button">复制链接</button></div>
@@ -137,56 +142,57 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
             <div class="log" id="log" role="region" aria-label="&#x623F;&#x95F4;&#x804A;&#x5929;&#x4E0E;&#x5BF9;&#x5C40;&#x8BB0;&#x5F55;"></div>
             <form class="input-row" id="chat-form" autocomplete="off">
               <input id="chat-input" class="input" maxlength="${MAX_CHAT_LEN}" placeholder="说点什么…">
-              <button class="btn primary" type="submit">发送</button>
+              <button id="chat-send" class="btn primary" type="submit">发送</button>
             </form>
           </aside>
         </div>
       </div>`;
 
+    /** @type {import("./controller-types.js").RoomShell} */
     const shell = {
-      title: document.getElementById('game-title'),
-      code: document.getElementById('room-code'),
-      copy: document.getElementById('copy-btn'),
-      badge: document.getElementById('conn-badge'),
-      points: document.getElementById('points-chip'),
-      leave: document.getElementById('leave-btn'),
-      stage: document.getElementById('stage'),
-      players: document.getElementById('players'),
-      playerCount: document.getElementById('room-player-count'),
-      room: app.querySelector('.room'),
-      readyStrip: document.getElementById('ready-strip'),
-      readySummary: document.getElementById('ready-summary'),
-      readyHint: document.getElementById('ready-hint'),
-      readyToggle: document.getElementById('ready-toggle'),
-      readyRoster: document.getElementById('ready-roster'),
-      switchForm: document.getElementById('switch-game-form'),
-      switchSelect: document.getElementById('switch-game'),
-      switchButton: document.getElementById('switch-game-btn'),
-      switchHint: document.getElementById('switch-game-hint'),
+      title: requireElement('game-title',HTMLElement),
+      code: requireElement('room-code',HTMLElement),
+      copy: requireElement('copy-btn',HTMLButtonElement),
+      badge: requireElement('conn-badge',HTMLElement),
+      points: requireElement('points-chip',HTMLElement),
+      leave: requireElement('leave-btn',HTMLButtonElement),
+      stage: requireElement('stage',HTMLElement),
+      players: requireElement('players',HTMLElement),
+      playerCount: requireElement('room-player-count',HTMLElement),
+      room: requireElement('room-shell',HTMLElement),
+      readyStrip: requireElement('ready-strip',HTMLElement),
+      readySummary: requireElement('ready-summary',HTMLElement),
+      readyHint: requireElement('ready-hint',HTMLElement),
+      readyToggle: requireElement('ready-toggle',HTMLButtonElement),
+      readyRoster: requireElement('ready-roster',HTMLElement),
+      switchForm: requireElement('switch-game-form',HTMLFormElement),
+      switchSelect: requireElement('switch-game',HTMLSelectElement),
+      switchButton: requireElement('switch-game-btn',HTMLButtonElement),
+      switchHint: requireElement('switch-game-hint',HTMLElement),
       switchKey: '',
-      settingsButton: document.getElementById('room-settings-btn'),
-      settingsDialog: document.getElementById('room-settings'),
-      settingsFeedback: document.getElementById('settings-feedback'),
-      settingsAccess: document.getElementById('settings-access'),
-      settingsGameName: document.getElementById('settings-game-name'),
-      settingsGameFields: document.getElementById('settings-game-fields'),
+      settingsButton: requireElement('room-settings-btn',HTMLButtonElement),
+      settingsDialog: requireElement('room-settings',HTMLDialogElement),
+      settingsFeedback: requireElement('settings-feedback',HTMLElement),
+      settingsAccess: requireElement('settings-access',HTMLElement),
+      settingsGameName: requireElement('settings-game-name',HTMLElement),
+      settingsGameFields: requireElement('settings-game-fields',HTMLElement),
       gameSettingsKey: '',
-      settingsGraceRow: document.getElementById('settings-grace-row'),
-      settingsGrace: document.getElementById('settings-grace'),
-      settingsGraceHint: document.getElementById('settings-grace-hint'),
+      settingsGraceRow: requireElement('settings-grace-row',HTMLElement),
+      settingsGrace: requireElement('settings-grace',HTMLSelectElement),
+      settingsGraceHint: requireElement('settings-grace-hint',HTMLElement),
       graceKey: '',
       settingsPhase: '',
-      manageRoom: document.getElementById('manage-room'),
-      manageGate: document.getElementById('manage-ready-gate'),
-      manageTransfer: document.getElementById('manage-transfer'),
-      manageTransferButton: document.getElementById('manage-transfer-btn'),
-      manageRemove: document.getElementById('manage-remove'),
-      manageRemoveButton: document.getElementById('manage-remove-btn'),
+      manageRoom: requireElement('manage-room',HTMLElement),
+      manageGate: requireElement('manage-ready-gate',HTMLInputElement),
+      manageTransfer: requireElement('manage-transfer',HTMLSelectElement),
+      manageTransferButton: requireElement('manage-transfer-btn',HTMLButtonElement),
+      manageRemove: requireElement('manage-remove',HTMLSelectElement),
+      manageRemoveButton: requireElement('manage-remove-btn',HTMLButtonElement),
       manageKey: '',
-      log: document.getElementById('log'),
-      form: document.getElementById('chat-form'),
-      input: document.getElementById('chat-input'),
-      send: document.querySelector('#chat-form button'),
+      log: requireElement('log',HTMLElement),
+      form: requireElement('chat-form',HTMLFormElement),
+      input: requireElement('chat-input',HTMLInputElement),
+      send: requireElement('chat-send',HTMLButtonElement),
       logKey: '',
     };
     state.roomShell = shell;
@@ -214,8 +220,8 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       }
     });
     const closeSettings = () => { if (shell.settingsDialog.open) shell.settingsDialog.close(); };
-    document.getElementById('settings-close').addEventListener('click', closeSettings);
-    document.getElementById('settings-done').addEventListener('click', closeSettings);
+    requireElement('settings-close',HTMLButtonElement).addEventListener('click', closeSettings);
+    requireElement('settings-done',HTMLButtonElement).addEventListener('click', closeSettings);
     shell.settingsDialog.addEventListener('close', () => {
       shell.settingsFeedback.textContent = '';
       shell.settingsButton.focus();
@@ -227,12 +233,13 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     });
     shell.settingsGameFields.addEventListener('change', e => {
       const v = state.view;
-      if (!v?.can_manage_room || state.status !== 'open') return;
-      const action = gameRuleAction(v,e.target.id,e.target.value);
+      const target=e.target;
+      if (!v?.can_manage_room || state.status !== 'open' || !(target instanceof HTMLSelectElement)) return;
+      const action = gameRuleAction(v,target.id,target.value);
       if (action) {
         ctx.send({type:'action',action});
-        const current = gameFields(v).find(f => f.id === e.target.id);
-        if (current) e.target.value = String(current.value);
+        const current = gameFields(v).find(f => f.id === target.id);
+        if (current) target.value = String(current.value);
       }
     });
     shell.switchSelect.addEventListener('change', () => updateSwitchButton(shell, state.view, state.status));
@@ -241,8 +248,8 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       const v = state.view;
       const game = shell.switchSelect.value;
       const option = v?.switch_games?.find(x => x.game_kind === game);
-      if (!option || v.players.length > option.max_players || shell.switchButton.disabled) return;
-      ctx.send({ type: 'switch_game', from: v.game_kind, game });
+      if (!v || !option || v.players.length > option.max_players || shell.switchButton.disabled) return;
+      ctx.send({ type: 'switch_game', from: v.game_kind, game: option.game_kind });
     });
     shell.manageGate.addEventListener('change', () => {
       if (state.view?.can_manage_room) ctx.send({ type:'set_ready_gate', wait_ready:shell.manageGate.checked });
@@ -268,9 +275,11 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       shell.input.value = '';
     });
     updateConnBadge();
+    return shell;
   }
 
   /** 顶栏积分组件：显示当前用户的累计积分（随房间快照更新）。 */
+  /** @param {import("./protocol.generated.js").RoomView|null} v */
   function updatePointsBadge(v) {
     const el = state.roomShell?.points;
     if (!el) return;
@@ -303,8 +312,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   }
 
   function renderRoom() {
-    if (!state.roomShell) buildRoomShell();
-    const shell = state.roomShell;
+    const shell = state.roomShell || buildRoomShell();
     const v = state.view;
     if (!v) {
       shell.stage.innerHTML = `<div class="waiting-panel"><div class="spinner"></div><div>正在连接房间…</div></div>`;
@@ -332,7 +340,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     shell.send.disabled = !mode.enabled;
     shell.input.placeholder = mode.placeholder;
 
-    if (state.gameKey !== v.game_kind) {
+    if (state.gameKey !== v.game_kind || !state.game) {
       if (state.game) {
         shell.input.value = '';
         toast('房主已切换为' + gameTitle(v.game_kind));
@@ -344,12 +352,14 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     state.game.update(v.game, v);
     if (v.readiness?.enforced && v.readiness.open) {
       for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start]')) {
+        if (!(btn instanceof HTMLButtonElement)) continue;
         btn.disabled = !v.readiness.all_ready;
         btn.title = btn.disabled ? '等全员在线并准备' : '';
       }
     }
   }
 
+  /** @param {string} code */
   function enterRoomPath(code) {
     state.code = code;
     state.homeError = '';
@@ -360,6 +370,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       state.screen = 'room';
       clearGame();
       render();
+      /** @type {Extract<import('./protocol.generated.js').ClientMsg,{type:'join'}>} */
       const msg = { type: 'join', room: code, name: s.name || lastName() || '玩家', token: s.token };
       if (state.user?.token) msg.user_token = state.user.token;
       sendOrQueue(msg);
@@ -370,6 +381,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     }
   }
 
+  /** @param {import("./controller-types.js").MessageOf<"welcome">} msg */
   function handleWelcome(msg) {
     // 服务端在 welcome 里回传座位绑定的用户资料与凭证（浏览器缓存里还没有用户时也能记住）
     if (msg.user && msg.user_token) adoptUser(msg.user, msg.user_token);
@@ -386,6 +398,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     if (!state.roomShell) render();
   }
 
+  /** @param {import("./controller-types.js").MessageOf<"room_state">} msg */
   function handleRoomState(msg) {
     const v = msg.state;
     state.view = v;
@@ -401,6 +414,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     render();
   }
 
+  /** @param {string} code @param {string} message */
   function handleError(code, message) {
     if (FATAL_ERRORS.has(code)) {
       // 加入 / 重连阶段失败：清掉失效会话，回到对应入口并展示原因
@@ -431,9 +445,11 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell, state.view, state.status);
       if (state.roomShell?.manageRoom && state.view) renderSettings(state.roomShell, state.view, state.status);
   }
+  /** @param {import("./protocol.generated.js").DrawEvent} event */
   function handleDraw(event) {
     if (state.game && state.game.onDraw) state.game.onDraw(event);
   }
+  /** @param {import("./protocol.generated.js").TankTick} tick */
   function handleTankTick(tick) {
     if (state.game && state.game.onTick) state.game.onTick(tick);
   }

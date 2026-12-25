@@ -1,10 +1,14 @@
+// @ts-check
 import { openLoginPin, openPinSettings, pinDialogMode, pinDialogError, closePinDialog } from "./account-pin.js";
 import { avatarHtml } from "./player-profile.js";
 import { loadUser, saveUser, lastName, saveName, saveSession } from './storage.js';
 import { esc } from './view-utils.js';
+import { findElement } from './dom-types.js';
 
 // 账号控制器：本地账号缓存、PIN 挑战、登录后的原操作及用户条。
 // 通过回调通知页面与房间，不直接导入其它控制器。
+/** @param {import("./controller-types.js").AccountDeps} deps
+ * @returns {import("./controller-types.js").AccountApi} */
 export function createAccountController({state, conn, sendOrQueue, render, renderHome, renderJoin, failJoin, toast}) {
   /** 昵称输入框的默认值：优先已记住的用户，其次上次输入的昵称。 */
   function displayName() {
@@ -33,7 +37,7 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
 
   function bindUserBar() {
     document.getElementById('account-login-btn')?.addEventListener('click',()=>{
-      const name=(document.getElementById('name-input')?.value||'').trim();
+      const name=(findElement('name-input',HTMLInputElement)?.value||'').trim();
       if(!name){toast('先输入昵称');document.getElementById('name-input')?.focus();return;}
       ensureLogin(name,()=>renderHome());
     });
@@ -63,6 +67,7 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
   }
 
   /** 用服务端返回的用户资料 + 凭证更新本地缓存（记住用户）。 */
+  /** @param {import("./protocol.generated.js").UserProfile|null|undefined} user @param {string|null|undefined} token */
   function adoptUser(user, token) {
     if (!user || !token) return;
     state.user = { id: user.id, nickname: user.nickname, points: Number(user.points) || 0, token, pinEnabled: user.pin_enabled };
@@ -71,8 +76,9 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
   }
 
   /** 房间快照里自己的积分变化时同步到本地记住的用户（返回首页/重连后立即是最新值）。 */
+  /** @param {number|null|undefined} points */
   function syncUserPoints(points) {
-    if (!state.user || !Number.isFinite(points)) return;
+    if (!state.user || typeof points !== 'number' || !Number.isFinite(points)) return;
     if (state.user.points === points) return;
     state.user.points = points;
     // A stale tab must not overwrite a new token written by another tab.
@@ -92,11 +98,13 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
     if(old&&loadUser()?.token===old)saveUser(null);
     state.user=null;
   }
+  /** @param {string} name @param {(user: import("./controller-types.js").RememberedUser)=>void} run */
   function ensureLogin(name, run) {
     const token=state.user&&sameNickname(state.user.nickname,name)?state.user.token:null;
     state.pendingAuth={name,run,token,waitingPin:false};
     sendOrQueue({type:'login',nickname:name,token});
   }
+  /** @param {string} message */
   function promptLoginPin(message){
     const p=state.pendingAuth;
     if(!p)return;
@@ -113,6 +121,7 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
     },message);
   }
 
+  /** @param {import("./controller-types.js").MessageOf<"logged_in">} msg */
   function handleLoggedIn(msg) {
     const pending = state.pendingAuth;
     if (pending && !sameNickname(msg.user.nickname,pending.name)) {
@@ -123,20 +132,23 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
     const prev = state.user;
     if(pinDialogMode()==='login')closePinDialog();
     adoptUser(msg.user, msg.token);
+    const user = state.user;
+    if (!user) return;
     state.pendingAuth = null;
     if (pending) {
       // 登录成功后继续之前的创建/加入操作（用最新凭证）
-      pending.run(state.user);
+      pending.run(user);
       return;
     }
     // 自动登录回来时若资料没变就不重绘，避免打断正在输入昵称
-    const changed = !prev || prev.nickname !== state.user.nickname || prev.points !== state.user.points || prev.pinEnabled !== state.user.pinEnabled;
+    const changed = !prev || prev.nickname !== user.nickname || prev.points !== user.points || prev.pinEnabled !== user.pinEnabled;
     if (changed) {
       if (state.screen === 'home') renderHome();
       else if (state.screen === 'join') renderJoin();
     }
   }
 
+  /** @param {import("./controller-types.js").MessageOf<"account_pin_changed">} msg */
   function handlePinChanged(msg) {
     if(state.pendingPinChange!==msg.user.id||state.user?.id!==msg.user.id)return;
     state.pendingPinChange=null;
@@ -146,6 +158,7 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
     toast(msg.user.pin_enabled?'账号 PIN 保护已保存，旧登录凭证已失效':'PIN 保护已关闭，旧登录凭证已失效');
   }
 
+  /** @param {string} code @param {string} message */
   function handleError(code, message) {
     if(code==='pin_required'){
       // A retained room seat does not authenticate a protected account.
@@ -183,6 +196,7 @@ export function createAccountController({state, conn, sendOrQueue, render, rende
     return false;
   }
 
+  /** @param {string} st */
   function connectionChanged(st) {
     if(st!=='open'&&pinDialogMode())pinDialogError('连接中断，请重新输入 PIN 后重试');
   }
