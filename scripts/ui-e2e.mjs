@@ -1669,6 +1669,54 @@ async function testTabletopRooms() {
 }
 
 
+async function testSeatCards() {
+  console.log('\n== Tabletop seat cards ==');
+  const host = await Page.open(APP);
+  let guest;
+  const suffix = Date.now().toString(36).slice(-5);
+  try {
+    await host.wait("!!document.querySelector('#name-input')", 'seat lobby');
+    await resetToGuest(host, 'clean seat lobby');
+    await setInput(host, '#name-input', 'SeatH'+suffix);
+    await host.eval("document.querySelector('#home-wait-ready').checked = true; document.querySelector('[data-create=tank]').click()");
+    await host.wait("!!document.querySelector('#players .seat-card.me.host-seat')", 'host seat');
+    const code = await host.eval(txt('#room-code'));
+    guest = await Page.open(APP + '/r/' + code);
+    await guest.wait("!!document.querySelector('#join-name')", 'seat join');
+    await setInput(guest, '#join-name', '长昵称玩家测试abcdefghi');
+    await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('#players .seat-card').length === 2 && document.querySelector('#room-player-count').textContent.includes('2/2')", 'two online seats');
+    await guest.wait("!!document.querySelector('#players .seat-card.me:not(.host-seat)')", 'guest sees own seat');
+    ok(await host.eval("document.querySelectorAll('#players .crown').length === 1 && !!document.querySelector('.seat-card.me .seat-self') && !!document.querySelector('.seat-card.me .crown svg') && document.querySelectorAll('#players .paper-avatar').length === 2 && document.querySelectorAll('#players .seat-score .pts').length === 2"), 'host, self, avatar and points are distinct');
+    await guest.eval("document.querySelector('#ready-toggle').click()");
+    await host.wait("!!document.querySelector('#players .seat-card:not(.me) .ready-tag.ready')", 'guest readiness sync');
+    ok(await host.eval("document.querySelectorAll('#players .ready-tag.ready').length === 1"), 'ready state updates without duplicate badges');
+    await guest.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
+    ok(await guest.eval("document.documentElement.scrollWidth <= document.documentElement.clientWidth+1 && [...document.querySelectorAll('.seat-card')].every(c=>c.scrollWidth<=c.clientWidth+1)"), 'long nickname cards fit 320px');
+    // Pure rendering checks for public game-state badges, including blind voting privacy.
+    ok(await host.eval(`(async()=>{
+      const {buildPlayersHtml}=await import('/js/room-views.js');
+      const players=[{id:'a',name:'Alpha',points:10,online:true,ready:true,is_host:true},{id:'b',name:'Beta',points:20,online:true}];
+      const render=(game_kind,game)=>{const el=document.createElement('div');el.innerHTML=buildPlayersHtml({players,you:'a',game_kind,game});return [...el.querySelectorAll('.seat-card')].map(x=>x.textContent)};
+      const g=render('gomoku',{phase:'playing',black:'a',white:'b',turn:2});
+      const d=render('draw_guess',{phase:'drawing',drawer:'b',guessed:['a']});
+      const u=render('undercover',{phase:'voting',participants:['a','b'],alive:['a','b'],blind_vote:true,votes:[{voter:'a'},{voter:'b'}]});
+      return g[0].includes('黑棋')&&!g[0].includes('落子')&&g[1].includes('白棋 · 落子')&&d[0].includes('已猜中')&&d[1].includes('画画中')&&u[0].includes('已投')&&!u[1].includes('已投')&&!u[1].includes('未投');
+    })()`), 'public turn, drawer and blind vote cards');
+    ok(host.errors.length === 0 && guest.errors.length === 0, 'no seat UI JavaScript errors');
+    if (process.env.UI_SCREENSHOT_DIR) {
+      const {writeFile} = await import('node:fs/promises');
+      const {join} = await import('node:path');
+      await host.send('Page.bringToFront');
+      const {data} = await host.send('Page.captureScreenshot', {format:'png'});
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR,'seat-desktop.png'), Buffer.from(data,'base64'));
+    }
+    guest.close(); guest=null;
+    await host.wait("document.querySelector('#room-player-count').textContent.includes('1/2') && !!document.querySelector('#players .seat-card.off .ready-tag.offline')", 'offline seat retained');
+    ok(await host.eval("document.querySelectorAll('#players .seat-card').length === 2 && !document.querySelector('#players .seat-card.off .ready-tag.ready')"), 'offline count and badge update');
+  } finally { host.close(); guest?.close(); }
+}
+
 async function testPlayerReadyUi() {
   console.log('\n== Player readiness UI ==');
   const host = await Page.open(APP);
@@ -1924,6 +1972,8 @@ async function testAccountPinUi(){
 }
 
 try {
+  if(process.env.UI_SEATS_ONLY==='1'){await testSeatCards();console.log('Seat UI checks passed: '+passed);process.exit(0);}
+  await testSeatCards();
   await testAccountPinUi();
   if(process.env.UI_PIN_ONLY==='1'){console.log('PIN UI checks passed: '+passed);process.exit(0);}
   await testRoomManagementUi();

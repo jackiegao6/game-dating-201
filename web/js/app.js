@@ -1052,7 +1052,7 @@ function buildRoomShell() {
         <section class="stage" id="stage"></section>
         <aside class="side" aria-label="&#x623F;&#x95F4;&#x4EA4;&#x6D41;">
           <div class="side-heading player-heading"><span class="side-heading-mark" aria-hidden="true"></span><h2>&#x73A9;&#x5BB6;&#x5E2D;</h2><span id="room-player-count" class="side-count"></span></div>
-          <div class="players" id="players"></div>
+          <div class="players" id="players" role="list" aria-label="玩家席"></div>
           <div class="side-heading chat-heading"><span class="side-heading-mark" aria-hidden="true"></span><h2>&#x684C;&#x8FB9;&#x4EA4;&#x6D41;</h2></div>
           <div class="log" id="log" role="region" aria-label="&#x623F;&#x95F4;&#x804A;&#x5929;&#x4E0E;&#x5BF9;&#x5C40;&#x8BB0;&#x5F55;"></div>
           <form class="input-row" id="chat-form" autocomplete="off">
@@ -1234,9 +1234,14 @@ function renderRoom() {
   shell.title.textContent = gameTitle(v.game_kind);
   shell.room.dataset.gameKind = v.game_kind;
   shell.room.dataset.phase = typeof v.game.phase === 'object' ? 'finished' : v.game.phase;
-  shell.playerCount.textContent = String(v.players.length);
+  const online = v.players.filter(p => p.online).length;
+  shell.playerCount.textContent = `${online}/${v.players.length} 在线`;
   shell.code.textContent = v.room;
-  shell.players.innerHTML = buildPlayersHtml(v);
+  const playersHtml = buildPlayersHtml(v);
+  if (shell.playersHtml !== playersHtml) {
+    shell.playersHtml = playersHtml;
+    shell.players.innerHTML = playersHtml;
+  }
   renderReadiness(shell, v, state.status);
   renderSettings(shell, v, state.status);
   updatePointsBadge(v);
