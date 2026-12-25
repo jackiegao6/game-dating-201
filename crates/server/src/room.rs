@@ -44,6 +44,8 @@ pub struct PlayerSlot {
     pub token: String,
     /// 绑定的用户 id（SQLite `users.id`）；积分按用户账户累计，跨游戏共用。
     pub user_id: String,
+    /// 用户 PIN 变更时递增，旧连接不能继续发送游戏操作或收取私密快照。
+    pub auth_epoch:u64,
     /// 用户当前累计积分（房间内展示；结算时与数据库同步）。
     pub points: i64,
     pub ready: bool,
@@ -538,7 +540,22 @@ impl Room {
     /// 对每个在线玩家发送按人裁剪的全量快照。必须在持有房间锁时调用（只用 try_send）。
     /// 队列已满（慢客户端）或已关闭的连接直接被踢下线：丢弃连接句柄并标记离线，
     /// 由客户端自动重连带 token 恢复后拿最新全量快照，避免状态永久落后。
+    pub fn revoke_stale_connections(&mut self) -> bool {
+        let Some(store)=&self.store else{return false};
+        let mut changed=false;
+        for slot in &mut self.players{
+            if slot.conn.is_some()&&!store.is_epoch_current(&slot.user_id,slot.auth_epoch){
+                if let Some(old)=slot.conn.take(){old.out.close(4002);}
+                slot.ready=false;
+                slot.offline_since=Some(Instant::now());
+                changed=true;
+            }
+        }
+        changed
+    }
+
     pub fn broadcast(&mut self, now_ms: u64) {
+        self.revoke_stale_connections();
         if self.game.phase_label() == "playing" { self.clear_ready(); }
         // 先结算刚结束的一局（加积分 / 写战绩 / 写日志），让随后的快照带上最新积分与日志
         self.settle_if_needed(now_ms);
@@ -572,6 +589,7 @@ impl Room {
     /// 直接踢下线，它重连后会拿到带完整 `strokes` 的全量快照，不会永久少一笔。
     /// 返回被踢下线的玩家人数。
     pub fn send_others(&mut self, except: &str, msg: ServerMsg) -> usize {
+        self.revoke_stale_connections();
         let rev = self.game.strokes_rev();
         let mut kicked = Vec::new();
         for i in 0..self.players.len() {
@@ -598,6 +616,7 @@ impl Room {
     /// 给房间内所有在线连接发一条实时帧（含观战/已淘汰者）；队列满或断开的连接踢下线。
     /// 返回被踢人数。
     pub fn send_all(&mut self, msg: ServerMsg) -> usize {
+        self.revoke_stale_connections();
         let mut kicked = Vec::new();
         for i in 0..self.players.len() {
             let Some(conn) = self.players[i].conn.as_ref() else { continue };
@@ -627,6 +646,7 @@ impl Room {
     /// 只给 `pid` 发一份含完整笔画的快照（不广播给其他人），用于 `Sync` 请求
     /// 或画手 draw 被拒后让其本地画布回滚到服务端状态。
     pub fn send_full_state(&mut self, pid: &str, now_ms: u64) {
+        self.revoke_stale_connections();
         let rev = self.game.strokes_rev();
         let state = self.state_for(pid, now_ms, true);
         let Some(slot) = self.players.iter_mut().find(|p| p.id == pid) else { return };
@@ -677,6 +697,7 @@ mod tests {
             name: id.to_string(),
             token: format!("tok-{id}"),
             user_id: format!("u-{id}"),
+            auth_epoch:0,
             points: 0,
             ready: false,
             conn: Some(Conn { id: 1, out: Outbox(tx.clone()), synced_strokes_rev: None }),

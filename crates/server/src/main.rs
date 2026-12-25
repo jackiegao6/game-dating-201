@@ -2,6 +2,7 @@
 
 mod room;
 mod profile;
+mod auth;
 mod state;
 mod store;
 mod ws;

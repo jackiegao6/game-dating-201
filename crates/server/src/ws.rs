@@ -12,7 +12,8 @@ use tokio::sync::mpsc;
 
 use crate::room::{Conn, Outbox, OutMsg, PlayerSlot, Room};
 use crate::state::{gen_room_code, gen_token, next_conn_id, now_ms, random_u64, remove_player, AppState};
-use crate::store::UserRow;
+use crate::store::{Store,UserRow};
+use crate::auth::AuthError;
 use engine::draw_guess::DrawGuess;
 use engine::gomoku::Gomoku;
 use engine::tank::TankGame;
@@ -37,6 +38,23 @@ struct Session {
     room: String,
     player: PlayerId,
     conn_id: u64,
+    user_id:String,
+    auth_epoch:u64,
+}
+
+fn revoked(state:&AppState,session:&Option<Session>)->bool{
+    session.as_ref().is_some_and(|s|!state.store.is_epoch_current(&s.user_id,s.auth_epoch))
+}
+fn auth_err(e:AuthError)->ServerMsg{
+    if let AuthError::Store(ref detail)=e{tracing::error!("账号存储失败: {detail}");}
+    err(e.code(),e.message())
+}
+
+async fn pin_job(state:&AppState, job:impl FnOnce(&Store)->Result<UserRow,AuthError>+Send+'static)->Result<UserRow,AuthError>{
+    let permit=state.auth_permits.clone().try_acquire_owned().map_err(|_|AuthError::Busy)?;
+    let store=state.store.clone();
+    tokio::task::spawn_blocking(move||{let _permit=permit;job(&store)}).await
+        .map_err(|_|AuthError::Store("PIN worker 异常".into()))?
 }
 
 fn err(code: &str, message: &str) -> ServerMsg {
@@ -55,6 +73,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
+        if revoked(&state,&session){
+            let _=sink.send(Message::Close(Some(CloseFrame{code:4002,reason:Utf8Bytes::from_static("account credentials changed")}))).await;
+            break;
+        }
         tokio::select! {
             biased;
             _ = ping_timer.tick() => {
@@ -67,6 +89,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
             }
             outgoing = rx.recv() => {
+                if revoked(&state,&session){
+                    let _=sink.send(Message::Close(Some(CloseFrame{code:4002,reason:Utf8Bytes::from_static("account credentials changed")}))).await;
+                    break;
+                }
                 match outgoing {
                     Some(OutMsg::Msg(msg)) => {
                         let Ok(text) = serde_json::to_string(&msg) else { continue };
@@ -159,8 +185,9 @@ async fn handle_text(
 ) {
     let msg: ClientMsg = match serde_json::from_str(text) {
         Ok(m) => m,
-        Err(e) => {
-            tracing::debug!("bad client json: {e}");
+        Err(_) => {
+            // Never log malformed login input: it may contain plaintext PIN or token.
+            tracing::debug!("bad client json");
             out.send(err("bad_json", "消息格式错误"));
             return;
         }
@@ -179,6 +206,9 @@ async fn handle_text(
                     return;
                 }
             };
+            if !state.store.is_epoch_current(&user.id,user.auth_epoch){
+                out.send(auth_err(AuthError::InvalidToken));return;
+            }
             let name = user.nickname.clone();
             let password = normalize_password(password.as_deref());
             let now = now_ms();
@@ -203,6 +233,7 @@ async fn handle_text(
                 name,
                 token: token.clone(),
                 user_id: user.id.clone(),
+                auth_epoch:user.auth_epoch,
                 points: user.points,
                 ready: false,
                 conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
@@ -214,7 +245,7 @@ async fn handle_text(
             room.push_log(format!("@{pid} 创建了房间{}", if locked { "（已设房间密码）" } else { "" }), now);
             room.push_logs(logs, now);
             // 先把 welcome 放进本连接的发送队列，再把房间挂进注册表，保证客户端先收到凭证再收到快照
-            *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id });
+            *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id, user_id:user.id.clone(),auth_epoch:user.auth_epoch });
             out.send(ServerMsg::Welcome {
                 room: code.clone(),
                 player_id: pid,
@@ -236,26 +267,40 @@ async fn handle_text(
             join_room(state, conn_id, out, session, code, name, token, password, user_token).await;
         }
 
-        ClientMsg::Login { nickname, token } => {
-            let token = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let nickname = nickname.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let user = match token.and_then(|t| state.store.user_by_token(t)) {
-                Some(u) => Some(u),
-                None => match nickname.and_then(sanitize_name) {
-                    Some(n) => match state.store.login_nickname(&n, now_ms()) {
-                        Ok(u) => Some(u),
-                        Err(e) => {
-                            tracing::error!("登录失败: {e}");
-                            out.send(err("store_error", "登录失败，请稍后重试"));
-                            return;
-                        }
-                    },
-                    None => None,
-                },
+        ClientMsg::Login { nickname, token, pin } => {
+            let user = if let Some(u)=token.as_deref().map(str::trim).filter(|t|!t.is_empty()).and_then(|t|state.store.user_by_token(t)){
+                Ok(u)
+            } else if let Some(name)=nickname.as_deref().and_then(sanitize_name){
+                if let Some(pin)=pin {
+                    let now=now_ms();
+                    pin_job(state,move|store|store.login_with_pin(&name,&pin,now)).await
+                } else { state.store.login_nickname(&name,now_ms()) }
+            } else {
+                out.send(err("unknown_user","用户不存在或凭证失效，请重新输入昵称"));return;
             };
-            match user {
-                Some(u) => out.send(ServerMsg::LoggedIn { user: u.profile(), token: u.token }),
-                None => out.send(err("unknown_user", "用户不存在，请重新输入昵称")),
+            match user{
+                Ok(u) if state.store.is_epoch_current(&u.id,u.auth_epoch)=>out.send(ServerMsg::LoggedIn{user:u.profile(),token:u.token}),
+                Ok(_)=>out.send(auth_err(AuthError::InvalidToken)),
+                Err(e)=>out.send(auth_err(e)),
+            }
+        }
+
+        ClientMsg::SetAccountPin { token, current_pin, new_pin, disable } => {
+            if session.is_some(){out.send(err("wrong_phase","请先返回大厅再修改账号 PIN"));return;}
+            let now=now_ms();
+            let result=pin_job(state,move|store|store.set_account_pin(&token,current_pin.as_deref(),new_pin.as_deref(),disable,now)).await;
+            match result {
+                Ok(user)=>{
+                    // Revoke existing game sockets but keep their seats for authenticated recovery.
+                    for (_,arc) in state.room_list().await{
+                        let mut room=arc.lock().await;
+                        if room.revoke_stale_connections(){room.broadcast(now_ms());}
+                    }
+                    if state.store.is_epoch_current(&user.id,user.auth_epoch){
+                        out.send(ServerMsg::AccountPinChanged{user:user.profile(),token:user.token});
+                    } else { out.send(auth_err(AuthError::InvalidToken)); }
+                }
+                Err(e)=>out.send(auth_err(e)),
             }
         }
 
@@ -580,21 +625,7 @@ fn resolve_user(state: &AppState, user_token: Option<&str>, name: &str) -> Resul
     let Some(clean) = sanitize_name(name) else {
         return Err(err("bad_name", "昵称不能为空"));
     };
-    state.store.login_nickname(&clean, now_ms()).map_err(|e| {
-        tracing::error!("登录/创建用户失败: {e}");
-        err("store_error", "保存用户失败，请稍后重试")
-    })
-}
-
-/// 取某个座位的用户资料与用户凭证（积分按用户表最新值）。
-fn seat_user(state: &AppState, slot: &PlayerSlot) -> (Option<UserProfile>, Option<String>) {
-    match state.store.user_by_id(&slot.user_id) {
-        Some(u) => (
-            Some(UserProfile { id: u.id, nickname: u.nickname, points: u.points }),
-            Some(u.token),
-        ),
-        None => (None, None),
-    }
+    state.store.login_nickname(&clean, now_ms()).map_err(auth_err)
 }
 
 /// 把已有座位（按房间 token 或同一用户身份）恢复到新连接上：顶掉旧连接、返回 resumed 的 Welcome 并广播。
@@ -602,6 +633,7 @@ fn seat_user(state: &AppState, slot: &PlayerSlot) -> (Option<UserProfile>, Optio
 fn resume_slot(
     r: &mut Room,
     idx: usize,
+    user: UserRow,
     state: &AppState,
     conn_id: u64,
     out: &Outbox,
@@ -609,7 +641,14 @@ fn resume_slot(
     session: &mut Option<Session>,
     now: u64,
 ) {
+    if !state.store.is_epoch_current(&user.id,user.auth_epoch){
+        out.send(auth_err(AuthError::InvalidToken));return;
+    }
     let pid = r.players[idx].id.clone();
+    if r.players[idx].auth_epoch!=user.auth_epoch{
+        r.players[idx].token=gen_token();
+        r.players[idx].auth_epoch=user.auth_epoch;
+    }
     let tok = r.players[idx].token.clone();
     let was_offline = r.players[idx].conn.is_none();
     if let Some(old) = r.players[idx].conn.take() {
@@ -620,22 +659,19 @@ fn resume_slot(
     }
     r.players[idx].conn = Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None });
     r.players[idx].offline_since = None;
-    // 积分按用户表最新值刷新（同一账号可能同时在别的房间玩过）
-    let (user, user_token) = seat_user(state, &r.players[idx]);
-    if let Some(u) = &user {
-        r.players[idx].points = u.points;
-    }
+    // Only return the user credential that was actually authorized in this request.
+    r.players[idx].points=user.points;
     if was_offline {
         r.push_log(format!("@{pid} 重连成功"), now);
     }
-    *session = Some(Session { room: code.to_string(), player: pid.clone(), conn_id });
+    *session = Some(Session { room: code.to_string(), player: pid.clone(), conn_id,user_id:user.id.clone(),auth_epoch:user.auth_epoch });
     out.send(ServerMsg::Welcome {
         room: code.to_string(),
         player_id: pid,
         token: tok,
         resumed: true,
-        user,
-        user_token,
+        user:Some(user.profile()),
+        user_token:Some(user.token),
     });
     r.broadcast(now);
 }
@@ -683,7 +719,15 @@ async fn join_room(
     // 1) 凭房间重连 token 恢复原座位（无需密码）
     if !token.is_empty() {
         if let Some(idx) = r.players.iter().position(|p| p.token == token) {
-            resume_slot(&mut r, idx, state, conn_id, out, &code, session, now);
+            let Some(user)=state.store.user_by_id(&r.players[idx].user_id) else{
+                out.send(auth_err(AuthError::InvalidToken));return;
+            };
+            // A room token alone must never reveal a protected (or rotated) account token.
+            if (user.pin_enabled||r.players[idx].auth_epoch!=user.auth_epoch)&&
+                user_token.as_deref()!=Some(user.token.as_str()){
+                out.send(auth_err(if user.pin_enabled{AuthError::PinRequired}else{AuthError::InvalidToken}));return;
+            }
+            resume_slot(&mut r, idx, user,state, conn_id, out, &code, session, now);
             return;
         }
     }
@@ -697,9 +741,12 @@ async fn join_room(
         }
     };
 
+    if !state.store.is_epoch_current(&user.id,user.auth_epoch){
+        out.send(auth_err(AuthError::InvalidToken));return;
+    }
     // 3) 同一用户在本房间已有座位（另一标签页 / 换标签页重连）：复用原座位并顶掉旧连接
     if let Some(idx) = r.players.iter().position(|p| p.user_id == user.id) {
-        resume_slot(&mut r, idx, state, conn_id, out, &code, session, now);
+        resume_slot(&mut r, idx, user,state, conn_id, out, &code, session, now);
         return;
     }
 
@@ -726,6 +773,7 @@ async fn join_room(
         name,
         token: tok.clone(),
         user_id: user.id.clone(),
+        auth_epoch:user.auth_epoch,
         points: user.points,
         ready: false,
         conn: Some(Conn { id: conn_id, out: out.clone(), synced_strokes_rev: None }),
@@ -738,7 +786,7 @@ async fn join_room(
     let seats = r.seats();
     let logs = r.game.on_seats_changed(&seats, now);
     r.push_logs(logs, now);
-    *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id });
+    *session = Some(Session { room: code.clone(), player: pid.clone(), conn_id,user_id:user.id.clone(),auth_epoch:user.auth_epoch });
     out.send(ServerMsg::Welcome {
         room: code.clone(),
         player_id: pid,
@@ -751,7 +799,8 @@ async fn join_room(
 }
 
 fn is_current_conn(r: &Room, pid: &str, conn_id: u64) -> bool {
-    r.slot(pid).and_then(|p| p.conn.as_ref()).map(|c| c.id == conn_id).unwrap_or(false)
+    r.slot(pid).is_some_and(|p|p.conn.as_ref().is_some_and(|c|c.id==conn_id)&&
+        r.store.as_ref().is_none_or(|store|store.is_epoch_current(&p.user_id,p.auth_epoch)))
 }
 
 /// 取当前会话所在房间，并校验该连接仍是该玩家的当前连接。

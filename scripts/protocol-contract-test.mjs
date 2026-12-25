@@ -11,6 +11,11 @@ for(const f of fixtures){
   pass(error===null,'Rust Serde fixture '+f.schema+': '+(f.value?.type||f.value?.kind||'value')+(error?' / '+error:''));
 }
 pass(validateClientMessage({type:'ready',ready:true})===null,'known ready shape');
+pass(validateClientMessage({type:'login',nickname:'demo',pin:'48392175'})===null,'PIN login wire shape');
+pass(validateClientMessage({type:'set_account_pin',token:'fixture',new_pin:'48392175',disable:false})===null,'explicit PIN enable');
+pass(validateClientMessage({type:'set_account_pin',token:'fixture',current_pin:'48392175',new_pin:null,disable:true})===null,'explicit PIN disable');
+pass(validateClientMessage({type:'set_account_pin',token:'fixture',current_pin:'48392175'})!==null,'missing disable decision rejected');
+
 pass(validateClientMessage({type:'ready'})!==null,'missing ready required field');
 pass(validateClientMessage({type:'ready',ready:'true'})!==null,'wrong ready type');
 pass(validateClientMessage({type:'create',game:'gomoku',name:'测试'})===null,'Serde optional/default fields may be omitted');

@@ -6,7 +6,7 @@ import { isMessageEnvelope, validateClientMessage } from './wire-contract.js';
 
 /** @typedef {import('./protocol.generated.js').ClientMsg} ClientMsg */
 /** @typedef {import('./protocol.generated.js').ServerMsg} ServerMsg */
-/** @typedef {{onMessage?:(message:ServerMsg)=>void,onStatus?:(status:string)=>void,onOpen?:()=>void,onKicked?:()=>void}} ConnectionCallbacks */
+/** @typedef {{onMessage?:(message:ServerMsg)=>void,onStatus?:(status:string)=>void,onOpen?:()=>void,onKicked?:(code:number)=>void}} ConnectionCallbacks */
 
 const SILENT_MS = 25000;
 const PONG_TIMEOUT_MS = 10000;
@@ -80,10 +80,10 @@ export class Connection {
       this.ws = null;
       const code = ev && typeof ev.code === 'number' ? ev.code : 0;
       this.onStatus && this.onStatus('closed');
-      if (code === 4001) {
+      if (code === 4001 || code === 4002) {
         // 被同账号的另一个连接顶替：停止自动重连，交给上层退出房间并提示（避免两个标签页互相顶号循环）
         this.intentional = true;
-        this.onKicked && this.onKicked();
+        this.onKicked && this.onKicked(code);
         return;
       }
       if (!this.intentional) this.scheduleReconnect();

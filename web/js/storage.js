@@ -22,7 +22,7 @@ export function saveName(n) {
   try { localStorage.setItem('party.name', n); } catch { /* ignore */ }
 }
 // 记住的用户（浏览器缓存）：下次打开页面自动以该身份登录，不用重新输入昵称。
-// 积分跨游戏共用，随登录/房间快照更新；昵称在服务端全局唯一（无密码，暂不支持加密）。
+// 积分跨游戏共用，随登录/房间快照更新；昵称在服务端全局唯一，PIN 从不存入浏览器缓存。
 export function loadUser() {
   try {
     const u = JSON.parse(localStorage.getItem(USER_KEY) || 'null');

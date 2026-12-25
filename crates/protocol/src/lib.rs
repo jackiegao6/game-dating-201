@@ -112,7 +112,12 @@ pub enum ClientMsg {
         nickname: Option<String>,
         #[serde(default)]
         token: Option<String>,
+        /// 已保护账号的 PIN；只用于登录，不在视图中回传。
+        #[serde(default)]
+        pin: Option<String>,
     },
+    /// 仅大厅可用；持有账户 token，已有 PIN 时需输入当前 PIN。
+    SetAccountPin { token: String, #[serde(default)] current_pin: Option<String>, #[serde(default)] new_pin: Option<String>, disable: bool },
     /// 拉取公开房间列表（无需先加入房间）。
     ListRooms {
         #[serde(default)]
@@ -264,6 +269,8 @@ pub enum ServerMsg {
     },
     /// 登录 / 注册成功（响应 `login`）。
     LoggedIn { user: UserProfile, token: String },
+    /// PIN 变更成功；旧账户凭证失效，只向发起者回传新凭证。
+    AccountPinChanged { user: UserProfile, token: String },
     /// 最近战绩（响应 `list_matches`，最新的在前）。
     MatchList { matches: Vec<MatchRecord> },
     /// 积分榜（响应 `list_leaderboard`，积分高的在前，只含有积分的用户）。
@@ -322,6 +329,8 @@ pub struct UserProfile {
     pub nickname: String,
     /// 所有游戏共用的累计积分。
     pub points: i64,
+    #[serde(default)]
+    pub pin_enabled: bool,
 }
 
 /// 战绩里一名玩家本局获得的积分。

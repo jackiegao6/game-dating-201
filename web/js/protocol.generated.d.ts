@@ -38,7 +38,8 @@ export type BulletEntity = { "id": number; "owner": PlayerId; "x": number; "y": 
 export type ClientMsg =
   | { "type": "create"; "game": GameKind; "name": string; "time"?: TimeControl | null; "wait_ready"?: boolean; "password"?: string | null; "user_token"?: string | null; }
   | { "type": "join"; "room": string; "name": string; "token"?: string | null; "password"?: string | null; "user_token"?: string | null; }
-  | { "type": "login"; "nickname"?: string | null; "token"?: string | null; }
+  | { "type": "login"; "nickname"?: string | null; "token"?: string | null; "pin"?: string | null; }
+  | { "type": "set_account_pin"; "token": string; "current_pin"?: string | null; "new_pin"?: string | null; "disable": boolean; }
   | { "type": "list_rooms"; "game"?: GameKind | null; }
   | { "type": "list_matches"; }
   | { "type": "list_leaderboard"; }
@@ -148,6 +149,7 @@ export type ScoreEntry = { "player": PlayerId; "score": number; };
 export type ServerMsg =
   | { "type": "welcome"; "room": string; "player_id": PlayerId; "token": string; "resumed": boolean; "user"?: UserProfile | null; "user_token"?: string | null; }
   | { "type": "logged_in"; "user": UserProfile; "token": string; }
+  | { "type": "account_pin_changed"; "user": UserProfile; "token": string; }
   | { "type": "match_list"; "matches": Array<MatchRecord>; }
   | { "type": "leaderboard"; "entries": Array<LeaderboardEntry>; }
   | { "type": "player_matches"; "nickname": string; "matches": Array<MatchRecord>; "profile"?: PlayerArchiveProfile | null; "results"?: Array<PersonalMatchResult>; "game"?: GameKind | null; "page"?: number; "has_more"?: boolean; }
@@ -211,7 +213,7 @@ export type UndercoverTeam =
 
 export type UndercoverView = { "phase": UndercoverPhase; "round": number; "participants": Array<PlayerId>; "alive": Array<PlayerId>; "speaker"?: PlayerId | null; "deadline_ms": number; "your_word"?: string | null; "your_role"?: UndercoverRole | null; "you_are_player": boolean; "you_alive": boolean; "votes": Array<UnderVote>; "voted_count": number; "last_vote"?: UnderVoteResult | null; "round_descriptions": Array<UnderDescription>; "can_config": boolean; "can_start": boolean; "blind_vote": boolean; "runoff_enabled"?: boolean; "runoff_candidates"?: Array<PlayerId>; "replay"?: UnderReplay | null; "undercover_count": number; "winner"?: UndercoverTeam | null; "result_text"?: string | null; "roles": Array<UnderRoleView>; };
 
-export type UserProfile = { "id": string; "nickname": string; "points": number; };
+export type UserProfile = { "id": string; "nickname": string; "points": number; "pin_enabled"?: boolean; };
 
 export type WordLevel =
   | "simple"

@@ -475,3 +475,15 @@ body {
 .paper-avatar svg { display:block; width:90%; height:90%; }
 .paper-avatar.large { width:64px; height:64px; border-width:1.5px; border-radius:18px 15px 16px 12px; box-shadow:3px 3px 0 #9b9b8160; }
 .room .chip .paper-avatar { width:20px; height:20px; border-radius:6px 7px; }
+
+/* Account protection dialog shares the room-settings paper language. */
+.pin-dialog { color:var(--ink,#303b33); background:var(--paper,#fbf7eb); border:2px solid var(--ink,#303b33); border-radius:17px 21px 14px 19px; padding:0; width:min(420px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; box-shadow:4px 5px 0 #26352c66; }
+.pin-dialog::backdrop { background:#27392f85; backdrop-filter:blur(2px); }
+.pin-dialog .settings-head { position:sticky; top:0; z-index:1; }
+.pin-dialog .settings-body { display:grid; gap:12px; padding:16px; }
+.pin-field { display:grid; gap:5px; }
+.pin-field input { width:100%; min-width:0; }
+.pin-help,.pin-note { margin:0; font-size:12px; line-height:1.65; }
+.pin-note { padding:10px; border:1px dashed #b5ae96; border-radius:9px 11px; background:#f6f0dc; }
+.pin-dialog .settings-foot { justify-content:flex-end; }
+.pin-account-button { white-space:nowrap; }

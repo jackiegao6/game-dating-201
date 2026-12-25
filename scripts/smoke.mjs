@@ -1844,7 +1844,64 @@ async function testUndercoverRunoffReplay() {
   } finally {for(const c of clients)c.close();}
 }
 
+async function testAccountPin(){
+  console.log('\n== Optional account PIN / credential rotation / protected room resume ==');
+  const suffix=Date.now().toString(36).slice(-5), name='PinOwner'+suffix;
+  const host=new Client('pin-host'), other=new Client('pin-other'), settings=new Client('pin-settings'), attacker=new Client('pin-attacker'), resumed=new Client('pin-resume');
+  const clients=[host,other,settings,attacker,resumed];
+  const request=async(c,m,type,pred=()=>true)=>{
+    const start=c.msgs.length;c.send(m);
+    return c.waitFor(x=>x.type===type&&pred(x)&&c.msgs.indexOf(x)>=start,type,20000);
+  };
+  const reject=async(c,m,code)=>{await request(c,m,'error',x=>x.code===code);ok(true,'PIN rejects '+code+' via '+m.type);};
+  try{
+    await Promise.all(clients.map(c=>c.opened));
+    const w=await host.create('gomoku',name);
+    await other.join(w.room,'PinFriend'+suffix);
+    await host.waitState(s=>s.game.phase==='playing','gomoku before protection');
+    host.action({type:'resign'});
+    await host.waitState(s=>s.players.find(p=>p.id===host.playerId)?.points===10,'points before PIN');
+    ok(w.user.pin_enabled===false,'old nickname path stays unprotected');
+    const initial=w.user_token;
+    await reject(settings,{type:'set_account_pin',token:'bad-token',new_pin:'48392175',disable:false},'auth_revoked');
+    await reject(settings,{type:'set_account_pin',token:initial,new_pin:'123456',disable:false},'invalid_pin');
+    const protectedUser=await request(settings,{type:'set_account_pin',token:initial,new_pin:'48392175',disable:false},'account_pin_changed');
+    ok(protectedUser.user.pin_enabled&&protectedUser.user.id===w.user.id&&protectedUser.user.points===10,'PIN preserves account identity and points');
+    ok(protectedUser.token!==initial,'enabling PIN rotates bearer token');
+    await Promise.race([host.closed,sleep(10000).then(()=>{throw new Error('old playing socket was not closed')})]);
+    ok(host.closeInfo.code===4002,'old room socket revoked');
+    await other.waitState(s=>s.players.some(p=>p.id===w.player_id&&!p.online),'revoked player offline');
+    ok(other.state().players.length===2,'revoked seat retained for authenticated reconnect');
+    await reject(attacker,{type:'login',nickname:name},'pin_required');
+    await reject(attacker,{type:'login',token:initial},'unknown_user');
+    await reject(attacker,{type:'create',game:'tank',name},'pin_required');
+    await reject(attacker,{type:'join',room:w.room,name:'Fake',token:w.token},'pin_required');
+    await reject(attacker,{type:'join',room:w.room,name,token:w.token,user_token:initial},'pin_required');
+    await reject(attacker,{type:'quick_join',name},'pin_required');
+    await reject(attacker,{type:'login',nickname:name,pin:'48392176'},'bad_pin');
+    const logged=await request(resumed,{type:'login',nickname:name.toLowerCase(),pin:'48392175'},'logged_in');
+    ok(logged.user.id===w.user.id&&logged.user.points===10&&logged.token===protectedUser.token,'PIN restores original case-insensitive account');
+    const ret=await request(resumed,{type:'join',room:w.room,name,token:w.token,user_token:logged.token},'welcome');
+    ok(ret.resumed&&ret.player_id===w.player_id&&ret.token!==w.token,'authorized resume preserves seat and rotates old room token');
+    ok(ret.user.pin_enabled&&!JSON.stringify(ret.user).includes('48392175'),'public user profile never carries PIN');
+    await reject(settings,{type:'set_account_pin',token:logged.token,current_pin:'48392176',new_pin:'73928164',disable:false},'bad_pin');
+    await reject(settings,{type:'set_account_pin',token:logged.token,current_pin:'48392175',disable:false},'invalid_pin');
+    const changed=await request(settings,{type:'set_account_pin',token:logged.token,current_pin:'48392175',new_pin:'73928164',disable:false},'account_pin_changed');
+    ok(changed.token!==logged.token&&changed.user.points===10,'change PIN rotates token without changing points');
+    await reject(attacker,{type:'login',nickname:name,pin:'48392175'},'bad_pin');
+    const changedLogin=await request(attacker,{type:'login',nickname:name,pin:'73928164'},'logged_in');
+    ok(changedLogin.token===changed.token,'changed PIN authenticates');
+    await reject(settings,{type:'set_account_pin',token:changed.token,disable:true},'pin_required');
+    const off=await request(settings,{type:'set_account_pin',token:changed.token,current_pin:'73928164',disable:true},'account_pin_changed');
+    ok(!off.user.pin_enabled&&off.token!==changed.token,'explicit disable rotates token and restores nickname login');
+    const unprotected=await request(attacker,{type:'login',nickname:name},'logged_in');
+    ok(unprotected.user.points===10&&unprotected.user.id===w.user.id&&unprotected.token===off.token,'disabling retains account and score');
+  }finally{for(const c of clients)c.close();}
+}
+
 try {
+  await testAccountPin();
+  if(process.env.PIN_ONLY==='1'){console.log('PIN checks passed: '+passed);process.exit(0);}
   await testUndercoverRunoffReplay();
   if (process.env.REPLAY_ONLY==='1') {
     console.log('Replay checks passed: '+passed);

@@ -1872,7 +1872,60 @@ async function testRoomManagementUi() {
   } finally { for (const p of [host,guest,finder,locked,visitor]) p?.close(); }
 }
 
+async function testAccountPinUi(){
+  console.log('\n== Browser optional account PIN ==');
+  const suffix=Date.now().toString(36).slice(-5), name='PinUI'+suffix;
+  const owner=await Page.open(APP);
+  let guest, recovery;
+  try{
+    await owner.wait("!!document.querySelector('#name-input')",'PIN lobby');
+    await resetToGuest(owner,'PIN clean lobby');
+    await setInput(owner,'#name-input',name);
+    await owner.eval("document.querySelector('#account-login-btn').click()");
+    await owner.wait("!!document.querySelector('#account-pin-btn')",'nickname login without room');
+    ok(await owner.eval("document.querySelector('#account-pin-btn').textContent.includes('账号保护')"),'optional protection entry');
+    await owner.eval("document.querySelector('#account-pin-btn').click()");
+    await owner.wait("document.querySelector('#account-pin-dialog').matches(':modal')",'PIN settings modal');
+    await owner.send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:true});
+    ok(await owner.eval("document.querySelector('#account-pin-dialog').getBoundingClientRect().width<=320 && document.documentElement.scrollWidth<=document.documentElement.clientWidth+1"),'PIN mobile dialog fits 320px');
+    if(process.env.UI_PIN_SCREENSHOT_DIR){
+      const {writeFile}=await import('node:fs/promises');
+      const {join}=await import('node:path');
+      let timer;try{await owner.send('Page.bringToFront');const {data}=await Promise.race([owner.send('Page.captureScreenshot',{format:'png'}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('screenshot timeout')),5000)})]);await writeFile(join(process.env.UI_PIN_SCREENSHOT_DIR,'pin-mobile.png'),Buffer.from(data,'base64'));}catch(e){console.warn('PIN screenshot skipped: '+e.message)}finally{clearTimeout(timer)}
+    }
+    await setInput(owner,'#pin-new','48392175');await setInput(owner,'#pin-confirm','48392175');
+    await owner.eval("document.querySelector('#pin-submit').click()");
+    await owner.wait("!document.querySelector('#account-pin-dialog')&&document.querySelector('#account-pin-btn').textContent.includes('PIN 已保护')",'PIN enabled',20000);
+    ok(await owner.eval("!JSON.stringify(localStorage).includes('48392175')&&!JSON.stringify(sessionStorage).includes('48392175')"),'PIN is not cached');
+    guest=await Page.open(APP);await guest.wait("!!document.querySelector('#name-input')",'guest opens lobby');
+    await resetToGuest(guest,'new device has no token');await setInput(guest,'#name-input',name);
+    await guest.eval("document.querySelector('[data-create=gomoku]').click()");
+    await guest.wait("!!document.querySelector('#pin-login')",'protected username prompts for PIN');
+    ok(await guest.eval("!document.querySelector('#room-code')"),'no protected room before PIN');
+    await setInput(guest,'#pin-login','48392176');await guest.eval("document.querySelector('#pin-submit').click()");
+    await guest.wait("document.querySelector('#pin-error').textContent.includes('PIN 不正确')",'wrong PIN stays in modal',20000);
+    await setInput(guest,'#pin-login','48392175');await guest.eval("document.querySelector('#pin-submit').click()");
+    const room=await guest.wait("(()=>{const t=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(t||'')?t:''})()",'PIN continues original create action',20000);
+    ok(await guest.eval("!document.querySelector('#account-pin-dialog') && !JSON.stringify(localStorage).includes('48392175')"),'successful login dismisses and does not persist PIN');
+    recovery=await Page.open(APP+'/r/'+room);
+    await recovery.wait("!!document.querySelector('#join-name')",'new link join');
+    // Clear credentials in this new browser tab; the existing game connection remains active.
+    await recovery.eval("localStorage.removeItem('party.user')");
+    await recovery.send('Page.reload');
+    await recovery.wait("!!document.querySelector('#join-name')&&document.querySelector('#user-bar').classList.contains('guest')",'invite without account token');
+    await setInput(recovery,'#join-name',name);
+    await recovery.eval("document.querySelector('#join-go').click()");
+    await recovery.wait("!!document.querySelector('#pin-login')",'protected invite prompts PIN');
+    await setInput(recovery,'#pin-login','48392175');await recovery.eval("document.querySelector('#pin-submit').click()");
+    await recovery.wait("!!document.querySelector('#gm-canvas')&&!document.querySelector('#account-pin-dialog')",'PIN resumes protected seat',20000);
+    ok(await recovery.eval("document.querySelectorAll('#players .chip').length===1"),'same account resumes one seat');
+    ok(owner.errors.length===0&&guest.errors.length===0&&recovery.errors.length===0,'PIN flow has no JS errors');
+  }finally{owner.close();guest?.close();recovery?.close();}
+}
+
 try {
+  await testAccountPinUi();
+  if(process.env.UI_PIN_ONLY==='1'){console.log('PIN UI checks passed: '+passed);process.exit(0);}
   await testRoomManagementUi();
   if (process.env.UI_MANAGEMENT_ONLY === '1') {
     console.log('Management UI checks passed: ' + passed);

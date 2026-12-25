@@ -20,3 +20,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 用户与积分持久化（SQLite 嵌入式，bundled 自带 sqlite3 源码，不依赖系统库）
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+# 可选账号保护：标准 Argon2id PHC 哈希 + 操作系统安全随机数。
+argon2 = "=0.5.3"
+getrandom = "=0.3.4"

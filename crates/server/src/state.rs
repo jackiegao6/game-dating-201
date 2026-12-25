@@ -47,6 +47,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     /// 用户 / 积分 / 战绩（SQLite）存储
     pub store: Arc<Store>,
+    /// 限制昂贵的 PIN 哈希并发；普通游戏与免密登录不占此额度。
+    pub auth_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -56,6 +58,7 @@ impl AppState {
             rooms: Arc::new(Mutex::new(HashMap::new())),
             config: Arc::new(config),
             store: Arc::new(store),
+            auth_permits: Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
@@ -89,10 +92,11 @@ pub fn random_u64() -> u64 {
     global_rng().next_u64()
 }
 
-/// 密码学意义上并不重要，但需要足够长且不可猜的重连凭证：128 位十六进制随机。
+/// 用户和房间重连凭证：128 位 OS CSPRNG，绝不回退到游戏伪随机数。
 pub fn gen_token() -> String {
-    let mut g = global_rng();
-    format!("{:016x}{:016x}", g.next_u64(), g.next_u64())
+    let mut bytes=[0u8;16];
+    getrandom::fill(&mut bytes).expect("OS secure random source unavailable");
+    bytes.iter().map(|b|format!("{b:02x}")).collect()
 }
 
 /// 6 位房间码，字符集剔除 0/O/1/I/L。

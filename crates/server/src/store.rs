@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex,RwLock};
+use crate::auth::{self,AuthError};
 
 use protocol::{GameKind, LeaderboardEntry, MatchRecord, UserProfile};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -45,11 +46,13 @@ pub struct UserRow {
     pub nickname: String,
     pub token: String,
     pub points: i64,
+    pub pin_enabled: bool,
+    pub auth_epoch: u64,
 }
 
 impl UserRow {
     pub fn profile(&self) -> UserProfile {
-        UserProfile { id: self.id.clone(), nickname: self.nickname.clone(), points: self.points }
+        UserProfile { id: self.id.clone(), nickname: self.nickname.clone(), points: self.points, pin_enabled:self.pin_enabled }
     }
 }
 
@@ -59,17 +62,37 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
         nickname: row.get(1)?,
         token: row.get(2)?,
         points: row.get(3)?,
+        pin_enabled: row.get(4)?,
+        auth_epoch: row.get(5)?,
     })
 }
 
-fn find_by_nickname(db: &Connection, nickname: &str) -> Result<Option<UserRow>, String> {
-    db.query_row(
-        "SELECT id, nickname, token, points FROM users WHERE nickname = ?1",
-        params![nickname],
-        row_to_user,
-    )
-    .optional()
-    .map_err(|e| format!("查询用户失败: {e}"))
+const USER_SELECT: &str = "SELECT u.id, u.nickname, u.token, u.points,
+    s.pin_hash IS NOT NULL, COALESCE(s.auth_epoch,0)
+    FROM users u LEFT JOIN account_security s ON u.id=s.user_id";
+const AUTH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS account_security (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    pin_hash TEXT,
+    auth_epoch INTEGER NOT NULL DEFAULT 0,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until_ms INTEGER NOT NULL DEFAULT 0
+);";
+
+fn find_user(db:&Connection, column:&str, value:&str)->rusqlite::Result<Option<UserRow>>{
+    assert!(matches!(column,"nickname"|"token"|"id"));
+    db.query_row(&format!("{USER_SELECT} WHERE u.{column}=?1"),[value],row_to_user).optional()
+}
+
+fn find_by_nickname(db:&Connection, nickname:&str)->Result<Option<UserRow>,String>{
+    find_user(db,"nickname",nickname).map_err(|e|format!("查询用户失败: {e}"))
+}
+
+#[derive(Default)]
+struct SecurityRow { hash:Option<String>, failed:u32, locked_until:u64 }
+fn security(db:&Connection, uid:&str)->rusqlite::Result<SecurityRow>{
+    Ok(db.query_row("SELECT pin_hash,failed_attempts,locked_until_ms FROM account_security WHERE user_id=?1",[uid],|r|Ok(SecurityRow{
+        hash:r.get(0)?,failed:r.get(1)?,locked_until:r.get(2)?,
+    })).optional()?.unwrap_or_default())
 }
 
 fn game_key(game: GameKind) -> &'static str {
@@ -183,6 +206,10 @@ fn migrate_matches(conn: &mut Connection, data_dir: &Path, had_data: bool) -> Re
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// Serializes PIN mutation and verification, but expensive hashing never holds the DB lock.
+    auth_lock:Mutex<()>,
+    /// In-process cache of persisted credential generations; used on every room action/frame.
+    epochs:RwLock<HashMap<String,u64>>,
 }
 
 impl Store {
@@ -208,56 +235,104 @@ impl Store {
              );",
         ).map_err(|e| format!("初始化用户表失败: {e}"))?;
         migrate_matches(&mut conn, data_dir, had_data)?;
-        Ok(Self { db: Mutex::new(conn) })
+        conn.execute_batch(AUTH_SCHEMA).map_err(|e|format!("初始化账号保护表失败: {e}"))?;
+        let epochs = {
+            let mut stmt=conn.prepare("SELECT user_id,auth_epoch FROM account_security").map_err(|e|e.to_string())?;
+            stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?))).map_err(|e|e.to_string())?
+                .collect::<rusqlite::Result<HashMap<_,_>>>().map_err(|e|e.to_string())?
+        };
+        Ok(Self { db: Mutex::new(conn), auth_lock:Mutex::new(()), epochs:RwLock::new(epochs) })
     }
 
-    /// 按登录 token 找用户。
+    /// Only a matching login token authenticates a protected user without PIN.
     pub fn user_by_token(&self, token: &str) -> Option<UserRow> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.query_row(
-            "SELECT id, nickname, token, points FROM users WHERE token = ?1",
-            params![token],
-            row_to_user,
-        )
-        .optional()
-        .ok()
-        .flatten()
+        let db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+        find_user(&db,"token",token).ok().flatten()
+    }
+    pub fn user_by_id(&self,id:&str)->Option<UserRow>{
+        let db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+        find_user(&db,"id",id).ok().flatten()
+    }
+    pub fn is_epoch_current(&self,uid:&str,epoch:u64)->bool{
+        self.epochs.read().unwrap_or_else(|e|e.into_inner()).get(uid).copied().unwrap_or(0)==epoch
     }
 
-    /// 按 id 找用户。
-    pub fn user_by_id(&self, id: &str) -> Option<UserRow> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.query_row(
-            "SELECT id, nickname, token, points FROM users WHERE id = ?1",
-            params![id],
-            row_to_user,
-        )
-        .optional()
-        .ok()
-        .flatten()
-    }
-
-    /// 按昵称查找或创建用户（昵称唯一：已存在则返回原用户及其累计积分；不存在则新建并给 0 分）。
-    /// `now_ms` 仅用于 `created_at`。
-    pub fn login_nickname(&self, nickname: &str, now_ms: u64) -> Result<UserRow, String> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(u) = find_by_nickname(&db, nickname)? {
-            return Ok(u);
+    /// Backward-compatible nickname login, but MUST NOT return any protected user's token.
+    pub fn login_nickname(&self,nickname:&str,now_ms:u64)->Result<UserRow,AuthError>{
+        let db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+        if let Some(u)=find_by_nickname(&db,nickname)? {
+            return if u.pin_enabled{Err(AuthError::PinRequired)}else{Ok(u)};
         }
-        // 新用户：随机生成登录 token 与用户 id（id 取 token 前 16 位）；极小概率冲突时重试
         for _ in 0..8 {
-            let token = crate::state::gen_token();
-            let id = format!("u{}", &token[..token.len().min(16)]);
-            db.execute(
-                "INSERT OR IGNORE INTO users (id, nickname, token, points, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
-                params![id, nickname, token, now_ms as i64],
-            )
-            .map_err(|e| format!("写入用户失败: {e}"))?;
-            if let Some(u) = find_by_nickname(&db, nickname)? {
-                return Ok(u);
+            let token=crate::state::gen_token();
+            let id=format!("u{}",&crate::state::gen_token()[..16]);
+            db.execute("INSERT OR IGNORE INTO users(id,nickname,token,points,created_at) VALUES (?1,?2,?3,0,?4)",
+                params![id,nickname,token,now_ms as i64])?;
+            if let Some(u)=find_by_nickname(&db,nickname)?{
+                return if u.pin_enabled{Err(AuthError::PinRequired)}else{Ok(u)};
             }
         }
-        Err("无法生成唯一的用户凭证".to_string())
+        Err(AuthError::Store("无法生成唯一凭证".into()))
+    }
+
+    /// Called only by bounded blocking authentication workers. The auth lock
+    /// serializes attempts across connections; the database lock is released before hashing.
+    pub fn login_with_pin(&self,nickname:&str,pin:&str,now_ms:u64)->Result<UserRow,AuthError>{
+        let _guard=self.auth_lock.lock().unwrap_or_else(|e|e.into_inner());
+        let user={
+            let db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+            find_by_nickname(&db,nickname)?.ok_or(AuthError::BadPin)?
+        };
+        if user.pin_enabled{self.verify_attempt(&user.id,Some(pin),now_ms)?;}
+        // Read the current committed points/token after hashing.
+        let db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+        find_user(&db,"id",&user.id)?.ok_or(AuthError::InvalidToken)
+    }
+
+    fn verify_attempt(&self,uid:&str,pin:Option<&str>,now_ms:u64)->Result<(),AuthError>{
+        let pin=pin.ok_or(AuthError::PinRequired)?;
+        let s={let db=self.db.lock().unwrap_or_else(|e|e.into_inner());security(&db,uid)?};
+        let hash=s.hash.as_deref().ok_or(AuthError::PinNotSet)?;
+        if s.locked_until>now_ms{return Err(AuthError::Locked)}
+        let valid=auth::verify_pin(pin,hash)?;
+        let db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+        if valid {
+            if s.failed!=0||s.locked_until!=0{
+                db.execute("UPDATE account_security SET failed_attempts=0,locked_until_ms=0 WHERE user_id=?1",[uid])?;
+            }
+            return Ok(());
+        }
+        let failed=if s.locked_until!=0{1}else{s.failed.saturating_add(1)};
+        let locked=failed>=auth::MAX_FAILURES;
+        let until=if locked{now_ms.saturating_add(auth::LOCK_MS)}else{0};
+        db.execute("UPDATE account_security SET failed_attempts=?1,locked_until_ms=?2 WHERE user_id=?3",params![failed,until,uid])?;
+        Err(if locked{AuthError::Locked}else{AuthError::BadPin})
+    }
+
+    /// Enable/change/remove PIN only with current account credentials; rotate the
+    /// token and generation in the same transaction so pre-protection tokens cannot bypass PIN.
+    pub fn set_account_pin(&self,token:&str,current:Option<&str>,new_pin:Option<&str>,disable:bool,now_ms:u64)->Result<UserRow,AuthError>{
+        // A missing field must never accidentally disable protection.
+        if disable==new_pin.is_some()||new_pin.is_some_and(|p|!auth::valid_pin(p)){return Err(AuthError::InvalidPin)}
+        let _guard=self.auth_lock.lock().unwrap_or_else(|e|e.into_inner());
+        let user={let db=self.db.lock().unwrap_or_else(|e|e.into_inner());find_user(&db,"token",token)?.ok_or(AuthError::InvalidToken)?};
+        if user.pin_enabled{self.verify_attempt(&user.id,current,now_ms)?;}
+        else if new_pin.is_none(){return Err(AuthError::PinNotSet)}
+        let hash=new_pin.map(auth::hash_pin).transpose()?;
+        let epoch=user.auth_epoch.checked_add(1).ok_or_else(||AuthError::Store("凭证代数超出范围".into()))?;
+        let new_token=crate::state::gen_token();
+        let mut db=self.db.lock().unwrap_or_else(|e|e.into_inner());
+        let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute("UPDATE users SET token=?1 WHERE id=?2 AND token=?3",params![new_token,user.id,token])?!=1{
+            return Err(AuthError::InvalidToken);
+        }
+        tx.execute("INSERT INTO account_security(user_id,pin_hash,auth_epoch,failed_attempts,locked_until_ms)
+            VALUES(?1,?2,?3,0,0) ON CONFLICT(user_id) DO UPDATE SET pin_hash=excluded.pin_hash,
+            auth_epoch=excluded.auth_epoch,failed_attempts=0,locked_until_ms=0",params![user.id,hash,epoch])?;
+        let updated=find_user(&tx,"id",&user.id)?.ok_or(AuthError::InvalidToken)?;
+        tx.commit()?;
+        self.epochs.write().unwrap_or_else(|e|e.into_inner()).insert(updated.id.clone(),epoch);
+        Ok(updated)
     }
 
     /// 结算键由房间生成一次，重试时使用同一键和不可变记录。
@@ -513,6 +588,64 @@ mod tests {
         assert_eq!(store.recent_matches(20).unwrap().len(),2);
         drop(store);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn optional_pin_protects_legacy_user_and_revokes_tokens_persistently(){
+        let dir=temp_dir("pin-legacy");
+        legacy_db(&dir);
+        let store=Store::open(&dir).unwrap();
+        let first=store.login_nickname("alice",1000).unwrap();
+        assert_eq!(first.id,"alice-id");
+        assert_eq!(first.points,80);
+        assert!(!first.pin_enabled);
+        assert!(matches!(store.set_account_pin("not-a-token",None,Some("48392175"),false,1000),Err(AuthError::InvalidToken)));
+        let protected=store.set_account_pin(&first.token,None,Some("48392175"),false,1000).unwrap();
+        assert!(protected.pin_enabled);
+        assert_eq!(protected.id,first.id);
+        assert_eq!(protected.points,80);
+        assert_ne!(protected.token,first.token);
+        assert!(!store.is_epoch_current(&first.id,first.auth_epoch));
+        assert!(store.is_epoch_current(&first.id,protected.auth_epoch));
+        assert!(store.user_by_token(&first.token).is_none());
+        assert!(matches!(store.login_nickname("ALICE",1001),Err(AuthError::PinRequired)));
+        assert_eq!(store.user_by_token(&protected.token).unwrap().points,80);
+        let db=store.db.lock().unwrap();
+        let hash:String=db.query_row("SELECT pin_hash FROM account_security WHERE user_id='alice-id'",[],|r|r.get(0)).unwrap();
+        assert!(hash.starts_with("$argon2id$")&&!hash.contains("48392175"));
+        drop(db);
+        // Cannot disable by accidentally omitting the new PIN.
+        assert!(matches!(store.set_account_pin(&protected.token,Some("48392175"),None,false,1002),Err(AuthError::InvalidPin)));
+        assert!(matches!(store.set_account_pin(&protected.token,None,None,true,1002),Err(AuthError::PinRequired)));
+        assert!(matches!(store.login_with_pin("Alice","48392176",1003),Err(AuthError::BadPin)));
+        assert_eq!(store.login_with_pin("alice","48392175",1004).unwrap().token,protected.token);
+        // Attempts are stored across processes/restarts and across connections.
+        for i in 0..4{
+            assert!(matches!(store.login_with_pin("Alice","48392176",2000+i),Err(AuthError::BadPin)));
+        }
+        drop(store);
+        let store=Store::open(&dir).unwrap();
+        assert!(matches!(store.login_with_pin("Alice","48392176",2004),Err(AuthError::Locked)));
+        assert!(matches!(store.login_with_pin("Alice","48392175",2005),Err(AuthError::Locked)));
+        assert!(store.user_by_token(&protected.token).is_some(),"已授权设备仍可正常游戏");
+        let now=2004+auth::LOCK_MS+1;
+        let changed=store.set_account_pin(&protected.token,Some("48392175"),Some("73928164"),false,now).unwrap();
+        assert_ne!(changed.token,protected.token);
+        assert!(store.user_by_token(&protected.token).is_none());
+        assert!(matches!(store.login_with_pin("Alice","48392175",now+1),Err(AuthError::BadPin)));
+        assert_eq!(store.login_with_pin("Alice","73928164",now+2).unwrap().token,changed.token);
+        let removed=store.set_account_pin(&changed.token,Some("73928164"),None,true,now+3).unwrap();
+        assert!(!removed.pin_enabled);
+        assert_eq!(store.login_nickname("ALICE",now+4).unwrap().token,removed.token);
+        assert_eq!(store.user_by_id("alice-id").unwrap().points,80);
+        assert_eq!(store.user_by_id("bob-id").unwrap().points,40);
+        drop(store);
+        let reopened=Store::open(&dir).unwrap();
+        assert!(!reopened.user_by_id("alice-id").unwrap().pin_enabled);
+        assert!(reopened.is_epoch_current("alice-id",removed.auth_epoch));
+        assert_eq!(reopened.login_nickname("Alice",now+5).unwrap().token,removed.token);
+        drop(reopened);
+        let _=fs::remove_dir_all(dir);
     }
 
     #[test]

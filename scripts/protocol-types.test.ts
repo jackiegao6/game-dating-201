@@ -12,6 +12,11 @@ declare const game: GameView;
 declare const room: RoomView;
 ctx.send(minimal);
 ctx.send(draw);
+ctx.send({type:"login",nickname:"demo",pin:"48392175"});
+ctx.send({type:"set_account_pin",token:"fixture",new_pin:"48392175",disable:false});
+// @ts-expect-error disabling must be explicit, never inferred from missing new PIN.
+ctx.send({type:"set_account_pin",token:"fixture",current_pin:"48392175"});
+
 if (msg.type === "room_state") {
     const roomCode: string = msg.state.room;
     const ts: number = msg.state.now_ms;
