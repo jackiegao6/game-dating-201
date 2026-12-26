@@ -9,11 +9,7 @@ pub const SIZE: i32 = 15;
 const CELLS: usize = 225;
 
 /// 默认限时：整局 10 分钟，每步 30 秒。
-pub const DEFAULT_TOTAL_SECS: u32 = 600;
-pub const DEFAULT_MOVE_SECS: u32 = 30;
-/// 上限：总限时 4 小时，每步 10 分钟（超出会被钳制）。
-pub const MAX_TOTAL_SECS: u32 = 4 * 3600;
-pub const MAX_MOVE_SECS: u32 = 600;
+pub use protocol::{GOMOKU_DEFAULT_TOTAL_SECS as DEFAULT_TOTAL_SECS, GOMOKU_DEFAULT_MOVE_SECS as DEFAULT_MOVE_SECS, GOMOKU_MAX_TOTAL_SECS as MAX_TOTAL_SECS, GOMOKU_MAX_MOVE_SECS as MAX_MOVE_SECS};
 
 #[derive(Debug, Clone)]
 pub struct Gomoku {

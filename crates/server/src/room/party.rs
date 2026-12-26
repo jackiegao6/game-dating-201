@@ -9,8 +9,9 @@ pub(super) struct PartySeries {
 }
 
 fn eligible(count:usize)->Vec<GameKind>{
-    [GameKind::Gomoku,GameKind::DrawGuess,GameKind::Undercover,GameKind::Tank,GameKind::Fighter]
-        .into_iter().filter(|g|count>=g.min_players()&&count<=g.max_players()&&(*g!=GameKind::Gomoku||count==2)).collect()
+    let mut games=GameKind::ALL.into_iter().filter(|g|g.party_eligible(count)).collect::<Vec<_>>();
+    games.sort_by_key(GameKind::party_order);
+    games
 }
 fn station_points(points:i64)->u32{
     if points>=30 {3}else if points>=15 {2}else if points>0 {1}else{0}

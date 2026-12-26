@@ -2,23 +2,34 @@
 // JSON numbers, not bigint; integers must fit the JS safe integer range.
 // Optional fields accept Serde defaults/missing Option values for cross-version compatibility.
 
+export declare const DRAW_GUESS_DEFAULT_ROUNDS: 3;
 export declare const DRAW_GUESS_DRAW_MS: 90000;
+export declare const DRAW_GUESS_MAX_ROUNDS: 5;
 export declare const DRAW_GUESS_PICK_MS: 15000;
 export declare const DRAW_GUESS_REVEAL_MS: 5000;
 export declare const FIGHTER_BAMBOO_PAD_LEFT: 250;
 export declare const FIGHTER_BAMBOO_PAD_RADIUS: 65;
 export declare const FIGHTER_BAMBOO_PAD_RIGHT: 750;
 export declare const FIGHTER_DASH_COOLDOWN_MS: 700;
+export declare const FIGHTER_DEFAULT_SECS: 90;
 export declare const FIGHTER_DODGE_COOLDOWN_MS: 1200;
 export declare const FIGHTER_HEIGHT: 420;
 export declare const FIGHTER_HP: 100;
 export declare const FIGHTER_MAX_PLAYERS: 4;
+export declare const FIGHTER_MAX_SECS: 180;
+export declare const FIGHTER_MIN_SECS: 30;
 export declare const FIGHTER_RAIN_PUDDLE_LEFT: 290;
 export declare const FIGHTER_RAIN_PUDDLE_RADIUS: 85;
 export declare const FIGHTER_RAIN_PUDDLE_RIGHT: 710;
+export declare const FIGHTER_RULES_VERSION: 4;
 export declare const FIGHTER_WIDTH: 1000;
 export declare const FIGHTER_WIND_FLIP_MS: 6000;
+export declare const GAME_CONFIG_VERSION: 1;
 export declare const GOMOKU_CELLS: 225;
+export declare const GOMOKU_DEFAULT_MOVE_SECS: 30;
+export declare const GOMOKU_DEFAULT_TOTAL_SECS: 600;
+export declare const GOMOKU_MAX_MOVE_SECS: 600;
+export declare const GOMOKU_MAX_TOTAL_SECS: 14400;
 export declare const GOMOKU_SIZE: 15;
 export declare const MAX_CHAT_LEN: 120;
 export declare const MAX_GUESS_LEN: 40;
@@ -94,6 +105,8 @@ export type FighterArena =
   | "rain"
   | "rooftop";
 
+export type FighterArenaInfo = { "id": FighterArena; "title": string; "rule": string; };
+
 export type FighterEntity = { "player": PlayerId; "style": FighterStyle; "team"?: FighterTeam | null; "x": number; "y": number; "facing": number; "hp": number; "energy": number; "pose": FighterPose; "combo": number; "action_progress": number; "windup": boolean; "dash_ready_at_ms"?: number; "dodge_ready_at_ms"?: number; "evading"?: boolean; };
 
 export type FighterHit = { "attacker": PlayerId; "target": PlayerId; "style": FighterStyle; "damage": number; "x": number; "y": number; "blocked": boolean; "special": boolean; "evaded"?: boolean; };
@@ -162,12 +175,22 @@ export type GameAction =
   | { "type": "set_fighter_mode"; "mode": FighterMode; "team_pattern": number; }
   | { "type": "set_fighter_arena"; "arena": FighterArena; };
 
+export type GameCapability = { "game": GameKind; "rules_version": number; };
+
+export type GameCatalogEntry = { "kind": GameKind; "title": string; "min_players": number; "max_players": number; "max_active_players": number; "party_order": number; "description": string; "profile_rate": string; "profile_icon": string; "rules_version": number; "min_runtime_version": number; "create_time"?: TimeControl | null; "rules": Array<GameRuleSpec>; };
+
+export type GameConfiguration = { "version": number; "games": Array<GameCatalogEntry>; "fighter_arenas": Array<FighterArenaInfo>; };
+
 export type GameKind =
   | "gomoku"
   | "draw_guess"
   | "tank"
   | "undercover"
   | "fighter";
+
+export type GameRuleChoice = { "value": string; "wire_value": string; "label": string; };
+
+export type GameRuleSpec = { "id": string; "label": string; "hint": string; "view_field": string; "default_value": string; "require_present": boolean; "when"?: RuleVisibility | null; "current_format": RuleCurrentFormat; "choices": Array<GameRuleChoice>; "action": GameAction; "bindings": Array<RuleBinding>; };
 
 export type GameView =
   | { "kind": "gomoku"; "board": Array<number>; "turn": number; "phase": GomokuPhase; "your_stone": number; "last_move"?: number | null; "rematch": Array<PlayerId>; "black"?: PlayerId | null; "white"?: PlayerId | null; "can_place": boolean; "manual_start"?: boolean; "result_text"?: string | null; "undo_request"?: PlayerId | null; "total_secs": number; "move_secs": number; "total_deadline_ms": number; "move_deadline_ms": number; "time_paused": boolean; }
@@ -234,7 +257,18 @@ export type RoomView = { "room": string; "host": PlayerId; "you": PlayerId; "pla
 
 export type RoundScore = { "player": PlayerId; "gained": number; "guess_order"?: number | null; "is_drawer": boolean; };
 
+export type RuleBinding = { "action_field": string; "view_field": string; };
+
+export type RuleCurrentFormat =
+  | "none"
+  | "seconds"
+  | "kill_target";
+
+export type RuleVisibility = { "view_field": string; "equals": string; };
+
 export type ScoreEntry = { "player": PlayerId; "score": number; };
+
+export type ServerCapabilities = { "games": Array<GameKind>; "fighter_rules": number; "party"?: boolean; "catalog_version"?: number; "game_versions"?: Array<GameCapability>; };
 
 export type ServerMsg =
   | { "type": "welcome"; "room": string; "player_id": PlayerId; "token": string; "resumed": boolean; "user"?: UserProfile | null; "user_token"?: string | null; }

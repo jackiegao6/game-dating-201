@@ -1,5 +1,6 @@
 // 无状态大厅视图：输入数据与筛选条件，不读取 app 的可变 state。
 import { esc, gameTitle } from './view-utils.js';
+import { gameConfig } from './game-catalog.js';
 import { avatarHtml, overviewHtml, personalResultHtml, archiveFiltersHtml } from './player-profile.js';
 
 function fmtMatchTime(ts) {
@@ -107,9 +108,11 @@ export function roomsListHtml(rooms, pending, filter) {
     const spaces = Math.max(0, max - count);
     const online = Number(r.online_players ?? count);
     const active = r.phase === 'playing';
-    const spectate = active || (r.game_kind === 'gomoku' && count >= 2);
+    const activeCap=gameConfig(r.game_kind)?.max_active_players ?? max;
+    const spectatorSeats=activeCap<max;
+    const spectate=active || (spectatorSeats && count>=activeCap);
     const seatText = r.party_active?'派对赛进行中 · 原玩家可重连':spaces === 0 ? '已满' : spectate ? '剩 ' + spaces + ' 座位 · 可观战或候补'
-      : r.game_kind === 'gomoku' ? '剩 ' + Math.max(0, 2-count) + ' 对弈位'
+      : spectatorSeats ? '剩 ' + Math.max(0, activeCap-count) + ' 对弈位'
         : '剩 ' + spaces + ' 参战位';
     const ready = r.readiness?.open && r.readiness?.enforced
       ? '<span class="room-seat-badge">准备 ' + r.readiness.ready_count + '/' + r.readiness.required + '</span>' : '';

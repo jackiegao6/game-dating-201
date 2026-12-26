@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+mod catalog;
+
 pub type PlayerId = String;
 
 /// 房间码长度与字符表：去掉容易混淆的 0 / O / 1 / I / L。
@@ -34,35 +36,122 @@ pub enum GameKind {
 impl GameKind {
     pub const ALL: [Self; 5] = [Self::Gomoku, Self::DrawGuess, Self::Tank, Self::Undercover, Self::Fighter];
 
-    pub fn title(&self) -> &'static str {
-        match self {
-            GameKind::Gomoku => "五子棋",
-            GameKind::DrawGuess => "你画我猜",
-            GameKind::Tank => "坦克大战",
-            GameKind::Undercover => "谁是卧底",
-            GameKind::Fighter => "纸上擂台",
-        }
-    }
-    /// 该游戏房间允许的最大人数（观战不算，五子棋允许观战所以放宽）。
-    pub fn max_players(&self) -> usize {
-        match self {
-            GameKind::Gomoku => 8,
-            GameKind::DrawGuess => 8,
-            GameKind::Tank => TANK_MAX_PLAYERS,
-            GameKind::Undercover => UNDERCOVER_MAX_PLAYERS,
-            GameKind::Fighter => FIGHTER_MAX_PLAYERS,
-        }
-    }
-    pub fn min_players(&self) -> usize {
-        match self {
-            GameKind::Gomoku => 2,
-            GameKind::DrawGuess => 3,
-            GameKind::Tank => 2,
-            GameKind::Undercover => UNDERCOVER_MIN_PLAYERS,
-            GameKind::Fighter => 2,
-        }
+    pub fn title(&self) -> &'static str { catalog::metadata(*self).title }
+    /// Seats include spectators; active capacity does not.
+    pub fn max_players(&self) -> usize { catalog::metadata(*self).max_players }
+    pub fn min_players(&self) -> usize { catalog::metadata(*self).min_players }
+    pub fn max_active_players(&self) -> usize { catalog::metadata(*self).max_active_players }
+    pub fn party_order(&self) -> u8 { catalog::metadata(*self).party_order }
+    pub fn party_eligible(&self, players: usize) -> bool {
+        players >= self.min_players() && players <= self.max_active_players()
     }
 }
+
+/// Metadata revision, independent from individual gameplay/wire capability versions.
+pub const GAME_CONFIG_VERSION: u32 = 1;
+pub const FIGHTER_RULES_VERSION: u32 = 4;
+pub const GOMOKU_DEFAULT_TOTAL_SECS: u32 = 600;
+pub const GOMOKU_DEFAULT_MOVE_SECS: u32 = 30;
+pub const GOMOKU_MAX_TOTAL_SECS: u32 = 14400;
+pub const GOMOKU_MAX_MOVE_SECS: u32 = 600;
+pub const DRAW_GUESS_DEFAULT_ROUNDS: u8 = 3;
+pub const DRAW_GUESS_MAX_ROUNDS: u8 = 5;
+pub const FIGHTER_DEFAULT_SECS: u32 = 90;
+pub const FIGHTER_MIN_SECS: u32 = 30;
+pub const FIGHTER_MAX_SECS: u32 = 180;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameConfiguration {
+    pub version: u32,
+    pub games: Vec<GameCatalogEntry>,
+    pub fighter_arenas: Vec<FighterArenaInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameCatalogEntry {
+    pub kind: GameKind,
+    pub title: String,
+    pub min_players: usize,
+    pub max_players: usize,
+    pub max_active_players: usize,
+    pub party_order: u8,
+    pub description: String,
+    pub profile_rate: String,
+    pub profile_icon: String,
+    pub rules_version: u32,
+    /// Zero means the game predates the capabilities endpoint.
+    pub min_runtime_version: u32,
+    pub create_time: Option<TimeControl>,
+    pub rules: Vec<GameRuleSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameRuleChoice {
+    /// Stable HTML select value; wire_value is the canonical value in GameView/Action.
+    pub value: String,
+    pub wire_value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleCurrentFormat { None, Seconds, KillTarget }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleVisibility {
+    pub view_field: String,
+    pub equals: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleBinding {
+    pub action_field: String,
+    pub view_field: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameRuleSpec {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    pub view_field: String,
+    pub default_value: String,
+    pub require_present: bool,
+    pub when: Option<RuleVisibility>,
+    pub current_format: RuleCurrentFormat,
+    pub choices: Vec<GameRuleChoice>,
+    /// A typed action prototype. Bindings replace only its declared payload fields.
+    pub action: GameAction,
+    pub bindings: Vec<RuleBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FighterArenaInfo {
+    pub id: FighterArena,
+    pub title: String,
+    pub rule: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameCapability {
+    pub game: GameKind,
+    pub rules_version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerCapabilities {
+    pub games: Vec<GameKind>,
+    pub fighter_rules: u32,
+    #[serde(default)]
+    pub party: bool,
+    #[serde(default)]
+    pub catalog_version: u32,
+    #[serde(default)]
+    pub game_versions: Vec<GameCapability>,
+}
+
+pub fn game_configuration() -> GameConfiguration { catalog::configuration() }
+pub fn server_capabilities() -> ServerCapabilities { catalog::capabilities() }
 
 // ---------------------------------------------------------------------------
 // 客户端 -> 服务端

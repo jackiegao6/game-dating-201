@@ -1,12 +1,7 @@
 // Pure presentation helpers for the public game notebook. No credential or PII
 // beyond the public player nickname is needed to generate a local avatar.
-const GAMES = [
-  ['gomoku','五子棋','对弈胜率','●'],
-  ['draw_guess','你画我猜','第一名率','✎'],
-  ['tank','坦克大战','对局胜率','◇'],
-  ['undercover','谁是卧底','阵营胜率','?'],
-  ['fighter','纸上擂台','对局胜率','✦'],
-];
+import { GAME_CATALOG } from './game-catalog.js';
+const GAMES = GAME_CATALOG.map(g=>[g.kind,g.title,g.profile_rate,g.profile_icon]);
 export function avatarHtml(name, size='small') {
   let hash=2166136261;
   for(const c of String(name??'').toLowerCase()){ hash=Math.imul(hash^c.codePointAt(0),16777619); }
@@ -52,7 +47,7 @@ export function overviewHtml(profile) {
       '<div class="profile-meter" aria-hidden="true"><i style="width:'+pct+'%"></i></div><small class="profile-game-counts">'+esc(counts)+(unknown?' · '+unknown+' 未知':'')+'</small>'+
       '<small class="profile-game-points">战绩积分 '+number(g.recorded_points||0)+(g.missing_points?' · '+g.missing_points+' 场缺数据':'')+'</small></article>';
   }).join('');
-  const badges=[['初次上桌','1 局',total,1,'01'],['常驻玩家','10 局',total,10,'10'],['十次佳绩','10 胜 / 第一',wins,10,'★'],['四桌通行','体验全部游戏',activeGames,4,'4']];
+  const badges=[['初次上桌','1 局',total,1,'01'],['常驻玩家','10 局',total,10,'10'],['十次佳绩','10 胜 / 第一',wins,10,'★'],['四桌通行','体验 4 款游戏',activeGames,4,'4']];
   const stamps=badges.map(([name,goal,value,target,icon])=>'<div class="profile-stamp '+(value>=target?'unlocked':'locked')+'"><span>'+icon+'</span><div><b>'+name+'</b><small>'+goal+' · '+Math.min(value,target)+'/'+target+'</small></div></div>').join('');
   return '<div class="profile-totals"><div><small>当前累计积分</small><strong id="profile-account-points">'+(profile.account_points==null?'—':number(profile.account_points))+'</strong></div><div><small>已记录对局</small><strong id="profile-total-games">'+number(total)+'</strong></div><div><small>战绩收获积分</small><strong id="profile-history-points">'+number(earned)+'</strong></div></div>'+
     '<p class="profile-note">累计积分以账户为准；战绩积分只统计存档'+(missing?'（'+missing+' 场旧战绩没有积分数据）':'')+'，两者可能不同。</p>'+

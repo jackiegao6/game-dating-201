@@ -146,7 +146,7 @@ impl Room {
     }
 
     pub(super) fn ready_seat_count(&self) -> usize {
-        if self.kind() == GameKind::Gomoku { self.players.len().min(2) } else { self.players.len() }
+        self.players.len().min(self.kind().max_active_players())
     }
 
     pub(super) fn ready_open(&self) -> bool {

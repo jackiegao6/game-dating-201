@@ -1,19 +1,27 @@
 // @ts-check
-import { MAX_NAME_LEN, ROOM_CODE_LEN, DRAW_GUESS_DRAW_MS } from './protocol.generated.js';
+import { MAX_NAME_LEN, ROOM_CODE_LEN, GOMOKU_DEFAULT_TOTAL_SECS, GOMOKU_DEFAULT_MOVE_SECS } from './protocol.generated.js';
+import { GAME_CATALOG, GAME_KINDS, gameConfig, needsRuntimeCheck } from './game-catalog.js';
+import { gameCardArt } from './game-art.js';
 import { saveName } from './storage.js';
 import { esc, gameTitle } from './view-utils.js';
 import { matchesListHtml, leaderboardHtml, playerPanelShellHtml, playerPanelParts, roomsListHtml } from './lobby-views.js';
 import { findElement, requireElement } from './dom-types.js';
 import { isGameKind } from './wire-contract.js';
-import { fighterCompatibilityError } from './server-capabilities.js';
+import { gameCompatibilityError } from './server-capabilities.js';
 import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
+
+/** @param {string} field @param {string} prefix */
+function homeTimeOptions(field,prefix) {
+  const spec=gameConfig('gomoku')?.rules.find(r=>r.view_field===field);
+  return (spec?.choices??[]).map(c=>'<option value="'+esc(c.value)+'"'+(c.wire_value===spec?.default_value?' selected':'')+'>'+esc(prefix+(c.label==='不限'?'':' ')+c.label)+'</option>').join('');
+}
 
 // 大厅与加入页控制器：房间入口、列表请求、公开档案与事件绑定。
 /** @param {import("./controller-types.js").LobbyDeps} deps */
 export function createLobbyController({state, app, conn, account, sendOrQueue, render, clearGame, leaveToHomeLocal, go}) {
   const {displayName, userBarHtml, bindUserBar, ensureLogin, syncUserPoints} = account;
 
-  let checkingFighter=false;
+  let checkingCompatibility=false;
   /** @param {string} message */
   function reportVersionError(message){
     state.homeError=message;
@@ -22,11 +30,11 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
   /** @param {import("./protocol.generated.js").GameKind} game */
   async function createRoom(game) {
-    if(game==='fighter'){
-      if(checkingFighter)return;
-      checkingFighter=true;
-      const error=await fighterCompatibilityError();
-      checkingFighter=false;
+    if(needsRuntimeCheck(game)){
+      if(checkingCompatibility)return;
+      checkingCompatibility=true;
+      const error=await gameCompatibilityError(game);
+      checkingCompatibility=false;
       if(state.screen!=='home')return;
       if(error){reportVersionError(error);return;}
     }
@@ -42,13 +50,11 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     state.pendingName = name;
     saveName(name);
     state.homeError = '';
-    const time =
-      game === 'gomoku'
-        ? {
-            total_secs: Number(findElement('home-total',HTMLSelectElement)?.value ?? 600),
-            move_secs: Number(findElement('home-move',HTMLSelectElement)?.value ?? 30),
-          }
-        : null;
+    const defaults=gameConfig(game)?.create_time;
+    const time=defaults ? {
+      total_secs:Number(findElement('home-total',HTMLSelectElement)?.value ?? defaults.total_secs ?? GOMOKU_DEFAULT_TOTAL_SECS),
+      move_secs:Number(findElement('home-move',HTMLSelectElement)?.value ?? defaults.move_secs ?? GOMOKU_DEFAULT_MOVE_SECS),
+    } : null;
     const password = (findElement('home-password',HTMLInputElement)?.value || '').trim();
     const waitReady = findElement('home-wait-ready',HTMLInputElement)?.checked === true;
     ensureLogin(name, (user) => {
@@ -112,7 +118,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
 
   /** 快速加入：让服务端挑一个可加入的公开房间。 */
   async function quickJoin() {
-    if(state.roomFilter==='fighter'){const error=await fighterCompatibilityError();if(error){reportVersionError(error);return;}if(state.screen!=='home')return;}
+    const selected=state.roomFilter;
+    if(needsRuntimeCheck(selected)){const error=await gameCompatibilityError(selected);if(state.screen!=='home'||state.roomFilter!==selected)return;if(error){reportVersionError(error);return;}}
     const name = (findElement('name-input',HTMLInputElement)?.value || '').trim();
     if (!name) {
       state.homeError = '先起个昵称吧';
@@ -134,9 +141,10 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   async function requestRoomList() {
-    if(state.roomFilter==='fighter'){
-      const error=await fighterCompatibilityError();
-      if(state.screen!=='home'||state.roomFilter!=='fighter')return;
+    const selected=state.roomFilter;
+    if(needsRuntimeCheck(selected)){
+      const error=await gameCompatibilityError(selected);
+      if(state.screen!=='home'||state.roomFilter!==selected)return;
       if(error){
         state.roomFilter='';state.roomList=null;
         const select=findElement('room-filter',HTMLSelectElement);if(select)select.value='';
@@ -168,8 +176,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
 
   /** @param {string} nickname @param {import("./controller-types.js").GameFilter|null} game @param {number} page */
   async function requestPlayerMatches(nickname, game=null, page=0) {
-    if(game==='fighter'){
-      const error=await fighterCompatibilityError();
+    if(needsRuntimeCheck(game)){
+      const error=await gameCompatibilityError(game);
       const p=state.playerPanel;
       if(!p||p.nickname!==nickname||p.page!==page||p.game!==game)return;
       if(error){handleProfileError('store_error',error);return;}
@@ -337,46 +345,15 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
               <div class="field">
                 <label>创建房间</label>
                 <div class="game-pick">
-                  <button class="pick-btn" data-create="gomoku" type="button">
-                    <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m11 10 61-4 11 48-65 7Z" fill="#e9c78c"/><path d="m21 19 49-3m-46 14 48-4m-45 15 48-4m-44 16 47-5M27 12l10 43M44 11l10 43M61 9l10 44" stroke-width="1.6"/><circle cx="32" cy="28" r="7" fill="#39433a"/><circle cx="53" cy="26" r="7.4" fill="#fff9ed"/><circle cx="55" cy="46" r="7.3" fill="#39433a"/><circle cx="73" cy="36" r="6.7" fill="#fff9ed"/><path d="m5 7 1-4m1 9 4-3m80 3-6 6m8-1-5 3" stroke="#7b915c" stroke-width="2"/></g></svg></span>
-                    <strong>五子棋</strong>
-                    <span>2 人对弈，支持观战，15×15</span>
-                  </button>
-                  <button class="pick-btn" data-create="draw_guess" type="button">
-                    <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 8 62 5-6 45-62-4Z" fill="#fff8df"/><path d="M23 40c8-15 13-3 19-10s15-12 22 4M22 46c10-3 23 8 31 0" stroke="#bd735b" stroke-width="2.7"/><path d="m63 45 19-28 7 5-19 28-10 5Z" fill="#f1cb72"/><path d="m77 24 7 5m-21 17 7 4m-6-4-4 9" stroke-width="1.9"/><path d="m83 16 2-4 7 5-3 5Z" fill="#d9947d"/><path d="M4 22l6-4m-5 15 4-1m76 27 5-4" stroke="#ad6348"/></g></svg></span>
-                    <strong>你画我猜</strong>
-                    <span>3–8 人，每轮 ${DRAW_GUESS_DRAW_MS/1000} 秒，轮数可设</span>
-                  </button>
-                  <button class="pick-btn" data-create="tank" type="button">
-                    <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-9 47 36)"><path d="M25 15h12v43H24q-5 0-5-5V21q0-6 6-6ZM62 15h12q5 0 5 5v32q0 6-5 6H62" fill="#a0b7a5"/><path d="M24 24h8m-8 9h8m-8 9h8m37-18h8m-8 9h8m-8 9h8" stroke-width="1.5"/><rect x="33" y="17" width="33" height="38" rx="7" fill="#ccd8a8"/><circle cx="49.5" cy="36" r="11" fill="#8a9f74"/><path d="M46 36 45 5h9l-1 31Z" fill="#a0b77e"/></g><path d="m12 9 6 5m-8 5 7 2m67 37 6-2m-4-4 5 1" stroke="#b08851" stroke-width="2"/></g></svg></span>
-                    <strong>坦克大战</strong>
-                    <span>2–4 人实时对战，每人 3 条命</span>
-                  </button>
-                  <button class="pick-btn" data-create="undercover" type="button">
-                    <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none" xmlns="http://www.w3.org/2000/svg"><g stroke="#39433a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12h42q6 0 6 6v19q0 6-6 6H34l-11 9v-9h-9q-6 0-6-6V18q0-6 6-6Z" fill="#e6d3e8"/><path d="M42 27h40q6 0 6 6v17q0 6-6 6H72v9l-11-9H48q-6 0-6-6V33q0-6 6-6Z" fill="#f5e2b8"/><path d="M27 23a5 5 0 1 1 7 4c-2 2-3 3-3 5" stroke-width="2.6"/><circle cx="31" cy="37" r="1.8" fill="#39433a" stroke="none"/><path d="M58 38h20M58 45h12" stroke-width="2"/><path d="m8 8 2-4m2 7 4-2M88 8l-3 4m5 1 4 2" stroke="#8f6f4a" stroke-width="2"/></g></svg></span>
-                    <strong>谁是卧底</strong>
-                    <span>4–8 人，轮流描述 + 投票</span>
-                  </button>
-                  <button class="pick-btn" data-create="fighter" type="button">
-                    <span class="game-card-icon" aria-hidden="true"><svg viewBox="0 0 96 66" fill="none"><g stroke="#39433a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m48 2-7 18-18-5 10 15-13 11 20 0 5 21 11-19 19 6-10-17 12-11-20 2Z" fill="#f6d887"/><path d="m6 23 14-8 13 5 8 11-11 13-17 5-7-12Z" fill="#d9826b"/><path d="m90 23-14-8-13 5-8 11 11 13 17 5 7-12Z" fill="#7399a9"/><path d="m13 27 14-4 9 8m47-4-14-4-9 8M17 46l-4-12m66 12 4-12"/></g></svg></span>
-                    <strong>纸上擂台</strong>
-                    <span>2–4 人同屏实时格斗</span>
-                  </button>
+                  ${GAME_CATALOG.map(g=>'<button class="pick-btn" data-create="'+esc(g.kind)+'" type="button">'+gameCardArt(g.kind)+'<strong>'+esc(g.title)+'</strong><span>'+esc(g.description)+'</span></button>').join('')}
                 </div>
                 <div class="time-opts">
                   <span class="time-opts-title">五子棋限时</span>
                   <select id="home-total" aria-label="总限时">
-                    <option value="0">总限时不限</option>
-                    <option value="300">总限时 5 分钟</option>
-                    <option value="600" selected>总限时 10 分钟</option>
-                    <option value="900">总限时 15 分钟</option>
-                    <option value="1800">总限时 30 分钟</option>
+                    ${homeTimeOptions('total_secs','总限时')}
                   </select>
                   <select id="home-move" aria-label="每步限时">
-                    <option value="0">每步不限</option>
-                    <option value="15">每步 15 秒</option>
-                    <option value="30" selected>每步 30 秒</option>
-                    <option value="60">每步 60 秒</option>
+                    ${homeTimeOptions('move_secs','每步')}
                   </select>
                 </div>
                 <label class="ready-option" for="home-wait-ready">
@@ -406,7 +383,7 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
                 </div>
                 <div class="room-filter-row">
                   <label for="room-filter">游戏</label>
-                  <select id="room-filter" aria-label="筛选房间游戏">${['', 'gomoku', 'draw_guess', 'tank', 'undercover', 'fighter'].map(g => '<option value="' + g + '"' + (g === state.roomFilter ? ' selected' : '') + '>' + (g ? gameTitle(g) : '全部游戏') + '</option>').join('')}</select>
+                  <select id="room-filter" aria-label="筛选房间游戏">${['', ...GAME_KINDS].map(g => '<option value="' + g + '"' + (g === state.roomFilter ? ' selected' : '') + '>' + (g ? gameTitle(g) : '全部游戏') + '</option>').join('')}</select>
                   <span id="rooms-live-status" class="room-live-status" aria-live="polite">正在同步</span>
                 </div>
                 <div id="rooms-list" class="rooms-list">${roomsListHtml(visibleRooms(), state.roomList === null, state.roomFilter)}</div>
@@ -466,8 +443,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     roomFilter.addEventListener('change', async () => {
       const game=roomFilter.value;
       if (game !== '' && !isGameKind(game)) return;
-      if(game==='fighter'){
-        const error=await fighterCompatibilityError();
+      if(needsRuntimeCheck(game)){
+        const error=await gameCompatibilityError(game);
         if(!roomFilter.isConnected||roomFilter.value!==game)return;
         if(error){roomFilter.value=state.roomFilter;reportVersionError(error);return;}
       }

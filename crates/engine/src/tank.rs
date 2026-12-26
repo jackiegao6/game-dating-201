@@ -753,7 +753,7 @@ impl Game for TankGame {
                 if !matches!(self.phase, TankPhase::Lobby | TankPhase::Finished) {
                     return Err(GameError::new("wrong_phase", "游戏已经在进行中"));
                 }
-                if seats.len() < 2 {
+                if seats.len() < GameKind::Tank.min_players() {
                     return Err(GameError::new("not_enough_players", "至少需要 2 名玩家才能开始"));
                 }
                 Ok(self.start_round(seats, now_ms))
@@ -811,7 +811,7 @@ impl Game for TankGame {
             deadline_ms: self.deadline_ms,
             winner: self.winner.clone(),
             result_text: self.result_text.clone(),
-            can_start: actor == host && seats.len() >= 2 && matches!(self.phase, TankPhase::Lobby | TankPhase::Finished),
+            can_start: actor == host && seats.len() >= GameKind::Tank.min_players() && matches!(self.phase, TankPhase::Lobby | TankPhase::Finished),
             you_are_player: self.tanks.iter().any(|t| &t.player == actor),
             mode: self.mode,
             kill_target: self.kill_target,

@@ -258,7 +258,7 @@ pub struct FighterGame {
     arena:FighterArena,round_arena:FighterArena,round_started:u64,
 }
 impl FighterGame {
-    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:90,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None,arena:FighterArena::Dojo,round_arena:FighterArena::Dojo,round_started:0}}
+    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:FIGHTER_DEFAULT_SECS,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None,arena:FighterArena::Dojo,round_arena:FighterArena::Dojo,round_started:0}}
     fn style_for(&self, player:&PlayerId, index:usize)->FighterStyle{
         self.selections.get(player).copied().unwrap_or(FighterStyle::ALL[index%4])
     }
@@ -410,7 +410,7 @@ impl FighterGame {
 }
 impl Game for FighterGame {
     fn kind(&self)->GameKind{GameKind::Fighter}
-    fn minimum_players(&self)->usize{if self.mode==FighterMode::Teams{4}else{2}}
+    fn minimum_players(&self)->usize{if self.mode==FighterMode::Teams{4}else{GameKind::Fighter.min_players()}}
     fn phase_label(&self)->&'static str{match self.phase{FighterPhase::Lobby=>"waiting",FighterPhase::Playing=>"playing",FighterPhase::Finished=>"ended"}}
     fn handle(&mut self,seats:&[PlayerId],host:&PlayerId,actor:&PlayerId,action:GameAction,now:u64)->Result<Vec<String>,GameError>{
         match action {
@@ -446,7 +446,7 @@ impl Game for FighterGame {
                 self.selections.insert(actor.clone(),style);
                 Ok(vec![])
             }
-            GameAction::SetFighterRules{secs}=>{self.secs=secs.clamp(30,180);Ok(vec![format!("房主设置格斗限时 {} 秒",self.secs)])}
+            GameAction::SetFighterRules{secs}=>{self.secs=secs.clamp(FIGHTER_MIN_SECS,FIGHTER_MAX_SECS);Ok(vec![format!("房主设置格斗限时 {} 秒",self.secs)])}
             _=>Err(GameError::new("wrong_game","纸上擂台不支持该动作")),
         }
     }

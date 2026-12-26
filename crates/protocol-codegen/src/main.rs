@@ -303,7 +303,9 @@ fn artifacts(root:&Path)->Result<Vec<(&'static str,String)>>{
     let (schemas,constants)=generate(&source)?;
     Ok(vec![("web/js/protocol.generated.js",javascript(&schemas,&constants)),
         ("web/js/protocol.generated.d.ts",declarations(&schemas,&constants)),
-        ("scripts/fixtures/protocol-wire.generated.json",fixtures())])
+        ("scripts/fixtures/protocol-wire.generated.json",fixtures()),
+        ("web/js/game-config.generated.js",format!("{HEADER}export const GAME_CONFIG = {};\n",serde_json::to_string_pretty(&protocol::game_configuration()).map_err(|e|e.to_string())?)),
+        ("web/js/game-config.generated.d.ts",format!("{HEADER}import type {{ GameConfiguration }} from './protocol.generated.js';\nexport declare const GAME_CONFIG: GameConfiguration;\n"))])
 }
 fn run(check:bool)->Result<()>{
     let root=root();

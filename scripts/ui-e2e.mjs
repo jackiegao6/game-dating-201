@@ -2534,6 +2534,84 @@ async function testFighterTeamsUi(){
   }finally{pages.forEach(p=>p.close());}
 }
 
+async function testGameConfigUi(){
+  console.log('\n== Rust-generated game catalog and rules ==');
+  const host=await Page.open(APP),suffix=Date.now().toString(36).slice(-5);let guest;
+  try {
+    await host.wait("!!document.querySelector('#name-input')",'catalog lobby');
+    await resetToGuest(host,'catalog guest');
+    const catalog=await host.eval(`(async()=>{
+      const {GAME_CONFIG}=await import('/js/game-config.generated.js');
+      const {validateWire}=await import('/js/wire-contract.js');
+      const caps=await fetch('/api/capabilities').then(r=>r.json());
+      return {
+        cards:GAME_CONFIG.games.every(g=>{const b=document.querySelector('[data-create='+g.kind+']');return !!b&&b.querySelector('strong').textContent===g.title&&b.textContent.includes(g.description)}),
+        filters:[...document.querySelector('#room-filter').options].slice(1).map(o=>o.value).join(',')===GAME_CONFIG.games.map(g=>g.kind).join(','),
+        runtime:validateWire('ServerCapabilities',caps,{strict:true})===null&&caps.catalog_version===GAME_CONFIG.version&&GAME_CONFIG.games.every(g=>caps.game_versions.some(v=>v.game===g.kind&&v.rules_version===g.rules_version))
+      };
+    })()`);
+    ok(catalog.cards,'all lobby cards render from generated metadata');
+    ok(catalog.filters,'filter options match Rust game list');
+    ok(catalog.runtime,'running backend capability versions match generated catalog');
+    ok(await host.eval("document.querySelector('#home-total').value==='600'&&document.querySelector('#home-move').value==='30'"),'default create time from Rust');
+    await setSelect(host,'#home-total','900');
+    await setSelect(host,'#home-move','60');
+    await setInput(host,'#name-input','CatalogH'+suffix);
+    await host.eval("document.querySelector('#home-wait-ready').checked=true;document.querySelector('[data-create=gomoku]').click()");
+    const code=await host.wait("(()=>{const t=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(t||'')?t:''})()",'catalog room');
+    guest=await Page.open(APP+'/r/'+code);
+    await guest.wait("!!document.querySelector('#join-name')",'catalog guest joins');
+    await setInput(guest,'#join-name','CatalogG'+suffix);
+    await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('#players .chip').length===2",'two player seats');
+    await host.send('Page.bringToFront');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    await host.wait("document.querySelector('#room-settings').open&&document.querySelector('#gm-set-total')?.value==='900'&&document.querySelector('#gm-set-move')?.value==='60'",'create time applied');
+    ok(true,'create time chosen with generated options reaches server');
+    const field=async(id,value,label)=>{
+      const selector='#'+id;
+      await host.wait("!!document.querySelector("+JSON.stringify(selector)+")",'field '+id);
+      await setSelect(host,selector,value);
+      await host.wait("document.querySelector("+JSON.stringify(selector)+")?.value==="+JSON.stringify(value),'server echoed '+id);
+      await guest.wait("document.querySelector('label[for="+id+"]')?.parentElement.querySelector('.setting-value')?.textContent==="+JSON.stringify(label),'guest sees read-only '+id);
+      ok(true,id+' updates host and read-only guest');
+    };
+    const switchTo=async kind=>{
+      await setSelect(host,'#switch-game',kind);
+      await host.eval("document.querySelector('#switch-game-btn').click()");
+      await host.wait("document.querySelector('.room').dataset.gameKind==="+JSON.stringify(kind),'switch '+kind);
+      await guest.wait("document.querySelector('.room').dataset.gameKind==="+JSON.stringify(kind),'guest switch '+kind);
+    };
+    await field('gm-set-total','300','5 分钟');
+    await field('gm-set-move','15','15 秒');
+    ok(await host.eval("document.querySelector('#gm-set-total').value==='300'"),'grouped time action preserves other value');
+    await switchTo('draw_guess');
+    await field('dg-mode','loose','宽松（包含答案也算）');
+    await field('dg-rounds','5','5 轮');
+    await field('dg-level','hard','进阶（三字 / 四字）');
+    await switchTo('tank');
+    await field('tk-mode','kills','先到 N 杀（无限重生）');
+    await field('tk-kills','10','先到 10 杀');
+    await field('tk-map','2','地图 2');
+    ok(await host.eval("document.querySelector('#tk-kills').value==='10'&&document.querySelector('#tk-mode').value==='kills'"),'tank grouped action preserves mode and target');
+    await field('tk-mode','elimination','每人 3 条命淘汰');
+    await host.wait("!document.querySelector('#tk-kills')",'hide kill target');
+    ok(true,'conditional setting hides when mode changes');
+    await switchTo('undercover');
+    await field('uc-vote-mode','blind','盲投（全部投完再亮票）');
+    await field('uc-runoff-mode','on','一次加赛（15 秒）');
+    await switchTo('fighter');
+    await field('fg-mode','teams','2v2 组队（4 人）');
+    await field('fg-team-pattern','2','P1 + P4 对 P2 + P3');
+    await field('fg-arena','rooftop','风起屋顶 · 空中受到横风影响，每 6 秒换向');
+    await field('fg-secs','60','1 分钟');
+    ok(await host.eval("document.querySelector('#fg-team-pattern').value==='2'&&document.querySelector('#fg-mode').value==='teams'"),'fighter grouped fields preserved');
+    await field('fg-mode','solo','自由乱斗（2–4 人）');
+    await host.wait("!document.querySelector('#fg-team-pattern')",'hide team pattern');
+    ok(host.errors.length===0&&guest.errors.length===0,'configuration flow has no JS exceptions');
+  } finally { host.close();guest?.close(); }
+}
+
 async function testLegacyFighterGuard(){
   console.log('\n== Legacy runtime / new frontend mismatch ==');
   const page=await Page.open(APP);
@@ -2552,6 +2630,7 @@ async function testLegacyFighterGuard(){
 }
 
 try {
+  if(process.env.UI_GAME_CONFIG_ONLY==='1'){await testGameConfigUi();console.log('Game config UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
   if(process.env.UI_RUNTIME_ONLY==='1'){
     await testTankUi();

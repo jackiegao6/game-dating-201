@@ -11,7 +11,7 @@ use crate::{Game, GameError, MatchOutcome, PlayerAward};
 use protocol::*;
 
 pub use protocol::{DRAW_GUESS_PICK_MS as PICK_MS, DRAW_GUESS_DRAW_MS as DRAW_MS, DRAW_GUESS_REVEAL_MS as REVEAL_MS};
-pub const MAX_ROUNDS: u32 = 3;
+pub const MAX_ROUNDS: u32 = DRAW_GUESS_DEFAULT_ROUNDS as u32;
 /// 作画时间过半自动揭示答案首字。
 pub const HINT_AFTER_MS: u64 = DRAW_MS / 2;
 /// 本轮猜错达到这么多次也会揭示首字。
@@ -27,7 +27,7 @@ pub const MAX_TOTAL_POINTS: usize = 18_000;
 pub const LOOSE_MIN_GUESS_CHARS: usize = 2;
 /// 轮数设置：0 表示每人画一次（开局按实际人数定轮数），1–MAX_ROUNDS_SETTING 为固定轮数。
 pub const ROUNDS_PER_PLAYER: u8 = 0;
-pub const MAX_ROUNDS_SETTING: u8 = 5;
+pub use protocol::DRAW_GUESS_MAX_ROUNDS as MAX_ROUNDS_SETTING;
 
 #[derive(Debug, Clone)]
 pub struct DrawGuess {
@@ -113,7 +113,7 @@ impl DrawGuess {
     /// 轮数设置换算成实际总轮数：0 = 每人画一次（按开局人数，限制 3–8），否则固定值。
     fn planned_max_rounds(&self, seats: &[PlayerId]) -> u32 {
         if self.rounds_setting == ROUNDS_PER_PLAYER {
-            seats.len().clamp(3, 8) as u32
+            seats.len().clamp(GameKind::DrawGuess.min_players(),GameKind::DrawGuess.max_active_players()) as u32
         } else {
             self.rounds_setting as u32
         }
@@ -166,7 +166,7 @@ impl DrawGuess {
     /// 进入下一轮（轮次 +1）。人数不足时回到 Lobby 等待。
     fn next_round(&mut self, seats: &[PlayerId], now_ms: u64) -> Vec<String> {
         let seats: Vec<PlayerId> = seats.to_vec();
-        if seats.len() < 3 {
+        if seats.len() < GameKind::DrawGuess.min_players() {
             self.phase = DgPhase::Lobby;
             self.deadline_ms = 0;
             self.word = None;
@@ -411,7 +411,7 @@ impl DrawGuess {
             you_are_drawer,
             you_guessed,
             you_are_player,
-            can_start: actor == host && seats.len() >= 3 && matches!(self.phase, DgPhase::Lobby | DgPhase::Finished),
+            can_start: actor == host && seats.len() >= GameKind::DrawGuess.min_players() && matches!(self.phase, DgPhase::Lobby | DgPhase::Finished),
             can_pick: you_are_drawer && self.phase == DgPhase::Choosing,
             ranking: self.ranking(),
             loose_matching: self.loose_matching,
@@ -444,7 +444,7 @@ impl Game for DrawGuess {
                 if !matches!(self.phase, DgPhase::Lobby | DgPhase::Finished) {
                     return Err(GameError::new("wrong_phase", "游戏已经在进行中"));
                 }
-                if seats.len() < 3 {
+                if seats.len() < GameKind::DrawGuess.min_players() {
                     return Err(GameError::new("not_enough_players", "至少需要 3 名玩家才能开始"));
                 }
                 self.round = 0;

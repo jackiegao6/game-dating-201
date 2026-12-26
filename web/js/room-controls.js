@@ -1,6 +1,7 @@
 // @ts-check
 // 房间准备、切换游戏和设置同步。UI 输入、服务器快照和连接状态显式传入。
 import { esc, gameTitle } from './view-utils.js';
+import { gameConfig } from './game-catalog.js';
 import { gameFieldsHtml } from './room-settings.js';
 import { setText, setMarkup } from './dom-patch.js';
 
@@ -37,11 +38,12 @@ export function renderReadiness(shell, v, status) {
 export function updateSwitchButton(shell, v, status) {
   const selected = v?.switch_games?.find(x => x.game_kind === shell.switchSelect.value);
   const count = v?.players?.length || 0;
+  const activeCap=selected ? gameConfig(selected.game_kind)?.max_active_players ?? selected.max_players : 0;
   shell.switchSelect.disabled = status !== 'open';
   shell.switchButton.disabled = !selected || status !== 'open' || count > selected.max_players;
   setText(shell.switchHint,!selected ? '仅等待与结算时可切换，原房间链接不变。'
     : count < selected.min_players ? '可先切换，再邀请朋友；至少 ' + selected.min_players + ' 人开局。'
-      : selected.game_kind === 'gomoku' && count > 2 ? '前两位玩家对弈，其余好友可观战。'
+      : activeCap<selected.max_players && count>activeCap ? (activeCap===2?'前两位玩家对弈，其余好友可观战。':'前 '+activeCap+' 位玩家参战，其余好友可观战。')
         : '切换后按新游戏规则重新准备，不会移除任何玩家。');
 }
 
@@ -59,8 +61,9 @@ function renderSwitchGame(shell, v, status) {
     shell.switchKey = key;
     shell.switchSelect.innerHTML = '<option value="">选择下一款游戏</option>' + choices.map(g => {
       const full = v.players.length > g.max_players;
+      const activeCap=gameConfig(g.game_kind)?.max_active_players ?? g.max_players;
       return '<option value="' + esc(g.game_kind) + '"' + (full ? ' disabled' : '') + '>'
-        + esc(gameTitle(g.game_kind)) + ' · ' + (g.game_kind === 'gomoku' ? '2 人对弈 / 可观战' : g.min_players + '–' + g.max_players + ' 人') + (full ? '（人数超限）' : '') + '</option>';
+        + esc(gameTitle(g.game_kind)) + ' · ' + (activeCap<g.max_players ? activeCap+' 人对弈 / 可观战' : g.min_players+'–'+g.max_players+' 人') + (full ? '（人数超限）' : '') + '</option>';
     }).join('');
     if (choices.some(g => g.game_kind === selected && v.players.length <= g.max_players)) shell.switchSelect.value = selected;
   }

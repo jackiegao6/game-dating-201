@@ -3,12 +3,8 @@ import { FIGHTER_WIDTH as W,FIGHTER_HEIGHT as H,
   FIGHTER_BAMBOO_PAD_LEFT,FIGHTER_BAMBOO_PAD_RIGHT,FIGHTER_BAMBOO_PAD_RADIUS,
   FIGHTER_RAIN_PUDDLE_LEFT,FIGHTER_RAIN_PUDDLE_RIGHT,FIGHTER_RAIN_PUDDLE_RADIUS } from '../protocol.generated.js';
 
-export const ARENAS=[
-  {id:'dojo',title:'纸绘道场',rule:'标准擂台 · 无地形影响'},
-  {id:'bamboo',title:'竹林弹台',rule:'踩绿色弹台跳跃，会跳得更高'},
-  {id:'rain',title:'雨夜石桥',rule:'蓝色积水区会降低地面移动速度'},
-  {id:'rooftop',title:'风起屋顶',rule:'空中受到横风影响，每 6 秒换向'},
-];
+import { GAME_CONFIG } from '../game-config.generated.js';
+export const ARENAS=GAME_CONFIG.fighter_arenas;
 export const arenaInfo=id=>ARENAS.find(a=>a.id===id)||ARENAS[0];
 const GROUND=H-59;
 export function drawFighterArena(c,id){
