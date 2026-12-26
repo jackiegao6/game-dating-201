@@ -91,6 +91,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             break;
                         }
                     }
+                    Some(OutMsg::Realtime(bytes)) => {
+                        if sink.send(Message::Text(bytes)).await.is_err() { break; }
+                    }
                     Some(OutMsg::Close(code)) => {
                         // 带关闭码通知对端原因：4001 = 被同账号的另一个连接顶替，前端据此不再自动重连
                         let frame = CloseFrame { code, reason: Utf8Bytes::from_static("replaced") };
@@ -179,7 +182,7 @@ async fn handle_text(
         ClientMsg::FighterInput { input } => gameplay::realtime_input(req, engine::RealtimeInput::Fighter(input)).await,
         ClientMsg::Guess { text } => gameplay::guess(req, last_guess, text).await,
         ClientMsg::Sync => gameplay::sync(req).await,
-        ClientMsg::Ping => out.send(ServerMsg::Pong),
+        ClientMsg::Ping => out.send(ServerMsg::Pong { performance: state.performance.snapshot() }),
     }
 }
 

@@ -24,6 +24,8 @@ use crate::store::Store;
 #[derive(Debug, Clone)]
 pub enum OutMsg {
     Msg(ServerMsg),
+    /// An already encoded public realtime frame; Utf8Bytes clones share the allocation.
+    Realtime(axum::extract::ws::Utf8Bytes),
     /// 服务端主动关闭连接，附带 WebSocket 关闭码（4001 = 同一账号在另一个标签页打开了该房间，被顶替）。
     Close(u16),
 }

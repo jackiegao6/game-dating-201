@@ -11,7 +11,7 @@ import { setMarkup } from "../dom-patch.js";
 const CELL = 40;
 const W = COLS * CELL;
 const H = ROWS * CELL;
-const INTERP_MS = 80;
+const INTERP_MS = 70;
 const COLORS = ['#38bdf8', '#fb7185', '#facc15', '#4ade80'];
 const DIR_KEYS = {
   ArrowUp: 0, KeyW: 0,
@@ -113,7 +113,7 @@ export function createTank(stage, ctx) {
 
   // ------------------------------------------------------------------ 插值取样
   function sampleTicks() {
-    const sample = buffer.sample(ctx.serverNow() - INTERP_MS);
+    const sample = buffer.sample(buffer.playoutTime(performance.now(),INTERP_MS,ctx.serverNow()));
     if (!sample) return null;
     const {before:a, after:b, ratio:k} = sample;
     if (a === b) return b;
@@ -535,7 +535,7 @@ export function createTank(stage, ctx) {
     if (phase !== prev || (phase === 'playing' && buffer.length === 0)) {
       buffer.clear();
       if (phase === 'playing') {
-        buffer.push({seq:g.seq, now_ms:ctx.serverNow(), tanks:g.tanks||[], bullets:g.bullets||[], broken:[], blasts:[]});
+        buffer.push({seq:g.seq, now_ms:ctx.serverNow(), tanks:g.tanks||[], bullets:g.bullets||[], broken:[], blasts:[]},null);
       }
     }
     $wrap.dataset.phase = phase;
@@ -553,7 +553,7 @@ export function createTank(stage, ctx) {
   }
 
   function onTick(tick) {
-    if (!view || view.phase !== 'playing' || !buffer.push(tick)) return;
+    if (!view || view.phase !== 'playing' || !buffer.push(tick,document.hidden?null:performance.now())) return;
     if (tick.broken && tick.broken.length) {
       for (const idx of tick.broken) {
         if (idx >= 0 && idx < map.length) map[idx] = 0;
@@ -570,14 +570,15 @@ export function createTank(stage, ctx) {
 
   const runtime = createRealtimeRuntime({
     draw:loop, running:()=>view?.phase==='playing',
-    observe:$wrap, resize, onKeyDown, onKeyUp, release:onBlur,
+    observe:$wrap, resize, onKeyDown, onKeyUp, release:onBlur, onVisibilityChange:()=>buffer.resetTiming(),
   });
   function destroy() { runtime.destroy(); stage.innerHTML = ''; }
   scheduleFrame();
   return {
     update, destroy,
     onMessage(msg) { if (msg.type === 'tank_tick') onTick(msg.tick); },
-    connectionChanged(open) { if (!open) clearLocalInputs(); },
+    connectionChanged(open) { if (!open) {clearLocalInputs();buffer.clear();} },
+    performance(){return {...runtime.stats(),...buffer.networkStats()};},
   };
 }
 

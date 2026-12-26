@@ -440,3 +440,22 @@ async fn broadcast_sends_full_strokes_only_to_stale_conns() {
     expect_draw(&mut rx5, true, 0, "撤销后新连接拿到完整空画布");
     drain(&mut rx1);
 }
+
+
+#[test]
+fn shared_realtime_frame_encodes_once_and_does_not_drop_delta_for_fast_client() {
+    let mut room=Room::new("TICK".into(),Box::new(engine::fighter::FighterGame::new()));
+    let (a,_,mut a_rx)=seat("p1",8);
+    let (b,_,mut b_rx)=seat("p2",8);
+    let (c,c_tx,_c_rx)=seat("p3",1);
+    room.players.extend([a,b,c]);room.host="p1".into();
+    c_tx.try_send(OutMsg::Close(1000)).unwrap();
+    let message=ServerMsg::FighterTick{tick:protocol::FighterTick{seq:1,now_ms:1000,wind:0,fighters:vec![],hits:vec![]}};
+    let stats=room.send_realtime(message);
+    assert_eq!(stats.encoded_frames,1);assert_eq!(stats.frame_recipients,2);assert_eq!(stats.slow_disconnects,1);
+    let OutMsg::Realtime(a)=a_rx.try_recv().unwrap()else{panic!("expected shared frame")};
+    let OutMsg::Realtime(b)=b_rx.try_recv().unwrap()else{panic!("expected shared frame")};
+    assert_eq!(a.as_str(),b.as_str());assert_eq!(a.as_str().as_ptr(),b.as_str().as_ptr());
+    assert!(matches!(serde_json::from_str::<ServerMsg>(a.as_str()).unwrap(),ServerMsg::FighterTick{..}));
+    assert!(!room.slot("p3").unwrap().online());
+}

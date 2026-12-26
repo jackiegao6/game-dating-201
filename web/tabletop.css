@@ -582,3 +582,17 @@ body {
 @media(prefers-reduced-motion:reduce){
   .room :is(.timer-text,.tk-timer,.gm-clock .v).countdown-pulse { animation:none; }
 }
+
+
+/* Opt-in, low-frequency realtime diagnostic paper strip. */
+.perf-panel[hidden] { display: none; }
+.perf-panel { border: 1.5px solid #86896a; border-radius: 11px 9px 13px 8px; padding: 9px 12px; margin-bottom: 12px; background: #fff5dc; box-shadow: 2px 2px #48513a26; min-width: 0; }
+.perf-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; color:#39433a; }
+.perf-heading small { color:#72765e; font-size:11px; }
+.perf-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:6px; }
+.perf-metric { display:flex; flex-direction:column; min-width:0; padding:6px 8px; border:1px dashed #a6a58c; border-radius:7px; background:#fff9ea; }
+.perf-metric small { color:#62694e; font-size:11px; line-height:1.2; }
+.perf-metric b { color:#39433a; font-size:16px; line-height:1.3; font-variant-numeric:tabular-nums; }
+.perf-metric em { color:#77735e; font-style:normal; font-size:10px; overflow-wrap:anywhere; }
+@media(max-width:800px){.perf-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
+@media(max-width:460px){.perf-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.perf-panel{padding:8px;}.perf-metric{padding:5px 6px;}}

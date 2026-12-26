@@ -409,7 +409,29 @@ pub enum ServerMsg {
     /// 一次性提示（toast），不进日志。
     Notice { text: String },
     Error { code: String, message: String },
-    Pong,
+    Pong {
+        /// Optional global server diagnostics; legacy binaries only return {type:"pong"}.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        performance: Option<RealtimePerformance>,
+    },
+}
+
+/// A bounded recent window of the realtime scheduler, not network RTT.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RealtimePerformance {
+    pub window_ms: u32,
+    pub tick_hz: f64,
+    pub tick_avg_ms: f64,
+    pub tick_p95_ms: f64,
+    pub tick_max_ms: f64,
+    pub lock_wait_avg_ms: f64,
+    pub over_budget_ticks: u32,
+    pub rooms_scanned: usize,
+    pub active_rooms: usize,
+    pub encoded_frames: u64,
+    pub frame_recipients: u64,
+    pub encode_avg_ms: f64,
+    pub slow_disconnects: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

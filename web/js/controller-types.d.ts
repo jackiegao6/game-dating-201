@@ -39,11 +39,17 @@ export interface PlayerPanel {
   loadedGame: GameFilter | null;
   loadedPage: number | null;
 }
+export interface GamePerformance {
+  running: boolean; paused: boolean; fps: number|null;
+  framesHz: number|null; jitterMs: number|null;
+  delayMs: number|null; localDelayMs: number|null; holdPct: number|null;
+}
 export interface GameController {
   update(game: GameView, room: RoomView): void;
   destroy(): void;
   onMessage?(msg: GameEvent): void;
   connectionChanged?(open: boolean): void;
+  performance?(): GamePerformance;
 }
 export interface RoomShell {
   title: HTMLElement; code: HTMLElement; copy: HTMLButtonElement;

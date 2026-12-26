@@ -249,6 +249,8 @@ export type PlayerView = { "id": PlayerId; "name": string; "online": boolean; "i
 
 export type ReadinessView = { "enforced": boolean; "open": boolean; "ready_count": number; "required": number; "minimum": number; "all_ready": boolean; };
 
+export type RealtimePerformance = { "window_ms": number; "tick_hz": number; "tick_avg_ms": number; "tick_p95_ms": number; "tick_max_ms": number; "lock_wait_avg_ms": number; "over_budget_ticks": number; "rooms_scanned": number; "active_rooms": number; "encoded_frames": number; "frame_recipients": number; "encode_avg_ms": number; "slow_disconnects": number; };
+
 export type ReplayName = { "player": PlayerId; "name": string; };
 
 export type RoomSummary = { "room": string; "game_kind": GameKind; "host": string; "players": number; "online_players"?: number; "max_players": number; "readiness"?: ReadinessView; "phase": string; "locked": boolean; "party_active"?: boolean; };
@@ -284,7 +286,7 @@ export type ServerMsg =
   | { "type": "room_list"; "rooms": Array<RoomSummary>; "game"?: GameKind | null; }
   | { "type": "notice"; "text": string; }
   | { "type": "error"; "code": string; "message": string; }
-  | { "type": "pong"; };
+  | { "type": "pong"; "performance"?: RealtimePerformance | null; };
 
 export type Stroke = { "points": Array<[number, number]>; "color": string; "width": number; "sid"?: number; };
 

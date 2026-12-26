@@ -2,6 +2,7 @@
 
 mod room;
 mod profile;
+mod performance;
 mod auth;
 mod state;
 mod store;
@@ -91,14 +92,22 @@ async fn tick_loop(state: AppState) {
 /// 每 33ms 推进坦克大战等实时游戏：调用引擎 `tick_realtime` 拿到紧凑帧广播给房间所有在线连接；
 /// 发生击毁/结束等状态变化时再广播一次 `room_state`（视图命数/阶段/胜者 + 日志）。
 async fn realtime_loop(state: AppState) {
-    let mut interval = tokio::time::interval(Duration::from_millis(33));
+    let mut interval = tokio::time::interval(performance::TICK_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let now = now_ms();
-        for (_, arc) in state.room_list().await {
-            arc.lock().await.advance_realtime(now);
+        let start=Instant::now();
+        let now=now_ms();
+        let rooms=state.room_list().await;
+        let mut work=performance::TickWork{rooms_scanned:rooms.len(),..Default::default()};
+        let mut lock_wait=Duration::ZERO;
+        for (_, arc) in rooms {
+            let before_lock=Instant::now();
+            let mut room=arc.lock().await;
+            lock_wait+=before_lock.elapsed();
+            work.add(room.advance_realtime(now));
         }
+        state.performance.record(start,start.elapsed(),lock_wait,work);
     }
 }
 

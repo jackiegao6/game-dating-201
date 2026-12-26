@@ -161,9 +161,10 @@ export function createFighter(stage,ctx){
   }
   function sample(){
     if(!buffer.length)return view?.fighters||[];
-    const now=ctx.serverNow(),mine=ctx.me();
-    // Shorter interpolation delay for the local avatar; remote avatars remain smooth.
-    return buffer.latest.fighters.map(f=>sampleAt(f,now-(f.player===mine?25:65)));
+    const now=performance.now(),serverNow=ctx.serverNow(),mine=ctx.me();
+    // One tick plus headroom for self; remote avatars use a deeper timeline.
+    const local=buffer.playoutTime(now,45,serverNow),remote=buffer.playoutTime(now,70,serverNow);
+    return buffer.latest.fighters.map(f=>sampleAt(f,f.player===mine?local:remote));
   }
   function renderSelection(){
     selection.hidden=view?.phase==='playing';
@@ -288,7 +289,7 @@ export function createFighter(stage,ctx){
     for(const p of ctx.view()?.players||[])knownNames.set(p.id,p.name);
     view=g;roundKey=nextKey;
     if(phaseChanged){buffer.clear();particles=[];release();}
-    if(g.phase==='playing'&&!buffer.length)buffer.push({seq:g.seq,now_ms:ctx.serverNow(),fighters:g.fighters,hits:[],wind:g.wind??0});
+    if(g.phase==='playing'&&!buffer.length)buffer.push({seq:g.seq,now_ms:ctx.serverNow(),fighters:g.fighters,hits:[],wind:g.wind??0},null);
     if(g.phase!=='playing'){paintCountdown(timer,null,{format:'clock'});lastWire='';}
     const ids=g.fighters.length?g.fighters.map(f=>f.player):(ctx.view()?.players||[]).map(p=>p.id);
     slotNumbers=new Map(ids.map((p,i)=>[p,i]));
@@ -297,7 +298,7 @@ export function createFighter(stage,ctx){
     renderScenery();renderSelection();renderOverlay();updateHud(buffer.latest?.fighters||g.fighters);resize();schedule();
   }
   function onFighterTick(tick){
-    if(view?.phase!=='playing'||!buffer.push(tick))return;
+    if(view?.phase!=='playing'||!buffer.push(tick,document.hidden?null:performance.now()))return;
     const at=performance.now();
     for(const hit of tick.hits){
       particles.push({...hit,t:at});
@@ -308,7 +309,7 @@ export function createFighter(stage,ctx){
   }
   const runtime=createRealtimeRuntime({
     draw:frame,running:()=>view?.phase==='playing',observe:canvas,resize,
-    onKeyDown:keydown,onKeyUp:keyup,release,heartbeat,
+    onKeyDown:keydown,onKeyUp:keyup,release,heartbeat,onVisibilityChange:()=>buffer.resetTiming(),
   });
   function destroy(){runtime.destroy();stage.innerHTML='';}
   drawFighterArena(scenery.getContext('2d'),'dojo');sceneryKey='dojo';
@@ -316,6 +317,7 @@ export function createFighter(stage,ctx){
   return {
     update,destroy,
     onMessage(msg){if(msg.type==='fighter_tick')onFighterTick(msg.tick);},
-    connectionChanged(open){if(!open){pressed.clear();pointers.clear();input=EMPTY();lastWire='';buttons.forEach(b=>b.classList.remove('active'));}},
+    connectionChanged(open){if(!open){pressed.clear();pointers.clear();input=EMPTY();lastWire='';buffer.clear();buttons.forEach(b=>b.classList.remove('active'));}},
+    performance(){return {...runtime.stats(),...buffer.networkStats()};},
   };
 }

@@ -6,8 +6,9 @@ export function realtimeBlocked() {
  * Owns animation, resize and global input resources for one game mount.
  * Gameplay-specific drawing and key/touch mappings stay in the game module.
  */
-export function createRealtimeRuntime({ draw, running, observe, resize, onKeyDown, onKeyUp, release, heartbeat }) {
-  let raf = 0, destroyed = false;
+export function createRealtimeRuntime({ draw, running, observe, resize, onKeyDown, onKeyUp, release, heartbeat, onVisibilityChange }) {
+  let raf = 0, destroyed = false, frameStart = 0, frameCount = 0, fps = null;
+  function resetRate(){frameStart=0;frameCount=0;fps=null;}
   function schedule() {
     if (!raf && !destroyed && !realtimeBlocked()) raf = requestAnimationFrame(frame);
   }
@@ -15,13 +16,19 @@ export function createRealtimeRuntime({ draw, running, observe, resize, onKeyDow
     raf = 0;
     if (destroyed || realtimeBlocked()) return;
     draw(time);
-    if (running()) schedule();
+    if (running()) {
+      if(!frameStart){frameStart=time;frameCount=0;}
+      frameCount++;
+      if(time-frameStart>=750){fps=(frameCount-1)*1000/(time-frameStart);frameStart=time;frameCount=1;}
+      schedule();
+    }else resetRate();
   }
   function refreshActivity() {
     if (realtimeBlocked()) {
       release();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
+      resetRate();
     } else schedule();
   }
 
@@ -36,7 +43,8 @@ export function createRealtimeRuntime({ draw, running, observe, resize, onKeyDow
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', release);
-  document.addEventListener('visibilitychange', refreshActivity);
+  function visibilityChanged(){onVisibilityChange?.();refreshActivity();}
+  document.addEventListener('visibilitychange', visibilityChanged);
   const interval = heartbeat ? setInterval(heartbeat, 200) : null;
   function destroy() {
     if (destroyed) return;
@@ -49,7 +57,8 @@ export function createRealtimeRuntime({ draw, running, observe, resize, onKeyDow
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', release);
-    document.removeEventListener('visibilitychange', refreshActivity);
+    document.removeEventListener('visibilitychange', visibilityChanged);
   }
-  return { schedule, destroy };
+  function stats(){const paused=realtimeBlocked(),active=!!running();return {running:active,paused,fps:active&&!paused?fps:null};}
+  return { schedule, destroy, stats };
 }

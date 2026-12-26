@@ -2534,6 +2534,92 @@ async function testFighterTeamsUi(){
   }finally{pages.forEach(p=>p.close());}
 }
 
+// A controlled localhost TCP relay delays the real WebSocket bytes of one
+// browser only. Unlike a DevTools preset, RTT must confirm the added delay.
+async function delayedTestRelay(){
+  const net=await import('node:net'),target=new URL(APP);
+  if(target.hostname!=='127.0.0.1'||target.protocol!=='http:'||target.port==='8080')throw Error('relay requires isolated localhost test server');
+  let lag=0;const sockets=new Set();
+  const server=net.createServer(client=>{
+    const upstream=net.createConnection({host:'127.0.0.1',port:Number(target.port)});
+    sockets.add(client);sockets.add(upstream);
+    const bridge=(from,to)=>{
+      let due=0;const timers=new Set();
+      from.on('data',chunk=>{
+        const now=performance.now();
+        if(!lag&&!timers.size){to.write(chunk);return;}
+        due=Math.max(now+lag,due+.1);
+        const timer=setTimeout(()=>{timers.delete(timer);if(!to.destroyed)to.write(chunk);},Math.max(0,due-now));
+        timers.add(timer);
+      });
+      from.on('end',()=>{setTimeout(()=>{if(!to.destroyed)to.end();},Math.max(0,due-performance.now()+1));});
+      from.on('close',()=>{for(const timer of timers)clearTimeout(timer);sockets.delete(from);if(!to.destroyed)to.destroy();});
+      from.on('error',()=>{if(!to.destroyed)to.destroy();});
+    };
+    bridge(client,upstream);bridge(upstream,client);
+  });
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  return {url:'http://127.0.0.1:'+server.address().port,setDelay(ms){lag=ms;},close(){for(const s of sockets)s.destroy();server.close();}};
+}
+
+async function testPerformanceUi(){
+  console.log('\n== Realtime diagnostics / latency / FPS ==');
+  const relay=await delayedTestRelay(),pages=[],suffix=Date.now().toString(36).slice(-5);
+  try{
+    const host=await Page.open(relay.url);pages.push(host);
+    await host.wait("!!document.querySelector('#name-input')",'performance lobby');
+    await resetToGuest(host,'perf guest');
+    await setInput(host,'#name-input','PerfH'+suffix);
+    await host.eval("document.querySelector('[data-create=fighter]').click()");
+    const code=await host.wait("(()=>{const v=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(v||'')?v:''})()",'perf room');
+    for(let i=1;i<4;i++){
+      const p=await Page.open(APP+'/r/'+code);pages.push(p);
+      await p.wait("!!document.querySelector('#join-name')",'perf join');
+      await setInput(p,'#join-name','Perf'+i+suffix);await p.eval("document.querySelector('#join-go').click()");
+      await host.wait("document.querySelectorAll('#players .chip').length==="+(i+1),'perf seats');
+    }
+    const peer=pages[1];
+    await host.send('Page.bringToFront');
+    await host.wait("!!document.querySelector('[data-fighter-start]:not(:disabled)')",'perf start');
+    await host.eval("document.querySelector('[data-fighter-start]').click()");
+    await host.wait("Number(document.querySelector('.fg-wrap')?.dataset.seq)>5",'active realtime');
+    ok(await host.eval("document.querySelector('#perf-panel').hidden&&!document.querySelector('#perf-toggle').checked"),'diagnostics off by default');
+    const enable=async p=>{
+      await p.send('Page.bringToFront');
+      await p.eval("document.querySelector('#room-settings-btn').click();document.querySelector('#perf-toggle').click();document.querySelector('#settings-done').click()");
+      await p.wait("!document.querySelector('#perf-panel').hidden&&document.querySelector('#perf-panel').dataset.rtt!==''",'latency metrics');
+    };
+    await enable(peer);
+    await enable(host);
+    await host.wait("Number(document.querySelector('#perf-panel').dataset.fps)>5 && Number(document.querySelector('#perf-panel').dataset.tick)>10 && Number(document.querySelector('#perf-panel').dataset.delay)>=45",'real sampled foreground FPS, server Tick and interpolation',10000);
+    const metrics=p=>p.eval("(()=>{const d=document.querySelector('#perf-panel').dataset,val=k=>d[k]===''?null:Number(d[k]);return {rtt:val('rtt'),fps:val('fps'),tick:val('tick'),delay:val('delay'),frame:document.querySelector('[data-perf=frames]').textContent}})()");
+    const before=await metrics(host);
+    ok(before.rtt>=0&&before.fps>5&&before.tick>10&&before.delay<=180,'five diagnostic values from real match');
+    console.log('UNTHROTTLED '+JSON.stringify(before));
+    relay.setDelay(90);
+    await host.wait("Number(document.querySelector('#perf-panel').dataset.rtt)>"+(before.rtt+100),'real delayed websocket RTT',9000);
+    const throttled=await metrics(host);
+    await peer.wait("document.querySelector('#perf-panel').dataset.rtt!==''",'healthy peer sample');
+    const healthy=await metrics(peer);
+    console.log('THROTTLED '+JSON.stringify({host:throttled,peer:healthy}));
+    ok(Number.isFinite(healthy.rtt)&&throttled.rtt>healthy.rtt+60&&throttled.tick>20,'one delayed WebSocket does not slow server tick or healthy peer');
+    relay.setDelay(0);
+    await peer.send('Page.bringToFront');
+    await peer.wait("Number(document.querySelector('#perf-panel').dataset.fps)>5&&Number(document.querySelector('#perf-panel').dataset.delay)>=45&&Number(document.querySelector('#perf-panel').dataset.delay)<150",'fresh foreground timing after background pause',10000);
+    ok(true,'background scheduler delay is not carried into visible interpolation');
+    await host.send('Page.bringToFront');
+    await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+    await sleep(100);
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1"),'performance panel fits 320px');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    await host.wait("document.querySelector('[data-perf=fps]').textContent==='暂停'",'modal pauses game rendering');
+    ok(true,'FPS reports intentional rendering pause, not a performance problem');
+    await host.eval("document.querySelector('#perf-toggle').click();document.querySelector('#settings-done').click()");
+    ok(await host.eval("document.querySelector('#perf-panel').hidden&&localStorage.getItem('party.performance-panel')==='0'"),'performance panel can be disabled');
+    ok(pages.every(p=>p.errors.length===0),'no JavaScript exceptions');
+  }finally{for(const p of pages)p.close();relay.close();}
+}
+
 async function testGameConfigUi(){
   console.log('\n== Rust-generated game catalog and rules ==');
   const host=await Page.open(APP),suffix=Date.now().toString(36).slice(-5);let guest;
@@ -2630,6 +2716,7 @@ async function testLegacyFighterGuard(){
 }
 
 try {
+  if(process.env.UI_PERFORMANCE_ONLY==='1'){await testPerformanceUi();console.log('Performance UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_GAME_CONFIG_ONLY==='1'){await testGameConfigUi();console.log('Game config UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
   if(process.env.UI_RUNTIME_ONLY==='1'){

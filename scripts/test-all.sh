@@ -17,6 +17,7 @@ cargo test --workspace -j 2
 echo "== generated game config =="
 node scripts/game-config-test.mjs
 node scripts/frame-buffer-test.mjs
+node scripts/realtime-performance-test.mjs
 
 echo "== 构建 debug 服务端 =="
 cargo build -p server -j 2

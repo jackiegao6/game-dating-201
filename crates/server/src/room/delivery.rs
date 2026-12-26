@@ -81,24 +81,31 @@ impl Room {
         n
     }
 
-    /// 给房间内所有在线连接发一条实时帧（含观战/已淘汰者）；队列满或断开的连接踢下线。
-    /// 返回被踢人数。
-    pub fn send_all(&mut self, msg: ServerMsg) -> usize {
+    /// Serialize the same public realtime frame once, then share its immutable bytes.
+    /// Keep FIFO/delta delivery and the existing slow-client policy: tank wall
+    /// destruction and hit events cannot be silently dropped or conflated.
+    pub fn send_realtime(&mut self, msg: ServerMsg) -> crate::performance::TickWork {
         self.revoke_stale_connections();
-        let mut kicked = Vec::new();
-        for i in 0..self.players.len() {
-            let Some(conn) = self.players[i].conn.as_ref() else { continue };
-            if conn.out.0.try_send(OutMsg::Msg(msg.clone())).is_err() {
-                kicked.push(i);
-            }
+        let mut stats=crate::performance::TickWork::default();
+        if !self.has_online() { return stats; }
+        let encode_start=Instant::now();
+        let Ok(text)=serde_json::to_string(&msg) else { return stats };
+        let bytes=axum::extract::ws::Utf8Bytes::from(text);
+        stats.encoded_frames=1;
+        stats.encode_us=encode_start.elapsed().as_micros() as u64;
+        let mut kicked=Vec::new();
+        for (i,slot) in self.players.iter().enumerate() {
+            let Some(conn)=slot.conn.as_ref() else{continue};
+            if conn.out.0.try_send(OutMsg::Realtime(bytes.clone())).is_err(){kicked.push(i);}
+            else{stats.frame_recipients+=1;}
         }
-        let n = kicked.len();
-        for i in kicked.into_iter().rev() {
-            self.players[i].conn = None;
-            self.players[i].ready = false;
-            self.players[i].offline_since = Some(Instant::now());
+        stats.slow_disconnects=kicked.len() as u64;
+        for i in kicked.into_iter().rev(){
+            self.players[i].conn=None;
+            self.players[i].ready=false;
+            self.players[i].offline_since=Some(Instant::now());
         }
-        n
+        stats
     }
 
     /// 标记某玩家连接已同步当前笔画版本（画手本人发出 draw 被接受后，其本地即新版本）。

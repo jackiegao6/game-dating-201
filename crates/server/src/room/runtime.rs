@@ -18,8 +18,10 @@ impl Room {
         }
     }
 
-    pub fn advance_realtime(&mut self, now: u64) {
-        if !self.game.needs_realtime() { return; }
+    pub fn advance_realtime(&mut self, now: u64) -> crate::performance::TickWork {
+        let mut stats=crate::performance::TickWork::default();
+        if !self.game.needs_realtime() { return stats; }
+        stats.active_rooms=1;
         let seats = self.seats();
         let step = self.game.tick_realtime(&seats, now);
         if !step.logs.is_empty() { self.push_logs(step.logs, now); }
@@ -28,8 +30,9 @@ impl Room {
                 RealtimeFrame::Tank(tick) => ServerMsg::TankTick { tick },
                 RealtimeFrame::Fighter(tick) => ServerMsg::FighterTick { tick },
             };
-            self.send_all(message);
+            stats.add(self.send_realtime(message));
         }
         if step.state_changed { self.broadcast(now); }
+        stats
     }
 }

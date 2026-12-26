@@ -9,6 +9,7 @@ import { requireElement } from './dom-types.js';
 import { createGame } from './game-registry.js';
 import { createTurnReminder } from './turn-reminder.js';
 import { createPartyController } from './party-controller.js';
+import { createPerformancePanel } from './performance-panel.js';
 import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 
 // 房间控制器：会话进入/离开、快照、游戏挂载、房间 UI 与实时帧。
@@ -18,6 +19,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   const {adoptUser, syncUserPoints} = account;
   const reminder = createTurnReminder();
   const party = createPartyController(ctx);
+  const perf = createPerformancePanel(conn,()=>state.game);
 
   const FATAL_ERRORS = new Set([
     'room_not_found',
@@ -58,6 +60,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   function clearGame() {
     party.clear();
     reminder.clear();
+    perf.clear();
     destroyGame();
     state.roomShell = null;
     state.view = null;
@@ -114,6 +117,17 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
           <div id="ready-roster" class="ready-roster" aria-label="&#x53C2;&#x6218;&#x73A9;&#x5BB6;&#x51C6;&#x5907;&#x72B6;&#x6001;"></div>
         </div>
         <section id="party-panel" class="party-sheet" aria-label="好友派对赛" hidden></section>
+        <section id="perf-panel" class="perf-panel" aria-label="联机性能诊断" hidden>
+          <div class="perf-heading"><strong>桌边性能记录</strong><small>实时采样 · 仅自己可见</small></div>
+          <div class="perf-grid">
+            <div class="perf-metric"><small>网络往返 RTT</small><b data-perf="rtt">—</b><em data-perf="rttHint">正在采样</em></div>
+            <div class="perf-metric"><small>游戏渲染</small><b data-perf="fps">—</b><em>真实绘制帧率</em></div>
+            <div class="perf-metric"><small>接收帧率</small><b data-perf="frames">—</b><em data-perf="frameHint">实时帧流</em></div>
+            <div class="perf-metric"><small>自适应插值</small><b data-perf="delay">—</b><em>本地 / 远端缓冲</em></div>
+            <div class="perf-metric"><small>服务端 Tick</small><b data-perf="tick">—</b><em data-perf="tickHint">正在采样</em></div>
+            <div class="perf-metric"><small>共享帧编码 → 投递</small><b data-perf="fanout">—</b><em data-perf="fanoutHint">近 2 秒</em></div>
+          </div>
+        </section>
         <dialog id="room-settings" class="room-settings" aria-labelledby="settings-title">
           <div class="settings-head">
             <div><div class="settings-kicker">TABLE NOTES · 桌边规则</div><h2 id="settings-title">房间设置</h2><p id="settings-access" class="muted"></p></div>
@@ -150,6 +164,10 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
               <label class="setting-row" for="reminder-title"><span><strong>后台标签页提醒</strong><small>切换到其他标签页时显示当前任务。</small></span><input type="checkbox" role="switch" id="reminder-title"></label>
               <label class="setting-row" for="reminder-sound"><span><strong>轻声提示</strong><small>仅在新回合到来时响一下。</small></span><input type="checkbox" role="switch" id="reminder-sound"></label>
               <label class="setting-row" for="reminder-vibrate"><span><strong>轻微震动</strong><small>支持的移动设备上提醒一次。</small></span><input type="checkbox" role="switch" id="reminder-vibrate"></label>
+            </section>
+            <section class="settings-card" aria-labelledby="settings-perf-title">
+              <h3 id="settings-perf-title"><span>06</span> 联机性能</h3>
+              <label class="setting-row" for="perf-toggle"><span><strong>显示性能诊断</strong><small>显示网络延迟、真实帧率、自适应插值与服务端 Tick 耗时。仅本机生效。</small></span><input type="checkbox" role="switch" id="perf-toggle"></label>
             </section>
           </div>
           <div class="settings-foot"><span id="settings-feedback" role="status" aria-live="polite"></span><button id="settings-done" class="btn primary" type="button">完成</button></div>
@@ -219,6 +237,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     state.roomShell = shell;
     reminder.bind();
     party.bind(requireElement('party-panel',HTMLElement),requireElement('party-settings',HTMLElement),shell.settingsDialog);
+    perf.bind(requireElement('perf-panel',HTMLElement),requireElement('perf-toggle',HTMLInputElement));
 
     shell.copy.addEventListener('click', async () => {
       const url = `${location.origin}/r/${state.code}`;
@@ -473,6 +492,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   function connectionChanged() {
       if(state.status!=='open')reminder.suspend();
       state.game?.connectionChanged?.(state.status==='open');
+      perf.refresh();
       updateConnBadge();
       if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = state.status !== 'open';
       if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell, state.view, state.status);

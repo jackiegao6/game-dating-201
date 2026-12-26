@@ -49,6 +49,7 @@ pub struct AppState {
     pub store: Arc<Store>,
     /// 限制昂贵的 PIN 哈希并发；普通游戏与免密登录不占此额度。
     pub auth_permits: Arc<tokio::sync::Semaphore>,
+    pub performance: Arc<crate::performance::RealtimeMonitor>,
 }
 
 impl AppState {
@@ -59,6 +60,7 @@ impl AppState {
             config: Arc::new(config),
             store: Arc::new(store),
             auth_permits: Arc::new(tokio::sync::Semaphore::new(1)),
+            performance: Arc::new(crate::performance::RealtimeMonitor::default()),
         })
     }
 

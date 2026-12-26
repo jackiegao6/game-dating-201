@@ -28,6 +28,13 @@ export class Connection {
     this.backoff = [400, 800, 1600, 3000, 5000];
     this.lastMessageAt = 0;
     this.pingSentAt = 0;
+    this.performanceEnabled = false;
+    /** @type {ReturnType<typeof setInterval>|null} */
+    this.performanceTimer = null;
+    /** @type {number|null} */
+    this.probeSentAt = null;
+    /** @type {{rtt:number,jitter:number,receivedAt:number,server:import('./protocol.generated.js').RealtimePerformance|null}|null} */
+    this.performanceStats = null;
     this.watchdog = setInterval(() => this.checkAlive(), WATCHDOG_MS);
   }
 
@@ -59,8 +66,11 @@ export class Connection {
       this.attempt = 0;
       this.lastMessageAt = Date.now();
       this.pingSentAt = 0;
+      this.probeSentAt = null;
+      this.performanceStats = null;
       this.onStatus && this.onStatus('open');
       this.onOpen && this.onOpen();
+      if(this.performanceEnabled)this.sendPing();
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
@@ -74,11 +84,14 @@ export class Connection {
         return;
       }
       if (!isMessageEnvelope(msg)) { console.warn("invalid protocol envelope"); return; }
+      if(msg.type==='pong')this.acceptPong(msg);
       this.onMessage && this.onMessage(msg);
     };
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.probeSentAt = null;
+      this.performanceStats = null;
       const code = ev && typeof ev.code === 'number' ? ev.code : 0;
       this.onStatus && this.onStatus('closed');
       if (code === 4001 || code === 4002) {
@@ -113,14 +126,55 @@ export class Connection {
       return;
     }
     if (now - this.lastMessageAt >= SILENT_MS) {
-      this.pingSentAt = now;
-      if (!this.send({ type: 'ping' })) this.forceReconnect();
+      if (!this.sendPing()) this.forceReconnect();
     }
+  }
+
+  /** Toggle lightweight probes without changing the liveness watchdog. */
+  setPerformanceEnabled(enabled) {
+    if(this.performanceEnabled===enabled)return;
+    this.performanceEnabled=enabled;
+    this.performanceStats=null;
+    if(this.performanceTimer!==null){clearInterval(this.performanceTimer);this.performanceTimer=null;}
+    if(enabled){
+      if(this.isOpen)this.sendPing();
+      this.performanceTimer=setInterval(()=>{if(this.isOpen)this.sendPing();},2000);
+    }
+  }
+
+  sendPing(){
+    const at=performance.now();
+    if(this.probeSentAt!==null&&at-this.probeSentAt<PONG_TIMEOUT_MS)return true;
+    if(!this.isOpen)return false;
+    this.probeSentAt=at;
+    this.pingSentAt=Date.now();
+    if(this.send({type:'ping'}))return true;
+    this.probeSentAt=null;
+    this.pingSentAt=0;
+    return false;
+  }
+
+  /** @param {{performance?:import('./protocol.generated.js').RealtimePerformance|null}} msg */
+  acceptPong(msg){
+    if(this.probeSentAt===null)return;
+    const at=performance.now(),rtt=at-this.probeSentAt;
+    this.probeSentAt=null;
+    if(!this.performanceEnabled)return;
+    const old=this.performanceStats;
+    this.performanceStats={rtt,jitter:old?old.jitter*.75+Math.abs(rtt-old.rtt)*.25:0,
+      receivedAt:at,server:msg.performance??null};
+  }
+
+  getPerformance(){
+    const stats=this.performanceStats;
+    return this.isOpen&&this.performanceEnabled&&stats&&performance.now()-stats.receivedAt<6000?stats:null;
   }
 
   /** 丢弃当前 socket 并立即重连（旧 socket 的 onclose 会被忽略，不走延迟重连）。 */
   forceReconnect() {
     this.pingSentAt = 0;
+    this.probeSentAt = null;
+    this.performanceStats = null;
     const ws = this.ws;
     this.ws = null;
     if (this.timer) {
@@ -154,6 +208,8 @@ export class Connection {
 
   disconnect() {
     this.intentional = true;
+    this.setPerformanceEnabled(false);
+    this.probeSentAt = null;
     this.pingSentAt = 0;
     if (this.timer) {
       clearTimeout(this.timer);

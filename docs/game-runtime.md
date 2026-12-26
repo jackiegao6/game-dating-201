@@ -35,3 +35,5 @@ UI_GAME_CONFIG_ONLY=1 BASE_URL=http://127.0.0.1:3199 CDP_HTTP=http://127.0.0.1:9
 ```
 
 保持 Rust 服务端权威状态、浏览器原生模块与现有部署方式；不为了重构引入新的渲染框架或通用物理引擎。
+
+性能指标、共享实时帧与自适应插值的测试方法见 [实时游戏性能诊断](realtime-performance.md)。
