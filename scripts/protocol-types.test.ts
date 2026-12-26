@@ -16,6 +16,10 @@ ctx.send({type:'fighter_input',input:{left:true,kick:true}});
 ctx.send({type:'action',action:{type:'set_fighter_rules',secs:60}});
 ctx.send({type:'action',action:{type:'select_fighter',style:'azure'}});
 ctx.send({type:'action',action:{type:'set_fighter_mode',mode:'teams',team_pattern:0}});
+ctx.send({type:'fighter_input',input:{dash:true,dodge:false}});
+ctx.send({type:'action',action:{type:'set_fighter_arena',arena:'rooftop'}});
+// @ts-expect-error unknown arenas are rejected.
+ctx.send({type:'action',action:{type:'set_fighter_arena',arena:'unknown'}});
 // @ts-expect-error only the authoritative solo/teams modes are permitted.
 ctx.send({type:'action',action:{type:'set_fighter_mode',mode:'coop',team_pattern:0}});
 // @ts-expect-error only four original characters are valid.

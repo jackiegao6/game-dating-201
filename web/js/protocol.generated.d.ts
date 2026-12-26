@@ -5,10 +5,19 @@
 export declare const DRAW_GUESS_DRAW_MS: 90000;
 export declare const DRAW_GUESS_PICK_MS: 15000;
 export declare const DRAW_GUESS_REVEAL_MS: 5000;
+export declare const FIGHTER_BAMBOO_PAD_LEFT: 250;
+export declare const FIGHTER_BAMBOO_PAD_RADIUS: 65;
+export declare const FIGHTER_BAMBOO_PAD_RIGHT: 750;
+export declare const FIGHTER_DASH_COOLDOWN_MS: 700;
+export declare const FIGHTER_DODGE_COOLDOWN_MS: 1200;
 export declare const FIGHTER_HEIGHT: 420;
 export declare const FIGHTER_HP: 100;
 export declare const FIGHTER_MAX_PLAYERS: 4;
+export declare const FIGHTER_RAIN_PUDDLE_LEFT: 290;
+export declare const FIGHTER_RAIN_PUDDLE_RADIUS: 85;
+export declare const FIGHTER_RAIN_PUDDLE_RIGHT: 710;
 export declare const FIGHTER_WIDTH: 1000;
+export declare const FIGHTER_WIND_FLIP_MS: 6000;
 export declare const GOMOKU_CELLS: 225;
 export declare const GOMOKU_SIZE: 15;
 export declare const MAX_CHAT_LEN: 120;
@@ -75,11 +84,17 @@ export type DrawEvent = { "clear"?: boolean; "undo"?: boolean; "stroke"?: Stroke
 
 export type DrawGuessView = { "phase": DgPhase; "round": number; "max_rounds": number; "rounds_setting": number; "word_level": WordLevel; "drawer"?: PlayerId | null; "word"?: string | null; "word_len"?: number | null; "candidates"?: Array<string> | null; "strokes": Array<Stroke>; "strokes_rev": number; "strokes_complete": boolean; "deadline_ms": number; "scores": Array<ScoreEntry>; "guessed": Array<PlayerId>; "guesses": Array<GuessItem>; "you_are_drawer": boolean; "you_guessed": boolean; "you_are_player": boolean; "can_start": boolean; "can_pick": boolean; "ranking": Array<ScoreEntry>; "loose_matching": boolean; "hint_enabled": boolean; "hint_first_char"?: string | null; "guesser_total": number; "round_scores": Array<RoundScore>; };
 
-export type FighterEntity = { "player": PlayerId; "style": FighterStyle; "team"?: FighterTeam | null; "x": number; "y": number; "facing": number; "hp": number; "energy": number; "pose": FighterPose; "combo": number; "action_progress": number; "windup": boolean; };
+export type FighterArena =
+  | "dojo"
+  | "bamboo"
+  | "rain"
+  | "rooftop";
 
-export type FighterHit = { "attacker": PlayerId; "target": PlayerId; "style": FighterStyle; "damage": number; "x": number; "y": number; "blocked": boolean; "special": boolean; };
+export type FighterEntity = { "player": PlayerId; "style": FighterStyle; "team"?: FighterTeam | null; "x": number; "y": number; "facing": number; "hp": number; "energy": number; "pose": FighterPose; "combo": number; "action_progress": number; "windup": boolean; "dash_ready_at_ms"?: number; "dodge_ready_at_ms"?: number; "evading"?: boolean; };
 
-export type FighterInput = { "left"?: boolean; "right"?: boolean; "jump"?: boolean; "punch"?: boolean; "kick"?: boolean; "guard"?: boolean; "special"?: boolean; };
+export type FighterHit = { "attacker": PlayerId; "target": PlayerId; "style": FighterStyle; "damage": number; "x": number; "y": number; "blocked": boolean; "special": boolean; "evaded"?: boolean; };
+
+export type FighterInput = { "left"?: boolean; "right"?: boolean; "jump"?: boolean; "punch"?: boolean; "kick"?: boolean; "guard"?: boolean; "special"?: boolean; "dash"?: boolean; "dodge"?: boolean; };
 
 export type FighterMode =
   | "solo"
@@ -96,6 +111,10 @@ export type FighterPose =
   | "jump"
   | "punch"
   | "kick"
+  | "air_punch"
+  | "air_kick"
+  | "dash"
+  | "dodge"
   | "guard"
   | "special"
   | "hit"
@@ -113,9 +132,9 @@ export type FighterTeam =
   | "crimson"
   | "indigo";
 
-export type FighterTick = { "seq": number; "now_ms": number; "fighters": Array<FighterEntity>; "hits": Array<FighterHit>; };
+export type FighterTick = { "seq": number; "now_ms": number; "wind"?: number; "fighters": Array<FighterEntity>; "hits": Array<FighterHit>; };
 
-export type FighterView = { "phase": FighterPhase; "mode"?: FighterMode | null; "round_mode"?: FighterMode | null; "team_pattern"?: number; "winning_team"?: FighterTeam | null; "selections": Array<FighterSelection>; "fighters": Array<FighterEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "can_config": boolean; "you_are_player": boolean; "secs": number; "seq": number; };
+export type FighterView = { "phase": FighterPhase; "arena"?: FighterArena | null; "round_arena"?: FighterArena | null; "wind"?: number; "mode"?: FighterMode | null; "round_mode"?: FighterMode | null; "team_pattern"?: number; "winning_team"?: FighterTeam | null; "selections": Array<FighterSelection>; "fighters": Array<FighterEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "can_config": boolean; "you_are_player": boolean; "secs": number; "seq": number; };
 
 export type GameAction =
   | { "type": "start"; }
@@ -136,7 +155,8 @@ export type GameAction =
   | { "type": "set_undercover_runoff"; "enabled": boolean; }
   | { "type": "set_fighter_rules"; "secs": number; }
   | { "type": "select_fighter"; "style": FighterStyle; }
-  | { "type": "set_fighter_mode"; "mode": FighterMode; "team_pattern": number; };
+  | { "type": "set_fighter_mode"; "mode": FighterMode; "team_pattern": number; }
+  | { "type": "set_fighter_arena"; "arena": FighterArena; };
 
 export type GameKind =
   | "gomoku"
@@ -150,7 +170,7 @@ export type GameView =
   | { "kind": "draw_guess"; "phase": DgPhase; "round": number; "max_rounds": number; "rounds_setting": number; "word_level": WordLevel; "drawer"?: PlayerId | null; "word"?: string | null; "word_len"?: number | null; "candidates"?: Array<string> | null; "strokes": Array<Stroke>; "strokes_rev": number; "strokes_complete": boolean; "deadline_ms": number; "scores": Array<ScoreEntry>; "guessed": Array<PlayerId>; "guesses": Array<GuessItem>; "you_are_drawer": boolean; "you_guessed": boolean; "you_are_player": boolean; "can_start": boolean; "can_pick": boolean; "ranking": Array<ScoreEntry>; "loose_matching": boolean; "hint_enabled": boolean; "hint_first_char"?: string | null; "guesser_total": number; "round_scores": Array<RoundScore>; }
   | { "kind": "tank"; "phase": TankPhase; "map": Array<number>; "tanks": Array<TankEntity>; "bullets": Array<BulletEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "you_are_player": boolean; "mode": TankMode; "kill_target": number; "map_setting": number; "can_config": boolean; "seq": number; }
   | { "kind": "undercover"; "phase": UndercoverPhase; "round": number; "participants": Array<PlayerId>; "alive": Array<PlayerId>; "speaker"?: PlayerId | null; "deadline_ms": number; "your_word"?: string | null; "your_role"?: UndercoverRole | null; "you_are_player": boolean; "you_alive": boolean; "votes": Array<UnderVote>; "voted_count": number; "last_vote"?: UnderVoteResult | null; "round_descriptions": Array<UnderDescription>; "can_config": boolean; "can_start": boolean; "blind_vote": boolean; "runoff_enabled"?: boolean; "runoff_candidates"?: Array<PlayerId>; "replay"?: UnderReplay | null; "undercover_count": number; "winner"?: UndercoverTeam | null; "result_text"?: string | null; "roles": Array<UnderRoleView>; }
-  | { "kind": "fighter"; "phase": FighterPhase; "mode"?: FighterMode | null; "round_mode"?: FighterMode | null; "team_pattern"?: number; "winning_team"?: FighterTeam | null; "selections": Array<FighterSelection>; "fighters": Array<FighterEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "can_config": boolean; "you_are_player": boolean; "secs": number; "seq": number; };
+  | { "kind": "fighter"; "phase": FighterPhase; "arena"?: FighterArena | null; "round_arena"?: FighterArena | null; "wind"?: number; "mode"?: FighterMode | null; "round_mode"?: FighterMode | null; "team_pattern"?: number; "winning_team"?: FighterTeam | null; "selections": Array<FighterSelection>; "fighters": Array<FighterEntity>; "deadline_ms": number; "winner"?: PlayerId | null; "result_text"?: string | null; "can_start": boolean; "can_config": boolean; "you_are_player": boolean; "secs": number; "seq": number; };
 
 export type GomokuPhase =
   | "waiting"

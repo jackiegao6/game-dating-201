@@ -2311,7 +2311,7 @@ async function testFighterUi(){
     }
     await host.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
     await sleep(200);
-    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1 && document.querySelectorAll('.fg-controls button').length===7"),'mobile no overflow and touch controls');
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1 && [...document.querySelectorAll('.fg-controls button')].filter(b=>!b.hidden).length===(document.querySelector('.fg-arena-status').hidden?7:9)"),'mobile no overflow and touch controls');
     await host.eval("document.querySelector('.fg-controls').scrollIntoView({block:'center'})");
     const positions=await host.eval("(()=>{const pos=(key,id)=>{const r=document.querySelector('[data-key='+key+']').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2,id}};return{move:pos('right',1),attack:pos('kick',2)}})()");
     const observer=pages[1],first=observer.fighterFrames.at(-1)?.fighters[0];
@@ -2354,6 +2354,72 @@ async function testFighterUi(){
     await host.wait("document.querySelector('.fg-overlay')?.hidden && document.querySelectorAll('.fg-hud .fg-card').length===2",'new round');
     ok(true,'rematch resets arena for new participants');
     ok(pages.every(p=>p.errors.length===0),'no JS errors across four clients');
+  }finally{pages.forEach(p=>p.close());}
+}
+
+async function testFighterArenasUi(){
+  console.log('\n== Paper arena maps and mobility UI ==');
+  const host=await Page.open(APP),pages=[host],suffix=Date.now().toString(36).slice(-5);
+  try{
+    await host.wait("!!document.querySelector('#name-input')",'arena lobby');
+    await resetToGuest(host,'arena guest');await setInput(host,'#name-input','Move'+suffix);
+    await host.eval("document.querySelector('[data-create=fighter]').click()");
+    const code=await host.wait("(()=>{const v=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(v||'')?v:''})()",'arena room');
+    await host.wait("!!document.querySelector('.fg-canvas')",'arena ready');
+    const guest=await Page.open(APP+'/r/'+code,true);pages.push(guest);
+    await guest.wait("!!document.querySelector('#join-name')",'join');
+    await setInput(guest,'#join-name','Watch'+suffix);await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('#players .chip').length===2",'two seats');
+    await host.send('Page.bringToFront');
+    const previews=[];
+    for(const [id,title] of [['dojo','纸绘道场'],['rain','雨夜石桥'],['rooftop','风起屋顶'],['bamboo','竹林弹台']]){
+      await setSelect(host,'#fg-arena',id);
+      await host.wait(`document.querySelector('.fg-wrap').dataset.arena==='${id}' && document.querySelector('[data-arena-name]').textContent.includes('${title}')`,'selected '+id);
+      await sleep(120);
+      previews.push(await host.eval("document.querySelector('.fg-canvas').toDataURL()"));
+      if(process.env.UI_SCREENSHOT_DIR){
+        const {writeFile}=await import('node:fs/promises'),{join}=await import('node:path');
+        const {data}=await host.send('Page.captureScreenshot',{format:'png'});
+        await writeFile(join(process.env.UI_SCREENSHOT_DIR,'arena-'+id+'.png'),Buffer.from(data,'base64'));
+      }
+    }
+    ok(new Set(previews).size===4,'four distinct canvas environments and rule labels');
+    await guest.wait("document.querySelector('.fg-wrap')?.dataset.arena==='bamboo'",'remote map preview');
+    ok(true,'map selection synchronizes to other client');
+    await host.eval("document.querySelector('[data-fighter-start]').click()");
+    await host.wait("Number(document.querySelector('.fg-wrap')?.dataset.seq)>3",'match frames');
+    await host.wait("!document.querySelector('[data-key=dash]').hidden && !document.querySelector('[data-key=dodge]').hidden",'mobility buttons');
+    ok(true,'new mobility buttons available');
+    const until=async(fn,label,ms=4000)=>{const t=Date.now();while(Date.now()-t<ms){if(fn())return;await sleep(50);}throw Error('timeout '+label);};
+    const mine=()=>guest.fighterFrames.at(-1)?.fighters[0];
+    await until(()=>mine(),'first remote frame');
+    const x0=mine().x;
+    const tap=async code=>{await host.eval(`document.activeElement?.blur();window.dispatchEvent(new KeyboardEvent('keydown',{code:'${code}',bubbles:true}));window.dispatchEvent(new KeyboardEvent('keyup',{code:'${code}',bubbles:true}));`);};
+    await tap('ShiftLeft');
+    await until(()=>guest.fighterFrames.some(t=>t.fighters[0].pose==='dash'),'dash frame');
+    await sleep(230);
+    ok(mine().x>x0+65&&mine().dash_ready_at_ms>0,'authoritative burst movement and cooldown');
+    ok(await host.eval("document.querySelector('[data-key=dash]').classList.contains('cooldown')"),'dash cooldown is visible');
+    await tap('KeyW');
+    await until(()=>mine().y>20,'jump on bamboo');
+    await tap('KeyK');
+    await until(()=>guest.fighterFrames.some(t=>t.fighters[0].pose==='air_kick'),'air kick frame');
+    ok(true,'air kick is a distinct remote pose');
+    await until(()=>mine().y===0&&mine().pose!=='air_kick','land',2500);
+    await tap('KeyU');
+    await until(()=>guest.fighterFrames.some(t=>t.fighters[0].pose==='dodge'&&t.fighters[0].evading),'dodge frame');
+    ok(true,'dodge invulnerability is server-authoritative');
+    await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+    await sleep(180);
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1 && [...document.querySelectorAll('.fg-controls button')].filter(b=>!b.hidden).length===9"),'9 controls fit narrow mobile');
+    await host.eval("document.querySelector('[data-key=dash]').scrollIntoView({block:'center'})");
+    const pos=await host.eval("(()=>{const r=document.querySelector('[data-key=dash]').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}})()");
+    await sleep(800);const before=mine().dash_ready_at_ms;
+    await host.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[pos]});
+    await sleep(80);await host.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await until(()=>mine().dash_ready_at_ms>before,'mobile dash');
+    ok(true,'touch dash produces a new authoritative cooldown');
+    ok(pages.every(p=>p.errors.length===0),'new map/mobility UI no errors');
   }finally{pages.forEach(p=>p.close());}
 }
 
@@ -2429,6 +2495,7 @@ async function testLegacyFighterGuard(){
 
 try {
   if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
+  if(process.env.UI_FIGHTER_ARENA_ONLY==='1'){await testFighterArenasUi();console.log('Fighter arena UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_TEAM_ONLY==='1'){await testFighterTeamsUi();console.log('Fighter teams UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_ONLY==='1'){await testFighterUi();console.log('Fighter UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_ARCHIVE_AUDIT_ONLY==='1'){await testArchiveScrollAudit();console.log('Archive scroll checks passed: '+passed);process.exit(0);}
@@ -2495,6 +2562,7 @@ try {
   await testUndercoverUi();
   await testFighterUi();
   await testFighterTeamsUi();
+  await testFighterArenasUi();
   console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

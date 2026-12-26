@@ -1,5 +1,6 @@
 // @ts-check
 import { UNDERCOVER_RUNOFF_MS } from "./protocol.generated.js";
+import { ARENAS } from './games/fighter-arenas.js';
 // Shared game settings: one descriptor for each rule, plus ordinary protocol actions.
 /** @typedef {{id:string,label:string,value:string|number,choices:Array<[string|number,string]>,hint:string}} RuleField */
 /** @param {number[]} values @param {(n:number)=>string} format @returns {Array<[number,string]>} */
@@ -27,6 +28,7 @@ export function gameFields(v) {
     case 'fighter': return [
       ...(g.mode?[field('fg-mode','对战模式',g.mode,[['solo','自由乱斗（2–4 人）'],['teams','2v2 组队（4 人）']],'组队时队友免伤，按整队剩余生命值判胜')]:[]),
       ...(g.mode==='teams'?[field('fg-team-pattern','队友分组',g.team_pattern??0,[[0,'P1 + P3 对 P2 + P4'],[1,'P1 + P2 对 P3 + P4'],[2,'P1 + P4 对 P2 + P3']],'按房间玩家席顺序分队，可在选角区查看实际队友')]:[]),
+      ...(g.arena?[field('fg-arena','场地',g.arena,ARENAS.map(a=>[a.id,a.title+' · '+a.rule]),'下一局生效，地形影响所有参战者')]:[]),
       field('fg-secs','对局限时',g.secs,withCurrent([30,60,90,120,180],g.secs,sec),'到点按剩余生命值判胜')
     ];
     case 'tank': return [
@@ -56,6 +58,7 @@ export function gameRuleAction(v, id, value) {
       if(g.kind!=='tank') return null;
       return {type:'set_tank_rules', mode:id==='tk-mode'?(value==='kills'?'kills':'elimination'):g.mode,kill_target:id==='tk-kills'?Number(value):g.kill_target,map:id==='tk-map'?Number(value):g.map_setting};
     case 'fg-secs': return {type:'set_fighter_rules',secs:Number(value)};
+    case 'fg-arena': return value==='dojo'||value==='bamboo'||value==='rain'||value==='rooftop'?{type:'set_fighter_arena',arena:value}:null;
     case 'fg-mode': case 'fg-team-pattern':
       if(g.kind!=='fighter'||!g.mode)return null;
       return {type:'set_fighter_mode',mode:id==='fg-mode'?(value==='teams'?'teams':'solo'):g.mode,team_pattern:id==='fg-team-pattern'?Number(value):g.team_pattern??0};

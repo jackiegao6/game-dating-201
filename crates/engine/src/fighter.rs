@@ -5,6 +5,22 @@ use protocol::*;
 const STALE_MS: u64 = 700;
 const BUFFER_MS: u64 = 160;
 const FLOOR_MARGIN: f32 = 38.0;
+const DASH_MS: u64 = 160;
+const DODGE_MS: u64 = 230;
+const EVADE_MS: u64 = 130;
+
+fn in_zone(x:f32,left:u32,right:u32,radius:u32)->bool {
+    (x-left as f32).abs()<=radius as f32||(x-right as f32).abs()<=radius as f32
+}
+fn jump_speed(arena:FighterArena,x:f32)->f32{
+    if arena==FighterArena::Bamboo&&in_zone(x,FIGHTER_BAMBOO_PAD_LEFT,FIGHTER_BAMBOO_PAD_RIGHT,FIGHTER_BAMBOO_PAD_RADIUS){720.}else{550.}
+}
+fn ground_speed(arena:FighterArena,x:f32)->f32{
+    if arena==FighterArena::Rain&&in_zone(x,FIGHTER_RAIN_PUDDLE_LEFT,FIGHTER_RAIN_PUDDLE_RIGHT,FIGHTER_RAIN_PUDDLE_RADIUS){0.72}else{1.}
+}
+fn wind_for(arena:FighterArena,elapsed:u64)->i8 {
+    if arena!=FighterArena::Rooftop {0}else if (elapsed/FIGHTER_WIND_FLIP_MS)%2==0 {1}else{-1}
+}
 
 #[derive(Clone, Copy)]
 struct Attack {
@@ -58,6 +74,18 @@ fn moves(style: FighterStyle) -> Moves {
     }
 }
 
+fn air_attack(base:Attack,kick:bool)->Attack{
+    if kick {
+        Attack{pose:FighterPose::AirKick,windup:(base.windup*2/3).max(85),recovery:(base.recovery*4/5).max(320),
+            range:base.range+12.,damage:base.damage.saturating_sub(2),stun:base.stun.min(260),knock:base.knock*0.85,lunge:150.,..base}
+    }else{
+        Attack{pose:FighterPose::AirPunch,windup:(base.windup*3/4).max(50),recovery:base.recovery,
+            range:base.range+8.,damage:base.damage.saturating_sub(1),lunge:105.,..base}
+    }
+}
+#[derive(Clone, Copy)]
+struct Mobility { pose:FighterPose, started:u64, duration:u64, direction:i8 }
+
 #[derive(Clone, Copy)]
 struct ActiveAttack {
     data: Attack,
@@ -73,6 +101,8 @@ struct InputBuffer {
     punch: u64,
     kick: u64,
     special: u64,
+    dash: u64,
+    dodge: u64,
 }
 
 impl InputBuffer {
@@ -82,6 +112,8 @@ impl InputBuffer {
         if input.punch && !old.punch { self.punch = until; }
         if input.kick && !old.kick { self.kick = until; }
         if input.special && !old.special { self.special = until; }
+        if input.dash && !old.dash { self.dash = until; }
+        if input.dodge && !old.dodge { self.dodge = until; }
     }
     fn live(until: u64, now: u64) -> bool { until != 0 && now <= until }
 }
@@ -94,6 +126,7 @@ struct Fighter {
     vx: f32,
     vy: f32,
     attack: Option<ActiveAttack>,
+    mobility:Option<Mobility>,
     stun_until: u64,
     last_hit: u64,
 }
@@ -102,16 +135,16 @@ impl Fighter {
     fn new(player: PlayerId, x: f32, facing: i8, style: FighterStyle, team: Option<FighterTeam>) -> Self {
         Self {
             e: FighterEntity { player, style, team, x, y: 0., facing, hp: FIGHTER_HP, energy: 0,
-                pose: FighterPose::Idle, combo: 0, action_progress: 0., windup: false },
+                pose: FighterPose::Idle, combo: 0, action_progress: 0., windup: false, dash_ready_at_ms:0,dodge_ready_at_ms:0,evading:false },
             input: FighterInput::default(), input_at: 0, buffer: InputBuffer::default(),
-            vx: 0., vy: 0., attack: None, stun_until: 0, last_hit: 0,
+            vx: 0., vy: 0., attack: None, mobility:None,stun_until: 0, last_hit: 0,
         }
     }
 
     fn begin_attack(&mut self, data: Attack, now: u64) {
         match data.pose {
-            FighterPose::Punch => self.buffer.punch = 0,
-            FighterPose::Kick => self.buffer.kick = 0,
+            FighterPose::Punch|FighterPose::AirPunch => self.buffer.punch = 0,
+            FighterPose::Kick|FighterPose::AirKick => {self.buffer.kick = 0;if data.pose==FighterPose::AirKick&&self.e.y>0.{self.vy=self.vy.min(-180.);}},
             FighterPose::Special => { self.buffer.special = 0; self.e.energy -= 60; }
             _ => {}
         }
@@ -122,56 +155,83 @@ impl Fighter {
         self.vx = 0.;
     }
 
-    fn advance(&mut self, now: u64, dt: f32) {
+    fn begin_mobility(&mut self, pose:FighterPose, dir:i8, now:u64) {
+        let duration=if pose==FighterPose::Dash{
+            self.buffer.dash=0;self.e.dash_ready_at_ms=now+FIGHTER_DASH_COOLDOWN_MS;DASH_MS
+        }else{
+            self.buffer.dodge=0;self.e.dodge_ready_at_ms=now+FIGHTER_DODGE_COOLDOWN_MS;DODGE_MS
+        };
+        self.mobility=Some(Mobility{pose,started:now,duration,direction:dir});
+        self.e.pose=pose;self.e.action_progress=0.;
+    }
+
+    fn advance(&mut self, now: u64, dt: f32, arena:FighterArena, wind:i8) {
         self.e.windup = false;
         self.e.action_progress = 0.;
+        self.e.evading=false;
         if self.e.hp == 0 { self.e.pose = FighterPose::Ko; return; }
         let input = if now.saturating_sub(self.input_at) <= STALE_MS { self.input } else {
             self.input = FighterInput::default();
-            self.buffer = InputBuffer::default();
-            self.input
+            self.buffer = InputBuffer::default(); self.input
         };
         let kit = moves(self.e.style);
         if now.saturating_sub(self.last_hit) > 1400 { self.e.combo = 0; }
-
+        let airborne=self.e.y>0.||self.vy>0.;
         if self.attack.is_some_and(|a| now >= a.started + a.data.recovery) { self.attack = None; }
+        if self.mobility.is_some_and(|m|now>=m.started+m.duration){self.mobility=None;}
         if now < self.stun_until {
             self.e.pose = FighterPose::Hit;
-            // Time-based damping independent of server scheduling jitter.
+            self.mobility=None;
             self.vx *= 0.90_f32.powf(dt * 30.);
         } else {
-            // A hit-confirmed light move can cancel into a freshly pressed heavy move;
-            // a confirmed heavy move can cancel into an affordable special. Whiffs cannot.
+            // Only confirmed attacks can shorten recovery by passing to the next attack.
             if let Some(a) = self.attack {
                 if a.confirmed && now >= a.at + 33 && !input.guard {
-                    if a.data.pose == FighterPose::Punch && InputBuffer::live(self.buffer.kick, now) {
-                        self.begin_attack(kit.kick, now);
-                    } else if a.data.pose == FighterPose::Kick && self.e.energy >= 60 && InputBuffer::live(self.buffer.special, now) {
+                    if matches!(a.data.pose,FighterPose::Punch|FighterPose::AirPunch) && InputBuffer::live(self.buffer.kick, now) {
+                        self.begin_attack(if airborne{air_attack(kit.kick,true)}else{kit.kick}, now);
+                    } else if matches!(a.data.pose,FighterPose::Kick|FighterPose::AirKick) && self.e.energy >= 60 && InputBuffer::live(self.buffer.special, now) {
                         self.begin_attack(kit.special, now);
                     }
                 }
             }
-            if self.attack.is_none() {
+            if self.attack.is_none()&&self.mobility.is_none() {
                 let dir = i8::from(input.right) - i8::from(input.left);
                 if dir != 0 { self.e.facing = dir; }
-                self.vx = dir as f32 * if input.guard { 80. } else { kit.speed };
-                if input.guard && self.e.y <= 0. {
-                    self.e.pose = FighterPose::Guard;
-                } else {
-                    if InputBuffer::live(self.buffer.jump, now) && self.e.y <= 0. {
-                        self.vy = 550.; self.buffer.jump = 0;
-                    }
-                    let selected = if (input.special || InputBuffer::live(self.buffer.special, now)) && self.e.energy >= 60 {
-                        Some(kit.special)
-                    } else if input.kick || InputBuffer::live(self.buffer.kick, now) { Some(kit.kick) }
-                    else if input.punch || InputBuffer::live(self.buffer.punch, now) { Some(kit.punch) }
-                    else { None };
-                    if let Some(a) = selected { self.begin_attack(a, now); }
-                    else {
-                        self.e.pose = if self.e.y > 0. || self.vy > 0. { FighterPose::Jump }
-                        else if dir != 0 { FighterPose::Walk } else { FighterPose::Idle };
+                // Dodge is a brief invulnerable evasive step, not a damaging move.
+                // Both movement skills require a new press, a grounded avatar and cooldown.
+                if !airborne&&InputBuffer::live(self.buffer.dodge,now)&&now>=self.e.dodge_ready_at_ms {
+                    self.begin_mobility(FighterPose::Dodge,if dir!=0{dir}else{-self.e.facing},now);
+                }else if !airborne&&InputBuffer::live(self.buffer.dash,now)&&now>=self.e.dash_ready_at_ms {
+                    self.begin_mobility(FighterPose::Dash,if dir!=0{dir}else{self.e.facing},now);
+                }else{
+                    let ground=if airborne{1.}else{ground_speed(arena,self.e.x)};
+                    self.vx = dir as f32 * if input.guard { 80. } else { kit.speed*ground };
+                    if input.guard && self.e.y <= 0. {
+                        self.e.pose = FighterPose::Guard;
+                    } else {
+                        if InputBuffer::live(self.buffer.jump, now) && !airborne {
+                            self.vy = jump_speed(arena,self.e.x); self.buffer.jump = 0;
+                        }
+                        let in_air=self.e.y>0.||self.vy>0.;
+                        let selected = if (input.special || InputBuffer::live(self.buffer.special, now)) && self.e.energy >= 60 {
+                            Some(kit.special)
+                        } else if input.kick || InputBuffer::live(self.buffer.kick, now) { Some(if in_air{air_attack(kit.kick,true)}else{kit.kick}) }
+                        else if input.punch || InputBuffer::live(self.buffer.punch, now) { Some(if in_air{air_attack(kit.punch,false)}else{kit.punch}) }
+                        else { None };
+                        if let Some(a) = selected { self.begin_attack(a, now); }
+                        else {
+                            self.e.pose = if in_air { FighterPose::Jump }
+                            else if dir != 0 { FighterPose::Walk } else { FighterPose::Idle };
+                        }
                     }
                 }
+            }
+            if let Some(m)=self.mobility{
+                let elapsed=now.saturating_sub(m.started);
+                self.e.pose=m.pose;
+                self.e.action_progress=(elapsed as f32/m.duration as f32).clamp(0.,1.);
+                self.e.evading=m.pose==FighterPose::Dodge&&elapsed<EVADE_MS;
+                self.vx=m.direction as f32*if m.pose==FighterPose::Dash{680.}else if elapsed<EVADE_MS{480.}else{120.};
             }
             if let Some(a) = self.attack {
                 self.e.pose = a.data.pose;
@@ -181,7 +241,8 @@ impl Fighter {
                 else { self.vx *= 0.65_f32.powf(dt * 30.); }
             }
         }
-        self.e.x = (self.e.x + self.vx * dt).clamp(FLOOR_MARGIN, FIGHTER_WIDTH as f32 - FLOOR_MARGIN);
+        let drift=if self.e.y>0.||self.vy>0.{wind as f32*85.}else{0.};
+        self.e.x = (self.e.x + (self.vx+drift) * dt).clamp(FLOOR_MARGIN, FIGHTER_WIDTH as f32 - FLOOR_MARGIN);
         if self.e.y > 0. || self.vy > 0. {
             self.e.y = (self.e.y + self.vy * dt).max(0.);
             self.vy -= 1500. * dt;
@@ -194,9 +255,10 @@ pub struct FighterGame {
     secs:u32, winner:Option<PlayerId>, result:Option<String>, pending:Option<MatchOutcome>,
     selections:std::collections::HashMap<PlayerId,FighterStyle>,
     mode:FighterMode,round_mode:FighterMode,team_pattern:u8,winning_team:Option<FighterTeam>,
+    arena:FighterArena,round_arena:FighterArena,round_started:u64,
 }
 impl FighterGame {
-    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:90,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None}}
+    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:90,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None,arena:FighterArena::Dojo,round_arena:FighterArena::Dojo,round_started:0}}
     fn style_for(&self, player:&PlayerId, index:usize)->FighterStyle{
         self.selections.get(player).copied().unwrap_or(FighterStyle::ALL[index%4])
     }
@@ -253,7 +315,8 @@ impl FighterGame {
         if self.phase!=FighterPhase::Playing{return out;}
         let dt=now.saturating_sub(self.last_tick).min(100) as f32/1000.;
         self.last_tick=now;
-        for f in &mut self.fighters{f.advance(now,dt);}
+        let wind=wind_for(self.round_arena,now.saturating_sub(self.round_started));
+        for f in &mut self.fighters{f.advance(now,dt,self.round_arena,wind);}
         // Grounded fighters have push boxes; a high jump can cross an opponent.
         for _ in 0..2 {
             for i in 0..self.fighters.len() {
@@ -284,17 +347,20 @@ impl FighterGame {
             for (j,t) in snap.iter().enumerate() {
                 let dx=t.x-f.e.x;
                 if j==i || t.hp==0 || (f.e.team.is_some()&&f.e.team==t.team) || (!a.radial && dx*(f.e.facing as f32) < -12.) ||
-                    dx.abs()>a.range || (t.y-f.e.y).abs()>72. {continue;}
+                    dx.abs()>a.range || (t.y-f.e.y).abs()>match a.pose{FighterPose::AirKick=>125.,FighterPose::AirPunch=>92.,_=>72.} {continue;}
+                // A descending kick reaches below but not far above the attacker.
+                if a.pose==FighterPose::AirKick&&t.y-f.e.y>60.{continue;}
                 let blocked=t.pose==FighterPose::Guard && (f.e.x-t.x)*t.facing as f32>=-12.;
                 let dir=if a.radial {if dx>=0. {1} else {-1}} else {f.e.facing};
-                strikes.push((i,j,a,dir,blocked));
+                strikes.push((i,j,a,dir,blocked,t.evading));
             }
         }
         let mut hits=vec![];
         let mut connected=vec![false;self.fighters.len()];
         let mut guarded=vec![false;self.fighters.len()];
         // Confirm each move at most once, even if it hits multiple opponents.
-        for &(i,_,_,_,blocked) in &strikes {
+        for &(i,_,_,_,blocked,evaded) in &strikes {
+            if evaded {continue;}
             if blocked {guarded[i]=true;} else {connected[i]=true;}
         }
         for (i, f) in self.fighters.iter_mut().enumerate() {
@@ -305,28 +371,33 @@ impl FighterGame {
                 if let Some(a)=&mut f.attack {a.confirmed=true;}
             } else if guarded[i] {f.e.energy=(f.e.energy+5).min(100);}
         }
-        for (i,j,a,dir,blocked) in strikes {
+        for (i,j,a,dir,blocked,evaded) in strikes {
             let t=&mut self.fighters[j];
             if t.e.hp==0 {continue;}
+            if evaded {
+                hits.push(FighterHit{attacker:snap[i].player.clone(),target:t.e.player.clone(),style:snap[i].style,
+                    damage:0,x:t.e.x,y:t.e.y+53.,blocked:false,special:a.pose==FighterPose::Special,evaded:true});
+                continue;
+            }
             let damage=if blocked{(a.damage/moves(t.e.style).guard_divisor).max(1)}else{a.damage};
             let actual=damage.min(t.e.hp);
             t.e.hp-=actual;
             t.e.energy=(t.e.energy+if blocked{8}else{5}).min(100);
             hits.push(FighterHit{attacker:snap[i].player.clone(),target:t.e.player.clone(),style:snap[i].style,
-                damage:actual,x:t.e.x,y:t.e.y+53.,blocked,special:a.pose==FighterPose::Special});
+                damage:actual,x:t.e.x,y:t.e.y+53.,blocked,special:a.pose==FighterPose::Special,evaded:false});
             if t.e.hp==0 {
-                t.e.pose=FighterPose::Ko;t.e.windup=false;t.attack=None;
+                t.e.pose=FighterPose::Ko;t.e.windup=false;t.e.evading=false;t.attack=None;t.mobility=None;
                 out.logs.push(format!("@{} 被 @{} 击倒",t.e.player,snap[i].player));
                 out.state_changed=true;
             } else if !blocked {
-                t.attack=None;t.stun_until=now+a.stun;t.e.pose=FighterPose::Hit;t.e.windup=false;
+                t.attack=None;t.mobility=None;t.stun_until=now+a.stun;t.e.pose=FighterPose::Hit;t.e.windup=false;
                 t.vx=dir as f32*a.knock;
                 if a.lift>0.{t.vy=a.lift;}
             }
         }
         out.state_changed|=self.conclude(now,&mut out.logs);
         self.seq=self.seq.wrapping_add(1);
-        out.fighter_tick=Some(FighterTick{seq:self.seq,now_ms:now,fighters:self.entities(),hits});
+        out.fighter_tick=Some(FighterTick{seq:self.seq,now_ms:now,wind,fighters:self.entities(),hits});
         out
     }
 }
@@ -336,8 +407,8 @@ impl Game for FighterGame {
     fn phase_label(&self)->&'static str{match self.phase{FighterPhase::Lobby=>"waiting",FighterPhase::Playing=>"playing",FighterPhase::Finished=>"ended"}}
     fn handle(&mut self,seats:&[PlayerId],host:&PlayerId,actor:&PlayerId,action:GameAction,now:u64)->Result<Vec<String>,GameError>{
         match action {
-            GameAction::Start|GameAction::SetFighterRules{..}|GameAction::SetFighterMode{..} if actor!=host=>Err(GameError::new("not_host","只有房主可以操作")),
-            GameAction::Start|GameAction::SetFighterRules{..}|GameAction::SetFighterMode{..} if self.phase==FighterPhase::Playing=>Err(GameError::new("wrong_phase","对局进行中")),
+            GameAction::Start|GameAction::SetFighterRules{..}|GameAction::SetFighterMode{..}|GameAction::SetFighterArena{..} if actor!=host=>Err(GameError::new("not_host","只有房主可以操作")),
+            GameAction::Start|GameAction::SetFighterRules{..}|GameAction::SetFighterMode{..}|GameAction::SetFighterArena{..} if self.phase==FighterPhase::Playing=>Err(GameError::new("wrong_phase","对局进行中")),
             GameAction::Start=>{
                 if seats.len()<self.minimum_players(){return Err(GameError::new("not_enough_players",format!("当前模式至少需要 {} 名玩家",self.minimum_players())));}
                 let n=seats.len().min(FIGHTER_MAX_PLAYERS);
@@ -351,7 +422,7 @@ impl Game for FighterGame {
                     };
                     Fighter::new(p.clone(),x,if x<500.{1}else{-1},self.style_for(p,i),team)
                 }).collect();
-                self.round_mode=self.mode;self.phase=FighterPhase::Playing;self.deadline=now+self.secs as u64*1000;self.last_tick=now;self.seq=0;
+                self.round_mode=self.mode;self.round_arena=self.arena;self.round_started=now;self.phase=FighterPhase::Playing;self.deadline=now+self.secs as u64*1000;self.last_tick=now;self.seq=0;
                 self.winner=None;self.winning_team=None;self.result=None;self.pending=None;
                 Ok(vec![if self.mode==FighterMode::Teams{"2v2 开战！队友免伤，整队击倒或剩余生命值最高的队伍获胜".into()}
                     else{"纸上擂台开战！最后存活或限时生命值最高者获胜".into()}])
@@ -361,6 +432,7 @@ impl Game for FighterGame {
                 self.mode=mode;self.team_pattern=team_pattern;
                 Ok(vec![if mode==FighterMode::Teams{"房主切换为 2v2 组队格斗，准备状态已重置".into()}else{"房主切换为自由乱斗，准备状态已重置".into()}])
             }
+            GameAction::SetFighterArena{arena}=>{self.arena=arena;Ok(vec![format!("房主选择场地：{}",arena.title())])}
             GameAction::SelectFighter{style}=>{
                 if self.phase==FighterPhase::Playing{return Err(GameError::new("wrong_phase","对局中不能换角色"));}
                 if !seats.contains(actor){return Err(GameError::new("spectator","仅房间玩家可选择角色"));}
@@ -384,7 +456,7 @@ impl Game for FighterGame {
         self.selections.remove(player);
         let mut logs=vec![];
         if self.phase==FighterPhase::Playing{
-            if let Some(f)=self.fighters.iter_mut().find(|f|&f.e.player==player){f.e.hp=0;f.e.pose=FighterPose::Ko;f.attack=None;logs.push(format!("@{player} 退出擂台"));}
+            if let Some(f)=self.fighters.iter_mut().find(|f|&f.e.player==player){f.e.hp=0;f.e.pose=FighterPose::Ko;f.e.evading=false;f.attack=None;f.mobility=None;logs.push(format!("@{player} 退出擂台"));}
             self.conclude(now,&mut logs);
         }
         logs
@@ -393,6 +465,7 @@ impl Game for FighterGame {
     fn view_for(&self,seats:&[PlayerId],host:&PlayerId,actor:&PlayerId)->GameView{
         GameView::Fighter(FighterView {phase:self.phase,fighters:self.entities(),deadline_ms:self.deadline,
             mode:Some(self.mode),round_mode:Some(self.round_mode),team_pattern:self.team_pattern,winning_team:self.winning_team,
+            arena:Some(self.arena),round_arena:Some(self.round_arena),wind:if self.phase==FighterPhase::Playing{wind_for(self.round_arena,self.last_tick.saturating_sub(self.round_started))}else{0},
             selections:seats.iter().enumerate().map(|(i,p)|FighterSelection{player:p.clone(),style:self.style_for(p,i),team:self.team_for(i)}).collect(),
             winner:self.winner.clone(),result_text:self.result.clone(),can_start:actor==host&&seats.len()>=self.minimum_players()&&self.phase!=FighterPhase::Playing,
             can_config:actor==host&&self.phase!=FighterPhase::Playing,you_are_player:self.fighters.iter().any(|f|&f.e.player==actor),secs:self.secs,seq:self.seq})
@@ -524,6 +597,65 @@ mod tests{
         let(mut draw,_)=team_started(2);
         draw.step(91000);
         assert!(draw.take_outcome().unwrap().awards.iter().all(|p|p.points==POINTS_DRAW));
+    }
+
+    #[test]
+    fn dash_moves_briefly_and_held_key_cannot_repeat_on_cooldown(){
+        let(mut g,s)=started(2);
+        let x=g.fighters[0].e.x;
+        g.fighter_input(&s[0],FighterInput{dash:true,..Default::default()},1000);
+        g.fighter_input(&s[0],FighterInput::default(),1003);
+        g.step(1033);g.step(1066);g.step(1099);g.step(1132);
+        assert!(g.fighters[0].e.x>x+70.);
+        assert_eq!(g.fighters[0].e.pose,FighterPose::Dash);
+        g.fighter_input(&s[0],FighterInput{dash:true,..Default::default()},1200);
+        g.step(1230);assert_ne!(g.fighters[0].e.pose,FighterPose::Dash);
+        let cd=g.fighters[0].e.dash_ready_at_ms;
+        g.fighter_input(&s[0],FighterInput{dash:true,..Default::default()},1800);
+        g.step(1800);assert_eq!(g.fighters[0].e.dash_ready_at_ms,cd);
+        g.fighter_input(&s[0],FighterInput::default(),1830);
+        g.fighter_input(&s[0],FighterInput{dash:true,..Default::default()},1831);
+        g.step(1864);assert_eq!(g.fighters[0].e.pose,FighterPose::Dash);
+    }
+    #[test]
+    fn dodge_avoids_hit_without_awarding_energy(){
+        let(mut g,s)=started(2);
+        g.fighters[0].e.x=450.;g.fighters[1].e.x=500.;
+        g.fighter_input(&s[0],FighterInput{punch:true,..Default::default()},1000);
+        g.step(1033);
+        g.fighter_input(&s[1],FighterInput{dodge:true,left:true,..Default::default()},1080);
+        g.step(1099);let tick=g.step(1133).fighter_tick.unwrap();
+        assert!(tick.hits.iter().any(|h|h.evaded&&h.target==s[1]));
+        assert_eq!(g.fighters[1].e.hp,100);assert_eq!(g.fighters[0].e.energy,0);
+        assert!(g.fighters[1].e.dodge_ready_at_ms>1133);
+    }
+    #[test]
+    fn air_attacks_have_distinct_pose_and_reach(){
+        let(mut g,s)=started(2);
+        g.fighters[0].e.x=450.;g.fighters[0].e.y=90.;g.fighters[1].e.x=530.;
+        g.fighter_input(&s[0],FighterInput{kick:true,..Default::default()},1000);
+        g.step(1033);assert_eq!(g.fighters[0].e.pose,FighterPose::AirKick);
+        g.step(1080);g.step(1113);let tick=g.step(1165).fighter_tick.unwrap();
+        assert!(tick.hits.iter().any(|h|h.target==s[1]));assert!(g.fighters[1].e.hp<100);
+    }
+    #[test]
+    fn arenas_change_physics_and_freeze_until_next_round(){
+        let(mut g,s)=started(2);
+        assert!(g.handle(&s,&s[0],&s[0],GameAction::SetFighterArena{arena:FighterArena::Bamboo},1100).is_err());
+        for arena in [FighterArena::Dojo,FighterArena::Bamboo,FighterArena::Rain,FighterArena::Rooftop]{
+            let mut f=Fighter::new("p".into(),250.,1,FighterStyle::Vermilion,None);
+            f.buffer.jump=1160;f.input_at=1000;f.advance(1033,0.033,arena,wind_for(arena,0));
+            if arena==FighterArena::Bamboo{assert!(f.e.y>20.);}else{assert!(f.e.y<20.);}
+        }
+        let mut wet=Fighter::new("p".into(),290.,1,FighterStyle::Vermilion,None);
+        wet.input=FighterInput{right:true,..Default::default()};wet.input_at=1000;
+        wet.advance(1033,0.033,FighterArena::Rain,0);assert!(wet.e.x-290.<8.);
+        assert_eq!(wind_for(FighterArena::Rooftop,0),1);
+        assert_eq!(wind_for(FighterArena::Rooftop,FIGHTER_WIND_FLIP_MS),-1);
+        assert_eq!(wind_for(FighterArena::Dojo,FIGHTER_WIND_FLIP_MS),0);
+        let mut airborne=Fighter::new("p".into(),500.,1,FighterStyle::Vermilion,None);
+        airborne.e.y=60.;airborne.advance(1033,0.033,FighterArena::Rooftop,1);
+        assert!(airborne.e.x>500.);
     }
 
 }

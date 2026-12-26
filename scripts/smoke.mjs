@@ -207,6 +207,47 @@ async function testFighter(){
   }finally{clients.forEach(c=>c.close());}
 }
 
+async function testFighterArenas(){
+  console.log('\n== Fighter arena mechanics and movement ==');
+  const host=new Client('ArenaH'),guest=new Client('ArenaG'),suffix=Date.now().toString(36).slice(-5);
+  try{
+    await Promise.all([host.opened,guest.opened]);await host.create('fighter','Lift'+suffix);
+    await host.waitState(s=>s.game.kind==='fighter','room');await guest.join(host.room,'Wind'+suffix);
+    await host.waitState(s=>s.players.length===2,'two seats');
+    guest.action({type:'set_fighter_arena',arena:'bamboo'});
+    await guest.waitFor(m=>m.type==='error'&&m.code==='not_host','guest arena denied');
+    host.action({type:'set_fighter_arena',arena:'rooftop'});
+    await host.waitState(s=>s.game.arena==='rooftop','arena configured');
+    host.action({type:'start'});
+    await host.waitState(s=>s.game.phase==='playing'&&s.game.round_arena==='rooftop','roof match');
+    host.action({type:'set_fighter_arena',arena:'rain'});
+    await host.waitFor(m=>m.type==='error'&&m.code==='wrong_phase','arena locked');
+    ok(true,'map host-only and fixed during play');
+    const latest=()=>guest.msgs.filter(m=>m.type==='fighter_tick').at(-1)?.tick;
+    const mine=()=>latest()?.fighters.find(f=>f.player===host.playerId);
+    await until(()=>latest()?.wind===1,'initial roof wind');
+    let x=mine().x;
+    host.send({type:'fighter_input',input:{dash:true}});host.send({type:'fighter_input',input:{}});
+    await until(()=>mine()?.pose==='dash','dash');
+    await sleep(230);
+    ok(mine().x>x+65&&mine().dash_ready_at_ms>0,'short tap dash and cooldown synchronized');
+    host.send({type:'fighter_input',input:{dodge:true}});host.send({type:'fighter_input',input:{}});
+    await until(()=>mine()?.pose==='dodge'&&mine()?.evading,'dodge');
+    ok(true,'dodge pose and evasion flag synchronized');
+    await sleep(280);
+    host.send({type:'fighter_input',input:{jump:true,punch:true}});host.send({type:'fighter_input',input:{}});
+    await until(()=>mine()?.pose==='air_punch','air attack');
+    ok(true,'airborne punch distinct from ground punch');
+    await until(()=>latest()?.wind===-1,'wind alternates',8000);
+    ok(true,'roof wind changes direction on authoritative time');
+    guest.send({type:'leave'});
+    await host.waitState(s=>s.game.phase==='finished','end');
+    host.action({type:'set_fighter_arena',arena:'rain'});
+    await host.waitState(s=>s.game.arena==='rain','next map');
+    ok(host.state().game.round_arena==='rooftop','previous round arena retained until rematch');
+  }finally{host.close();guest.close();}
+}
+
 async function testFighterTeams(){
   console.log('\n== Fighter 2v2 teams ==');
   const clients=Array.from({length:4},(_,i)=>new Client('Team'+i)),[host,p2,p3,p4]=clients;
@@ -2027,6 +2068,7 @@ try {
     console.log('Validated '+checkedServerMessages+' real ServerMsg frames against Rust contract');
     console.log('Room core checks passed: '+passed);process.exit(0);
   }
+  if(process.env.FIGHTER_ARENA_ONLY==='1'){await testFighterArenas();console.log('Fighter arena WS checks passed: '+passed);process.exit(0);}
   if(process.env.FIGHTER_TEAM_ONLY==='1'){await testFighterTeams();console.log('Fighter teams WS checks passed: '+passed);process.exit(0);}
   if(process.env.FIGHTER_ONLY==='1'){await testFighter();console.log('Fighter WS checks passed: '+passed);process.exit(0);}
   if(process.env.WS_HANDLERS_ONLY==='1'){
@@ -2078,6 +2120,7 @@ try {
   await testUndercover();
   await testFighter();
   await testFighterTeams();
+  await testFighterArenas();
   await testErrors();
   console.log("Validated "+checkedServerMessages+" real ServerMsg frames against Rust contract");
   console.log(`\n全部通过（${passed} 项断言）`);

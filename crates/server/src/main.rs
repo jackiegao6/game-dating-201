@@ -50,7 +50,7 @@ async fn main() {
         .route("/api/capabilities", get(|| async {
             axum::Json(serde_json::json!({
                 "games": protocol::GameKind::ALL,
-                "fighter_rules": 3
+                "fighter_rules": 4
             }))
         }))
         .fallback_service(static_files)

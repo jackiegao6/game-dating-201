@@ -125,7 +125,7 @@ pub(super) async fn action(req: RequestCtx<'_>, action: GameAction) {
         out.send(err("not_enough_online", "2v2 需要四名在线玩家"));
         return;
     }
-    let reset_ready=matches!(&action,GameAction::SetFighterMode{..});
+    let reset_ready=matches!(&action,GameAction::SetFighterMode{..}|GameAction::SetFighterArena{..});
     let capture_replay = matches!(&action, GameAction::Start) && matches!(r.kind(),GameKind::Undercover|GameKind::Fighter);
     match r.game.handle(&seats, &host, &pid, action, now) {
         Ok(logs) => {

@@ -254,6 +254,7 @@ pub enum GameAction {
     SetFighterRules { secs: u32 },
     SelectFighter { style: FighterStyle },
     SetFighterMode { mode: FighterMode, team_pattern: u8 },
+    SetFighterArena { arena: FighterArena },
 }
 
 // ---------------------------------------------------------------------------
@@ -756,6 +757,15 @@ pub const FIGHTER_MAX_PLAYERS: usize = 4;
 pub const FIGHTER_WIDTH: u32 = 1000;
 pub const FIGHTER_HEIGHT: u32 = 420;
 pub const FIGHTER_HP: u32 = 100;
+pub const FIGHTER_DASH_COOLDOWN_MS: u64 = 700;
+pub const FIGHTER_DODGE_COOLDOWN_MS: u64 = 1200;
+pub const FIGHTER_BAMBOO_PAD_LEFT: u32 = 250;
+pub const FIGHTER_BAMBOO_PAD_RIGHT: u32 = 750;
+pub const FIGHTER_BAMBOO_PAD_RADIUS: u32 = 65;
+pub const FIGHTER_RAIN_PUDDLE_LEFT: u32 = 290;
+pub const FIGHTER_RAIN_PUDDLE_RIGHT: u32 = 710;
+pub const FIGHTER_RAIN_PUDDLE_RADIUS: u32 = 85;
+pub const FIGHTER_WIND_FLIP_MS: u64 = 6000;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct FighterInput {
@@ -766,6 +776,8 @@ pub struct FighterInput {
     #[serde(default)] pub kick: bool,
     #[serde(default)] pub guard: bool,
     #[serde(default)] pub special: bool,
+    #[serde(default)] pub dash: bool,
+    #[serde(default)] pub dodge: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -773,6 +785,14 @@ pub enum FighterPhase { Lobby, Playing, Finished }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FighterMode { Solo, Teams }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FighterArena { Dojo, Bamboo, Rain, Rooftop }
+impl FighterArena {
+    pub fn title(self) -> &'static str {
+        match self { Self::Dojo => "纸绘道场", Self::Bamboo => "竹林弹台", Self::Rain => "雨夜石桥", Self::Rooftop => "风起屋顶" }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FighterTeam { Crimson, Indigo }
@@ -783,7 +803,7 @@ impl FighterTeam {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FighterPose { Idle, Walk, Jump, Punch, Kick, Guard, Special, Hit, Ko }
+pub enum FighterPose { Idle, Walk, Jump, Punch, Kick, AirPunch, AirKick, Dash, Dodge, Guard, Special, Hit, Ko }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FighterStyle { Vermilion, Azure, Bamboo, Violet }
@@ -812,6 +832,9 @@ pub struct FighterEntity {
     pub combo: u32,
     pub action_progress: f32,
     pub windup: bool,
+    #[serde(default)] pub dash_ready_at_ms: u64,
+    #[serde(default)] pub dodge_ready_at_ms: u64,
+    #[serde(default)] pub evading: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterHit {
@@ -823,17 +846,24 @@ pub struct FighterHit {
     pub y: f32,
     pub blocked: bool,
     pub special: bool,
+    #[serde(default)] pub evaded: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterTick {
     pub seq: u32,
     pub now_ms: u64,
+    #[serde(default)] pub wind: i8,
     pub fighters: Vec<FighterEntity>,
     pub hits: Vec<FighterHit>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterView {
     pub phase: FighterPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arena: Option<FighterArena>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_arena: Option<FighterArena>,
+    #[serde(default)] pub wind: i8,
     // Optional on the wire for compatibility with the previous server release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<FighterMode>,
