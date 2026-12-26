@@ -1,5 +1,5 @@
 //! Server-authoritative shared horizontal arena. Input expires if the client disappears.
-use crate::{Game, GameError, MatchOutcome, PlayerAward, RealtimeStep, POINTS_DRAW, POINTS_LOSE, POINTS_WIN};
+use crate::{Game, GameError, MatchOutcome, PlayerAward, RealtimeFrame, RealtimeInput, RealtimeStep, POINTS_DRAW, POINTS_LOSE, POINTS_WIN};
 use protocol::*;
 
 const STALE_MS: u64 = 700;
@@ -397,8 +397,15 @@ impl FighterGame {
         }
         out.state_changed|=self.conclude(now,&mut out.logs);
         self.seq=self.seq.wrapping_add(1);
-        out.fighter_tick=Some(FighterTick{seq:self.seq,now_ms:now,wind,fighters:self.entities(),hits});
+        out.frame=Some(RealtimeFrame::Fighter(FighterTick{seq:self.seq,now_ms:now,wind,fighters:self.entities(),hits}));
         out
+    }
+    fn fighter_input(&mut self,actor:&PlayerId,input:FighterInput,now:u64)->bool{
+        if self.phase!=FighterPhase::Playing{return false;}
+        let Some(f)=self.fighters.iter_mut().find(|f|&f.e.player==actor&&f.e.hp>0)else{return false};
+        let old=if now.saturating_sub(f.input_at)<=STALE_MS {f.input}else{FighterInput::default()};
+        f.buffer.latch(old,input,now);
+        f.input=input;f.input_at=now;true
     }
 }
 impl Game for FighterGame {
@@ -445,13 +452,13 @@ impl Game for FighterGame {
     }
     fn needs_realtime(&self)->bool{self.phase==FighterPhase::Playing}
     fn tick_realtime(&mut self,_:&[PlayerId],now:u64)->RealtimeStep{self.step(now)}
-    fn fighter_input(&mut self,actor:&PlayerId,input:FighterInput,now:u64)->bool{
-        if self.phase!=FighterPhase::Playing{return false;}
-        let Some(f)=self.fighters.iter_mut().find(|f|&f.e.player==actor&&f.e.hp>0)else{return false};
-        let old=if now.saturating_sub(f.input_at)<=STALE_MS {f.input}else{FighterInput::default()};
-        f.buffer.latch(old,input,now);
-        f.input=input;f.input_at=now;true
+    fn realtime_input(&mut self, actor: &PlayerId, input: RealtimeInput, now: u64) -> bool {
+        match input {
+            RealtimeInput::Fighter(input) => self.fighter_input(actor, input, now),
+            _ => false,
+        }
     }
+
     fn on_player_removed(&mut self,_:&[PlayerId],player:&PlayerId,now:u64)->Vec<String>{
         self.selections.remove(player);
         let mut logs=vec![];
@@ -486,7 +493,7 @@ mod tests{
         let(mut g,s)=started(2);g.fighters[0].e.x=450.;g.fighters[1].e.x=510.;
         g.fighter_input(&s[0],FighterInput{punch:true,..Default::default()},1000);
         g.fighter_input(&s[1],FighterInput{guard:true,..Default::default()},1000);
-        g.step(1033);let frame=g.step(1160).fighter_tick.unwrap();assert!(frame.hits[0].blocked);assert_eq!(g.fighters[1].e.hp,98);
+        g.step(1033);let frame=g.step(1160).into_fighter_tick().unwrap();assert!(frame.hits[0].blocked);assert_eq!(g.fighters[1].e.hp,98);
         g.fighter_input(&s[1],FighterInput::default(),1400);g.fighters[1].e.hp=8;
         g.fighter_input(&s[0],FighterInput{punch:true,..Default::default()},1400);
         g.step(1400);g.step(1533);assert_eq!(g.phase,FighterPhase::Finished);
@@ -536,7 +543,7 @@ mod tests{
         g.fighters[0].e.x=410.;g.fighters[1].e.x=500.;g.fighters[2].e.x=590.;
         g.fighters[1].e.energy=60;
         g.fighter_input(&s[1],FighterInput{special:true,..Default::default()},1000);
-        g.step(1033);let tick=g.step(1400).fighter_tick.unwrap();
+        g.step(1033);let tick=g.step(1400).into_fighter_tick().unwrap();
         assert_eq!(tick.hits.len(),2);
         assert_eq!(g.fighters[0].e.hp,75);assert_eq!(g.fighters[2].e.hp,75);
         assert_eq!(g.fighters[1].e.combo,1);assert_eq!(g.fighters[1].e.energy,14);
@@ -571,7 +578,7 @@ mod tests{
         let(mut g,s)=team_started(0);
         g.fighters[0].e.x=400.;g.fighters[2].e.x=445.;g.fighters[1].e.x=460.;g.fighters[3].e.x=850.;
         g.fighter_input(&s[0],FighterInput{punch:true,..Default::default()},1000);
-        g.step(1033);let frame=g.step(1160).fighter_tick.unwrap();
+        g.step(1033);let frame=g.step(1160).into_fighter_tick().unwrap();
         assert!(frame.hits.iter().any(|h|h.target==s[1]));
         assert!(frame.hits.iter().all(|h|h.target!=s[2]));
         assert_eq!(g.fighters[2].e.hp,100);
@@ -624,7 +631,7 @@ mod tests{
         g.fighter_input(&s[0],FighterInput{punch:true,..Default::default()},1000);
         g.step(1033);
         g.fighter_input(&s[1],FighterInput{dodge:true,left:true,..Default::default()},1080);
-        g.step(1099);let tick=g.step(1133).fighter_tick.unwrap();
+        g.step(1099);let tick=g.step(1133).into_fighter_tick().unwrap();
         assert!(tick.hits.iter().any(|h|h.evaded&&h.target==s[1]));
         assert_eq!(g.fighters[1].e.hp,100);assert_eq!(g.fighters[0].e.energy,0);
         assert!(g.fighters[1].e.dodge_ready_at_ms>1133);
@@ -635,7 +642,7 @@ mod tests{
         g.fighters[0].e.x=450.;g.fighters[0].e.y=90.;g.fighters[1].e.x=530.;
         g.fighter_input(&s[0],FighterInput{kick:true,..Default::default()},1000);
         g.step(1033);assert_eq!(g.fighters[0].e.pose,FighterPose::AirKick);
-        g.step(1080);g.step(1113);let tick=g.step(1165).fighter_tick.unwrap();
+        g.step(1080);g.step(1113);let tick=g.step(1165).into_fighter_tick().unwrap();
         assert!(tick.hits.iter().any(|h|h.target==s[1]));assert!(g.fighters[1].e.hp<100);
     }
     #[test]

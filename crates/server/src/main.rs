@@ -15,7 +15,6 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
-use protocol::ServerMsg;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing_subscriber::EnvFilter;
 
@@ -88,17 +87,7 @@ async fn tick_loop(state: AppState) {
         interval.tick().await;
         let now = now_ms();
         for (_, arc) in state.room_list().await {
-            let mut r = arc.lock().await;
-            if r.advance_party(now){r.broadcast(now);continue;}
-            if !r.game.needs_tick() {
-                continue;
-            }
-            let seats = r.seats();
-            let logs = r.game.tick(&seats, now);
-            if !logs.is_empty() {
-                r.push_logs(logs, now);
-                r.broadcast(now);
-            }
+            arc.lock().await.advance_timers(now);
         }
     }
 }
@@ -112,28 +101,7 @@ async fn realtime_loop(state: AppState) {
         interval.tick().await;
         let now = now_ms();
         for (_, arc) in state.room_list().await {
-            let needs = { arc.lock().await.game.needs_realtime() };
-            if !needs {
-                continue;
-            }
-            let mut r = arc.lock().await;
-            if !r.game.needs_realtime() {
-                continue;
-            }
-            let seats = r.seats();
-            let step = r.game.tick_realtime(&seats, now);
-            if !step.logs.is_empty() {
-                r.push_logs(step.logs, now);
-            }
-            if let Some(tick) = step.tick {
-                r.send_all(ServerMsg::TankTick { tick });
-            }
-            if let Some(tick) = step.fighter_tick {
-                r.send_all(ServerMsg::FighterTick { tick });
-            }
-            if step.state_changed {
-                r.broadcast(now);
-            }
+            arc.lock().await.advance_realtime(now);
         }
     }
 }

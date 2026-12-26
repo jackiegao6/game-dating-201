@@ -182,9 +182,9 @@ function handleMessage(msg) {
     case 'player_matches':
     case 'room_list': lobby.handleMessage(msg); break;
     case 'room_state': room.handleRoomState(msg); break;
-    case 'draw': room.handleDraw(msg.event); break;
-    case 'tank_tick': room.handleTankTick(msg.tick); break;
-    case 'fighter_tick': room.handleFighterTick(msg.tick); break;
+    case 'draw':
+    case 'tank_tick':
+    case 'fighter_tick': room.handleGameMessage(msg); break;
     case 'notice': toast(msg.text || ''); break;
     case 'error':
       if (!lobby.handleProfileError(msg.code,msg.message) && !account.handleError(msg.code,msg.message)) {

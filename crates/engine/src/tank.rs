@@ -7,7 +7,7 @@
 //! 操作：四向移动（0 上 / 1 右 / 2 下 / 3 左），朝向即炮口方向；按住开火按冷却连发。
 
 use crate::rng::Rng64;
-use crate::{Game, GameError, MatchOutcome, PlayerAward, RealtimeStep, POINTS_DRAW, POINTS_LOSE, POINTS_WIN};
+use crate::{Game, GameError, MatchOutcome, PlayerAward, RealtimeFrame, RealtimeInput, RealtimeStep, POINTS_DRAW, POINTS_LOSE, POINTS_WIN};
 use protocol::*;
 
 /// 坦克碰撞盒半边长（格）：0.72×0.72 格。
@@ -678,14 +678,14 @@ impl TankGame {
         }
         // 6) 组装本帧
         self.seq = self.seq.wrapping_add(1);
-        out.tick = Some(TankTick {
+        out.frame = Some(RealtimeFrame::Tank(TankTick {
             seq: self.seq,
             now_ms,
             tanks: self.tank_entities(now_ms),
             bullets: self.bullet_entities(),
             broken,
             blasts,
-        });
+        }));
         out
     }
 
@@ -711,6 +711,16 @@ impl TankGame {
             .iter()
             .map(|b| BulletEntity { id: b.id, owner: b.owner.clone(), x: b.x, y: b.y, dir: b.dir })
             .collect()
+    }
+
+    fn tank_input(&mut self, actor: &PlayerId, dir: Option<u8>, fire: bool) -> bool {
+        if self.phase != TankPhase::Playing {
+            return false;
+        }
+        let Some(i) = self.tank_index(actor) else { return false };
+        self.tanks[i].input_dir = dir.filter(|d| *d <= 3);
+        self.tanks[i].input_fire = fire;
+        true
     }
 }
 
@@ -772,14 +782,11 @@ impl Game for TankGame {
         self.step_realtime(now_ms)
     }
 
-    fn tank_input(&mut self, actor: &PlayerId, dir: Option<u8>, fire: bool) -> bool {
-        if self.phase != TankPhase::Playing {
-            return false;
+    fn realtime_input(&mut self, actor: &PlayerId, input: RealtimeInput, _now_ms: u64) -> bool {
+        match input {
+            RealtimeInput::Tank { dir, fire } => self.tank_input(actor, dir, fire),
+            _ => false,
         }
-        let Some(i) = self.tank_index(actor) else { return false };
-        self.tanks[i].input_dir = dir.filter(|d| *d <= 3);
-        self.tanks[i].input_fire = fire;
-        true
     }
 
     fn on_player_removed(&mut self, _seats: &[PlayerId], player: &PlayerId, _now_ms: u64) -> Vec<String> {
@@ -1000,7 +1007,7 @@ mod tests {
         for step_i in 0..40 {
             now += 33;
             let step = g.tick_realtime(&seats, now);
-            if let Some(t) = &step.tick {
+            if let Some(t) = step.tank_tick() {
                 if step_i == 0 {
                     first_shot_tick_bullets = Some(t.bullets.len());
                 }
@@ -1037,7 +1044,7 @@ mod tests {
         for _ in 0..30 {
             now += 33;
             let step = g.tick_realtime(&seats, now);
-            if let Some(t) = &step.tick {
+            if let Some(t) = step.tank_tick() {
                 if t.blasts.iter().any(|p| (p[0] - 7.0).abs() < 0.2) {
                     blasted = true;
                     break;
@@ -1053,14 +1060,14 @@ mod tests {
         g.tank_input(&"p1".into(), None, true);
         now += 33;
         let s1 = g.tick_realtime(&seats, now);
-        let first = s1.tick.unwrap();
+        let first = s1.into_tank_tick().unwrap();
         assert_eq!(first.bullets.len(), 1);
         assert_eq!(first.bullets[0].id, 1);
         g.tank_input(&"p1".into(), None, false);
         let mut seen_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for _ in 0..80 {
             now += 33;
-            if let Some(t) = g.tick_realtime(&seats, now).tick {
+            if let Some(t) = g.tick_realtime(&seats, now).into_tank_tick() {
                 for b in t.bullets {
                     seen_ids.insert(b.id);
                 }
@@ -1100,7 +1107,7 @@ mod tests {
         let _ = g.tanks[1].respawn_at_ms;
         now = respawn_at + 1;
         let step = g.tick_realtime(&seats, now);
-        let tk = &step.tick.as_ref().unwrap().tanks[1];
+        let tk = &step.tank_tick().unwrap().tanks[1];
         assert!(tk.alive);
         assert!(tk.invulnerable, "重生后 2 秒保护");
         assert_eq!((tk.x, tk.y), SPAWNS[1]);
@@ -1259,7 +1266,7 @@ mod tests {
         // 清掉房间里的随机墙，避免出生点被挡（出生点本来就空，这里顺带测 tick 载荷）
         let mut now = T0;
         let step = g.run(&seats, &mut now, 66);
-        let tick = step.tick.unwrap();
+        let tick = step.into_tank_tick().unwrap();
         assert!(tick.seq >= 2);
         assert_eq!(tick.now_ms, now);
         assert_eq!(tick.tanks.len(), 2);

@@ -2127,6 +2127,16 @@ async function testAccountPin(){
 }
 
 try {
+  if(process.env.RUNTIME_ONLY==='1'){
+    await testSwitchGame();
+    await testKickOtherTab();
+    await testPlayerReadiness();
+    await testDrawGuess();
+    await testTank();
+    await testFighter();
+    await testUndercover();
+    console.log('Game runtime WS checks passed: '+passed);process.exit(0);
+  }
   if(process.env.ROOM_CORE_ONLY==='1'){
     await testAccountPin();
     await testRoomManagement({waitForHandoff:false});

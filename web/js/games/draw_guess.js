@@ -488,7 +488,7 @@ export function createDrawGuess(stage, ctx) {
         $word.innerHTML = `<h3>开始游戏</h3>
           <p class="muted" style="font-size:13px;margin:0 0 8px">人齐了（至少 3 人），你是房主，可以开始了。</p>
           ${ruleSummaryHtml("draw_guess",g)}
-          <button class="btn primary" data-start type="button" style="width:100%;margin-top:8px">开始你画我猜</button>`;
+          <button class="btn primary" data-start data-game-start type="button" style="width:100%;margin-top:8px">开始你画我猜</button>`;
       } else {
         const onlineCount = (ctx.view()?.players || []).filter((p) => p.online).length;
         const hostName = ctx.nameOf(ctx.view()?.host || '');
@@ -567,7 +567,7 @@ export function createDrawGuess(stage, ctx) {
       .map((r, i) => `<div class="rank-row"><span class="r-no">${i + 1}</span><span class="r-name">${esc(ctx.nameOf(r.player))}</span><span class="r-score">${r.score}</span></div>`)
       .join('');
     const host = isHostNow();
-    const btn = g.can_start ? `<button class="btn primary" data-start type="button" style="width:100%;margin-top:10px">再来一局</button>` : '';
+    const btn = g.can_start ? `<button class="btn primary" data-start data-game-start type="button" style="width:100%;margin-top:10px">再来一局</button>` : '';
     $word.innerHTML = `<h3>最终排名</h3>${rows || '<p class="muted">暂无数据</p>'}
       ${ruleSummaryHtml("draw_guess",g)}
       <button class="btn small" id="dg-save" type="button" style="margin-top:8px;width:100%">保存画作</button>${btn}
@@ -668,7 +668,7 @@ export function createDrawGuess(stage, ctx) {
     stage.innerHTML = '';
   }
 
-  return { update, onDraw, destroy };
+  return { update, onMessage(msg) { if (msg.type === 'draw') onDraw(msg.event); }, destroy };
 }
 
 function esc(s) {

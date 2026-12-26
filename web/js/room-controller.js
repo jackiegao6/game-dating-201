@@ -6,11 +6,7 @@ import { buildPlayersHtml, chatMode, updateLog } from './room-views.js';
 import { renderReadiness, renderSettings, updateSwitchButton, updateManagementButtons } from './room-controls.js';
 import { gameFields, gameRuleAction } from './room-settings.js';
 import { requireElement } from './dom-types.js';
-import { createGomoku } from './games/gomoku.js';
-import { createDrawGuess } from './games/draw_guess.js';
-import { createTank } from './games/tank.js';
-import { createUndercover } from './games/undercover.js';
-import { createFighter } from './games/fighter.js';
+import { createGame } from './game-registry.js';
 import { createTurnReminder } from './turn-reminder.js';
 import { createPartyController } from './party-controller.js';
 import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
@@ -22,16 +18,6 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   const {adoptUser, syncUserPoints} = account;
   const reminder = createTurnReminder();
   const party = createPartyController(ctx);
-
-  /** @param {import("./protocol.generated.js").GameKind} kind @param {HTMLElement} stage @param {import("./game-context.js").GameContext} ctx @returns {import("./controller-types.js").GameController} */
-  function createGame(kind, stage, ctx) {
-    if (kind === 'gomoku') return createGomoku(stage, ctx);
-    if (kind === 'draw_guess') return createDrawGuess(stage, ctx);
-    if (kind === 'tank') return createTank(stage, ctx);
-    if (kind === 'undercover') return createUndercover(stage, ctx);
-    if (kind === 'fighter') return createFighter(stage, ctx);
-    return createDrawGuess(stage, ctx);
-  }
 
   const FATAL_ERRORS = new Set([
     'room_not_found',
@@ -61,14 +47,18 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     render();
   }
 
+  function destroyGame() {
+    if (state.game) {
+      try { state.game.destroy(); } catch { /* ignore */ }
+    }
+    state.game = null;
+    state.gameKey = null;
+  }
+
   function clearGame() {
     party.clear();
     reminder.clear();
-    if (state.game) {
-      try { state.game.destroy(); } catch { /* ignore */ }
-      state.game = null;
-    }
-    state.gameKey = null;
+    destroyGame();
     state.roomShell = null;
     state.view = null;
   }
@@ -381,7 +371,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       if (state.game) {
         shell.input.value = '';
         toast((v.party?.phase==='active'?(v.party.station===0?'派对赛开始：':'派对赛下一站：'):'房主已切换为') + gameTitle(v.game_kind));
-        try { state.game.destroy(); } catch { /* ignore */ }
+        destroyGame();
       }
       state.game = createGame(v.game_kind, shell.stage, ctx);
       state.gameKey = v.game_kind;
@@ -389,10 +379,10 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     state.game.update(v.game, v);
     reminder.update(v,state.status);
     if(v.party?.phase==='between'){
-      for(const btn of shell.stage.querySelectorAll('[data-start],[data-tk-start],[data-uc-start],[data-fighter-start],[data-act=rematch]'))if(btn instanceof HTMLButtonElement)btn.disabled=true;
+      for(const btn of shell.stage.querySelectorAll('[data-game-start],[data-game-rematch]'))if(btn instanceof HTMLButtonElement)btn.disabled=true;
     }
     if (v.readiness?.enforced && v.readiness.open) {
-      for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start], [data-fighter-start]')) {
+      for (const btn of shell.stage.querySelectorAll('[data-game-start]')) {
         if (!(btn instanceof HTMLButtonElement)) continue;
         btn.disabled = !v.readiness.all_ready;
         btn.title = btn.disabled ? '等全员在线并准备' : '';
@@ -482,6 +472,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
 
   function connectionChanged() {
       if(state.status!=='open')reminder.suspend();
+      state.game?.connectionChanged?.(state.status==='open');
       updateConnBadge();
       if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = state.status !== 'open';
       if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell, state.view, state.status);
@@ -490,16 +481,10 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
         party.update(state.view,state.status);
       }
   }
-  /** @param {import("./protocol.generated.js").DrawEvent} event */
-  function handleDraw(event) {
-    if (state.game && state.game.onDraw) state.game.onDraw(event);
+  /** @param {import("./controller-types.js").GameEvent} msg */
+  function handleGameMessage(msg) {
+    state.game?.onMessage?.(msg);
   }
-  /** @param {import("./protocol.generated.js").TankTick} tick */
-  function handleTankTick(tick) {
-    if (state.game && state.game.onTick) state.game.onTick(tick);
-  }
-  /** @param {import("./protocol.generated.js").FighterTick} tick */
-  function handleFighterTick(tick) { state.game?.onFighterTick?.(tick); }
   return {renderRoom, enterRoomPath, clearGame, leaveToHomeLocal, failJoin, handleWelcome,
-    handleRoomState, handleDraw, handleTankTick, handleFighterTick, handleError, connectionChanged};
+    handleRoomState, handleGameMessage, handleError, connectionChanged};
 }

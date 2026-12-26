@@ -62,6 +62,10 @@ source scripts/env.sh   # 仅补 PATH（cargo + msys64 gcc）并设置 CARGO_TAR
 
 本机 GNU 工具链在并行编译时 rustc 偶发 `STATUS_STACK_BUFFER_OVERRUN`，遇到请在命令后加 `-j 1` 或 `-j 2`。
 
+## 游戏架构
+
+公共游戏注册、生命周期与实时同步见 [游戏运行时架构与新增游戏指南](docs/game-runtime.md)。
+
 ## 运行
 
 日常开发试玩，使用 `dev-fast`（适度优化、开启增量编译、关闭 LTO）：

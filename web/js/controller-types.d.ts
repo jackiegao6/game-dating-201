@@ -1,12 +1,13 @@
 // Shared frontend-only state and controller boundaries. Protocol DTOs are
 // imported from Rust-generated declarations, never hand-copied.
-import type { ClientMsg, DrawEvent, GameKind, GameView, LeaderboardEntry, MatchRecord,
+import type { ClientMsg, GameKind, GameView, LeaderboardEntry, MatchRecord,
   PersonalMatchResult, PlayerArchiveProfile, PlayerId, RoomSummary, RoomView,
-  ServerMsg, TankTick, FighterTick, UserProfile } from './protocol.generated.js';
+  ServerMsg, UserProfile } from './protocol.generated.js';
 import type { GameContext } from './game-context.js';
 import type { Connection } from './net.js';
 
 export type MessageOf<K extends ServerMsg['type']> = Extract<ServerMsg, { type: K }>;
+export type GameEvent = MessageOf<'draw' | 'tank_tick' | 'fighter_tick'>;
 export type LobbyMessage = MessageOf<'room_list' | 'match_list' | 'leaderboard' | 'player_matches'>;
 export type GameFilter = GameKind | '';
 export interface RememberedUser extends Omit<UserProfile, 'pin_enabled'> {
@@ -41,9 +42,8 @@ export interface PlayerPanel {
 export interface GameController {
   update(game: GameView, room: RoomView): void;
   destroy(): void;
-  onDraw?(event: DrawEvent): void;
-  onTick?(tick: TankTick): void;
-  onFighterTick?(tick: FighterTick): void;
+  onMessage?(msg: GameEvent): void;
+  connectionChanged?(open: boolean): void;
 }
 export interface RoomShell {
   title: HTMLElement; code: HTMLElement; copy: HTMLButtonElement;

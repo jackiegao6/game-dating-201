@@ -132,7 +132,7 @@ export function createUndercover(stage, ctx) {
     if (g.phase === 'lobby') {
       const startArea = isHost
         ? g.can_start
-          ? `<button class="btn primary" data-uc-start type="button" style="width:100%;margin-top:10px">开始游戏</button>`
+          ? `<button class="btn primary" data-uc-start data-game-start type="button" style="width:100%;margin-top:10px">开始游戏</button>`
           : `<p class="muted uc-note">至少 4 人才能开始（当前 ${seats} 人），把房间链接发给朋友吧。</p>`
         : `<p class="muted uc-note">人齐后由房主开始游戏（至少 4 人）。</p>`;
       $play.innerHTML = `<h3>怎么玩</h3>
@@ -223,7 +223,7 @@ export function createUndercover(stage, ctx) {
       .join('');
     let tail;
     if (g.can_start) {
-      tail = `<button class="btn primary" data-uc-start type="button" style="width:100%;margin-top:12px">再来一局</button>`;
+      tail = `<button class="btn primary" data-uc-start data-game-start type="button" style="width:100%;margin-top:12px">再来一局</button>`;
     } else if (g.you_are_player) {
       tail = `<p class="muted uc-note" style="margin-top:10px">等待房主 ${esc(ctx.nameOf(room?.host))} 开始下一局</p>`;
     } else {

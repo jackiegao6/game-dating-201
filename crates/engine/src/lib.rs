@@ -13,6 +13,23 @@ pub mod words;
 
 use protocol::*;
 
+/// Register game constructors in the engine, not in the transport.
+/// The caller injects randomness; no dependency on a server clock or IO.
+pub fn create_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bool, seed: impl FnOnce() -> u64) -> Box<dyn Game> {
+    match kind {
+        GameKind::Gomoku => {
+            let mut game = gomoku::Gomoku::new();
+            game.set_auto_start(!wait_ready);
+            if let Some(t) = time { game.configure(t.total_secs, t.move_secs); }
+            Box::new(game)
+        }
+        GameKind::DrawGuess => Box::new(draw_guess::DrawGuess::new(seed())),
+        GameKind::Tank => Box::new(tank::TankGame::new(seed())),
+        GameKind::Undercover => Box::new(undercover::Undercover::new(seed())),
+        GameKind::Fighter => Box::new(fighter::FighterGame::new()),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GameError {
     pub code: &'static str,
@@ -50,16 +67,39 @@ pub struct MatchOutcome {
     pub detail: Option<String>,
 }
 
-/// 实时游戏（坦克大战）每帧推进的结果：通常只有 `tick`；发生击毁/结束等时附带日志并要求全量广播。
+/// Game-specific intent stays typed, while every realtime game uses the same entry point.
+#[derive(Debug, Clone)]
+pub enum RealtimeInput {
+    Tank { dir: Option<u8>, fire: bool },
+    Fighter(FighterInput),
+}
+
+/// A step produces at most one game-specific frame, never two unrelated frames.
+#[derive(Debug, Clone)]
+pub enum RealtimeFrame {
+    Tank(TankTick),
+    Fighter(FighterTick),
+}
+
 #[derive(Debug, Default)]
 pub struct RealtimeStep {
-    /// 需要写入房间日志的文本（含 `@p1` 占位）。
     pub logs: Vec<String>,
-    /// 是否要求 server 额外广播一次全量 `room_state`（视图里命数/阶段/胜者变化，或需要把新日志送到前端）。
+    /// A lifecycle change also needs a personalised room snapshot.
     pub state_changed: bool,
-    /// 紧凑的实时帧，发给房间内所有在线连接。
-    pub tick: Option<TankTick>,
-    pub fighter_tick: Option<FighterTick>,
+    pub frame: Option<RealtimeFrame>,
+}
+
+#[cfg(test)]
+impl RealtimeStep {
+    fn tank_tick(&self) -> Option<&TankTick> {
+        match &self.frame { Some(RealtimeFrame::Tank(tick)) => Some(tick), _ => None }
+    }
+    fn into_tank_tick(self) -> Option<TankTick> {
+        match self.frame { Some(RealtimeFrame::Tank(tick)) => Some(tick), _ => None }
+    }
+    fn into_fighter_tick(self) -> Option<FighterTick> {
+        match self.frame { Some(RealtimeFrame::Fighter(tick)) => Some(tick), _ => None }
+    }
 }
 
 /// 状态机返回的日志文本里用 `@<player_id>` 标记玩家，由 server 层替换成昵称。
@@ -157,24 +197,19 @@ pub trait Game: Send {
         false
     }
 
-    /// 是否处于需要约 30Hz 实时推进的阶段（坦克大战）。
+    /// 是否处于需要约 30Hz 实时推进的阶段。
     fn needs_realtime(&self) -> bool {
         false
     }
 
-    /// 实时帧推进：按服务器当前时间步进模拟（坦克大战）。默认无事可做。
+    /// 实时帧推进：按服务器当前时间步进模拟。默认无事可做。
     fn tick_realtime(&mut self, seats: &[PlayerId], now_ms: u64) -> RealtimeStep {
         let _ = (seats, now_ms);
         RealtimeStep::default()
     }
 
-    /// 实时游戏输入（坦克大战：方向 + 是否按住开火）。返回是否接受。
-    fn tank_input(&mut self, actor: &PlayerId, dir: Option<u8>, fire: bool) -> bool {
-        let _ = (actor, dir, fire);
-        false
-    }
-
-    fn fighter_input(&mut self, actor: &PlayerId, input: FighterInput, now_ms: u64) -> bool {
+    /// Receive intent without emitting a room snapshot. A game rejects unrelated inputs.
+    fn realtime_input(&mut self, actor: &PlayerId, input: RealtimeInput, now_ms: u64) -> bool {
         let _ = (actor, input, now_ms);
         false
     }
@@ -189,5 +224,31 @@ pub trait Game: Send {
     /// 返回 `Some` 后引擎清空待结算状态，同一局不会重复结算；默认没有结算。
     fn take_outcome(&mut self) -> Option<MatchOutcome> {
         None
+    }
+}
+
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn factory_covers_all_games_and_routes_only_matching_realtime_input() {
+        for kind in GameKind::ALL {
+            let seats = (0..kind.min_players()).map(|i| format!("p{i}")).collect::<Vec<_>>();
+            let mut game = create_game(kind, None, true, || 42);
+            assert_eq!(game.kind(), kind);
+            // Realtime scenes reject intent before the round begins.
+            assert!(!game.realtime_input(&seats[0], RealtimeInput::Tank { dir: Some(1), fire:false }, 100));
+            assert!(!game.realtime_input(&seats[0], RealtimeInput::Fighter(FighterInput::default()), 100));
+            if !matches!(kind, GameKind::Tank | GameKind::Fighter) { continue; }
+            game.handle(&seats, &seats[0], &seats[0], GameAction::Start, 1000).unwrap();
+            assert_eq!(game.realtime_input(&seats[0], RealtimeInput::Tank { dir:Some(1), fire:false }, 1000), kind == GameKind::Tank);
+            assert_eq!(game.realtime_input(&seats[0], RealtimeInput::Fighter(FighterInput::default()), 1000), kind == GameKind::Fighter);
+            let step = game.tick_realtime(&seats, 1033);
+            assert!(matches!((kind, step.frame),
+                (GameKind::Tank, Some(RealtimeFrame::Tank(_))) |
+                (GameKind::Fighter, Some(RealtimeFrame::Fighter(_)))));
+        }
     }
 }

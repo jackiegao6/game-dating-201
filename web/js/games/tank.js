@@ -1,3 +1,5 @@
+import { FrameBuffer } from './frame-buffer.js';
+import { createRealtimeRuntime, realtimeBlocked } from './realtime-runtime.js';
 import { TANK_COLS as COLS, TANK_ROWS as ROWS, TANK_ROUND_MS } from "../protocol.generated.js";
 import { ruleSummaryHtml } from "../room-settings.js";
 import { paintCountdown } from "../countdown.js";
@@ -72,14 +74,12 @@ export function createTank(stage, ctx) {
 
   let view = null;
   let map = new Array(COLS * ROWS).fill(0);
-  let buffer = []; // 最近几帧 { t: 服务端时间(ms 近似), d: TankTick }
+  const buffer = new FrameBuffer();
   let flash = []; // 爆炸特效 { x, y, t0 }
   let colorOf = new Map();
-  let raf = 0;
   let cw = 0;
   let ch = 0;
   let lastBoardAt = -Infinity;
-  const settingsDialog = document.getElementById('room-settings');
   let prevPhase = null;
 
   // 输入状态
@@ -105,55 +105,31 @@ export function createTank(stage, ctx) {
     $canvas.height = ch;
     return true;
   }
-  const ro = new ResizeObserver(() => { if(resize()) scheduleFrame(); });
-  ro.observe($wrap);
-  settingsDialog?.addEventListener('close',scheduleFrame);
-
-  function scheduleFrame() {
-    if(!raf)raf=requestAnimationFrame(loop);
-  }
-
+  function scheduleFrame() { runtime.schedule(); }
   function loop() {
-    raf=0;
-    // A native modal makes the arena inert; keep receiving state, but don't
-    // continually repaint the hidden/idle canvas beneath the scrolling dialog.
-    if(settingsDialog?.open)return;
     drawFrame();
     maybeUpdateBoard();
-    if(view?.phase==='playing')scheduleFrame();
   }
 
   // ------------------------------------------------------------------ 插值取样
   function sampleTicks() {
-    if (buffer.length === 0) return null;
-    const rt = ctx.serverNow() - INTERP_MS;
-    const last = buffer[buffer.length - 1];
-    if (rt >= last.t) return last.d;
-    let a = buffer[0];
-    let b = last;
-    for (let i = buffer.length - 1; i > 0; i--) {
-      if (buffer[i - 1].t <= rt && rt <= buffer[i].t) {
-        a = buffer[i - 1];
-        b = buffer[i];
-        break;
-      }
-    }
-    if (a === b) return b.d;
-    const span = Math.max(1, b.t - a.t);
-    const k = Math.min(1, Math.max(0, (rt - a.t) / span));
-    const tankA = new Map((a.d.tanks || []).map((t) => [t.player, t]));
-    const tanks = (b.d.tanks || []).map((tb) => {
+    const sample = buffer.sample(ctx.serverNow() - INTERP_MS);
+    if (!sample) return null;
+    const {before:a, after:b, ratio:k} = sample;
+    if (a === b) return b;
+    const tankA = new Map((a.tanks || []).map((t) => [t.player, t]));
+    const tanks = (b.tanks || []).map((tb) => {
       const ta = tankA.get(tb.player);
       if (!ta || !ta.alive || !tb.alive) return tb;
       return { ...tb, x: ta.x + (tb.x - ta.x) * k, y: ta.y + (tb.y - ta.y) * k };
     });
-    const bulletA = new Map((a.d.bullets || []).map((bl) => [bl.id, bl]));
-    const bullets = (b.d.bullets || []).map((bb) => {
+    const bulletA = new Map((a.bullets || []).map((bl) => [bl.id, bl]));
+    const bullets = (b.bullets || []).map((bb) => {
       const ba = bulletA.get(bb.id);
       if (!ba) return bb;
       return { ...bb, x: ba.x + (bb.x - ba.x) * k, y: ba.y + (bb.y - ba.y) * k };
     });
-    return { ...b.d, tanks, bullets };
+    return { ...b, tanks, bullets };
   }
 
   // ------------------------------------------------------------------ 绘制
@@ -333,7 +309,7 @@ export function createTank(stage, ctx) {
   }
 
   function onKeyDown(e) {
-    if (document.querySelector('#room-settings')?.open) { onBlur(); return; }
+    if (realtimeBlocked()) { onBlur(); return; }
     const code = keyCodeOf(e);
     const dir = DIR_KEYS[code];
     const isFire = FIRE_KEYS.has(code);
@@ -364,23 +340,20 @@ export function createTank(stage, ctx) {
   }
 
   function onBlur() {
-    if (heldDirs.length || heldFire.size) {
+    if (heldDirs.length || heldFire.size || touchDir !== null || touchFire) {
       heldDirs.length = 0;
       heldFire.clear();
+      touchDir = null;
+      touchFire = false;
       syncInput();
     }
   }
-
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('blur', onBlur);
-  document.addEventListener('visibilitychange', onBlur);
 
   // 触屏：方向键与开火键按住生效
   const $touch = stage.querySelector('#tk-touch');
   $touch.addEventListener('pointerdown', (ev) => {
     const btn = ev.target.closest('button');
-    if (!btn || !view || view.phase !== 'playing') return;
+    if (!btn || realtimeBlocked() || !view || view.phase !== 'playing') return;
     ev.preventDefault();
     if (btn.dataset.dir !== undefined) {
       touchDir = Number(btn.dataset.dir);
@@ -421,7 +394,7 @@ export function createTank(stage, ctx) {
           <p>2–4 人实时对战 · ${esc(ruleLine)}</p>
           <p class="muted">${host ? (ready ? '人齐了，开始吧' : '至少 2 人才能开始（当前 ' + (room?.players?.length || 0) + ' 人）') : '等待房主开始对局…'}</p>
           <p class="muted tk-keys">方向键 / WASD 移动，空格 / J 开火；朝向即炮口方向</p>
-          ${ready ? '<button class="btn primary tk-btn" data-tk-start type="button">开始对局</button>' : ''}
+          ${ready ? '<button class="btn primary tk-btn" data-tk-start data-game-start type="button">开始对局</button>' : ''}
         </div>`;
     } else {
       const me = ctx.me();
@@ -434,7 +407,7 @@ export function createTank(stage, ctx) {
         <div class="tk-ov-card">
           <h2 class="tk-winner">${esc(title)}</h2>
           <p class="muted">${esc(sub)}</p>
-          ${host ? '<button class="btn primary tk-btn" data-tk-start type="button">再来一局</button>' : '<p class="muted">等待房主开始新一局…</p>'}
+          ${host ? '<button class="btn primary tk-btn" data-tk-start data-game-start type="button">再来一局</button>' : '<p class="muted">等待房主开始新一局…</p>'}
         </div>`;
     }
   }
@@ -553,19 +526,16 @@ export function createTank(stage, ctx) {
     ids.forEach((pid, i) => colorOf.set(pid, COLORS[i % COLORS.length]));
 
     if (phase !== 'playing') {
-      buffer = [];
+      buffer.clear();
       flash = [];
     }
     if (prev === 'playing' && phase !== 'playing') {
       clearLocalInputs();
     }
     if (phase !== prev || (phase === 'playing' && buffer.length === 0)) {
-      buffer = [];
+      buffer.clear();
       if (phase === 'playing') {
-        buffer.push({
-          t: ctx.serverNow(),
-          d: { seq: g.seq, now_ms: ctx.serverNow(), tanks: g.tanks || [], bullets: g.bullets || [], broken: [], blasts: [] },
-        });
+        buffer.push({seq:g.seq, now_ms:ctx.serverNow(), tanks:g.tanks||[], bullets:g.bullets||[], broken:[], blasts:[]});
       }
     }
     $wrap.dataset.phase = phase;
@@ -583,7 +553,7 @@ export function createTank(stage, ctx) {
   }
 
   function onTick(tick) {
-    if (!view || view.phase !== 'playing') return;
+    if (!view || view.phase !== 'playing' || !buffer.push(tick)) return;
     if (tick.broken && tick.broken.length) {
       for (const idx of tick.broken) {
         if (idx >= 0 && idx < map.length) map[idx] = 0;
@@ -594,26 +564,21 @@ export function createTank(stage, ctx) {
       for (const b of tick.blasts) flash.push({ x: b[0], y: b[1], t0 });
       if (flash.length > 40) flash = flash.slice(-40);
     }
-    buffer.push({ t: ctx.serverNow(), d: tick });
-    while (buffer.length > 8) buffer.shift();
     $wrap.dataset.seq = String(tick.seq);
-    if(!settingsDialog?.open)scheduleFrame();
+    scheduleFrame();
   }
 
-  function destroy() {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    ro.disconnect();
-    settingsDialog?.removeEventListener('close',scheduleFrame);
-    window.removeEventListener('keydown', onKeyDown);
-    window.removeEventListener('keyup', onKeyUp);
-    window.removeEventListener('blur', onBlur);
-    document.removeEventListener('visibilitychange', onBlur);
-    stage.innerHTML = '';
-  }
-
+  const runtime = createRealtimeRuntime({
+    draw:loop, running:()=>view?.phase==='playing',
+    observe:$wrap, resize, onKeyDown, onKeyUp, release:onBlur,
+  });
+  function destroy() { runtime.destroy(); stage.innerHTML = ''; }
   scheduleFrame();
-  return { update, onTick, destroy };
+  return {
+    update, destroy,
+    onMessage(msg) { if (msg.type === 'tank_tick') onTick(msg.tick); },
+    connectionChanged(open) { if (!open) clearLocalInputs(); },
+  };
 }
 
 function esc(s) {

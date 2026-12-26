@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use engine::{rng::Rng64, draw_guess::DrawGuess, gomoku::Gomoku, tank::TankGame, fighter::FighterGame, undercover::Undercover, Game};
+use engine::{rng::Rng64, Game};
 use protocol::{GameKind, TimeControl, ROOM_CODE_ALPHABET};
 use tokio::sync::Mutex;
 
@@ -114,20 +114,7 @@ pub fn next_conn_id() -> u64 {
 }
 
 pub(crate) fn new_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bool) -> Box<dyn Game> {
-    match kind {
-        GameKind::Gomoku => {
-            let mut g = Gomoku::new();
-            g.set_auto_start(!wait_ready);
-            if let Some(t) = time {
-                g.configure(t.total_secs, t.move_secs);
-            }
-            Box::new(g)
-        }
-        GameKind::DrawGuess => Box::new(DrawGuess::new(random_u64())),
-        GameKind::Tank => Box::new(TankGame::new(random_u64())),
-        GameKind::Undercover => Box::new(Undercover::new(random_u64())),
-        GameKind::Fighter => Box::new(FighterGame::new()),
-    }
+    engine::create_game(kind, time, wait_ready, random_u64)
 }
 
 /// 房间内玩家被移除（主动离开或离线超时）后的统一处理。

@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import { FrameBuffer } from '../web/js/games/frame-buffer.js';
+
+const frames = new FrameBuffer(3);
+const frame = (seq, now_ms) => ({seq, now_ms});
+assert.equal(frames.sample(100), null);
+assert.equal(frames.push(frame(1,100)), true);
+assert.equal(frames.push(frame(2,133)), true);
+assert.equal(frames.push(frame(2,140)), false);
+assert.equal(frames.push(frame(1,150)), false);
+assert.equal(frames.sample(80).before.seq,1);
+assert.deepEqual(frames.sample(116.5),{before:frame(1,100),after:frame(2,133),ratio:.5});
+assert.equal(frames.sample(180).after.seq,2);
+frames.push(frame(3,166)); frames.push(frame(4,199));
+assert.equal(frames.length,3);
+assert.equal(frames.sample(80).before.seq,2);
+assert.equal(frames.push(frame(5,90)),true);
+assert.equal(frames.length,1);
+assert.equal(frames.latest.seq,5);
+frames.clear(); assert.equal(frames.length,0);
+assert.equal(frames.push(frame(1,1000)),true);
+console.log('Frame buffer checks passed: 15');

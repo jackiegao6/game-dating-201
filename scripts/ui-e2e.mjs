@@ -894,6 +894,16 @@ async function testTankUi() {
   ok(inputs2[inputs2.length - 1].fire === false, '松开空格后发送 fire=false');
   ok(sawShell, '按住空格后画布上出现炮弹（黄色像素）');
 
+  // Shared runtime must release held input immediately when a native modal opens.
+  await p1.eval('window.__tkInputs=[];document.activeElement?.blur()');
+  await tankKey(p1,'rawKeyDown','ArrowRight','ArrowRight',39);
+  await p1.wait('window.__tkInputs.some(x=>x.dir===1)','held movement before modal');
+  await p1.eval("document.querySelector('#room-settings-btn').click()");
+  await p1.wait("document.querySelector('#room-settings').open&&__tkInputs.at(-1).dir===null&&!__tkInputs.at(-1).fire",'modal releases held input');
+  ok(true,'shared runtime releases movement on modal open');
+  await tankKey(p1,'keyUp','ArrowRight','ArrowRight',39);
+  await p1.eval("document.querySelector('#settings-done').click()");
+
   // 切到乙：WASD 也能移动（按住 A 向左 → dir=3），画布上对手坦克向左移动
   await p2.send('Page.bringToFront');
   await sleep(120);
@@ -2543,6 +2553,14 @@ async function testLegacyFighterGuard(){
 
 try {
   if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
+  if(process.env.UI_RUNTIME_ONLY==='1'){
+    await testTankUi();
+    await testFighterUi();
+    await testSwitchGameUi();
+    await testDialogScrollPerf();
+    await testPartyUi();
+    console.log('Game runtime browser checks passed: '+passed);process.exit(0);
+  }
   if(process.env.UI_PARTY_ONLY==='1'){await testPartyUi(); console.log('Party UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_ARENA_ONLY==='1'){await testFighterArenasUi();console.log('Fighter arena UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_TEAM_ONLY==='1'){await testFighterTeamsUi();console.log('Fighter teams UI checks passed: '+passed);process.exit(0);}

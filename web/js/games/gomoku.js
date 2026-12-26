@@ -323,12 +323,12 @@ export function createGomoku(stage, ctx) {
       }
     } else if (v.phase === 'waiting' && v.manual_start && !ctx.view()?.readiness?.enforced
         && ctx.view()?.host === ctx.me() && (ctx.view()?.players?.length || 0) >= 2) {
-      actionsEl.innerHTML = '<button class="btn primary" data-act="start" type="button">开始游戏</button>';
+      actionsEl.innerHTML = '<button class="btn primary" data-act="start" data-game-start type="button">开始游戏</button>';
     } else if (ended && v.your_stone !== 0) {
       const asked = (v.rematch || []).includes(ctx.me());
       actionsEl.innerHTML = asked
         ? `<span class="turn-pill">已请求再来一局，等待对手…</span>`
-        : `<button class="btn primary" data-act="rematch" type="button">再来一局</button>`;
+        : `<button class="btn primary" data-act="rematch" data-game-rematch type="button">再来一局</button>`;
     } else {
       actionsEl.innerHTML = '';
     }

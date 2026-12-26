@@ -1,3 +1,5 @@
+import { FrameBuffer } from './frame-buffer.js';
+import { createRealtimeRuntime, realtimeBlocked } from './realtime-runtime.js';
 import { FIGHTER_WIDTH as W,FIGHTER_HEIGHT as H,FIGHTER_HP,FIGHTER_DASH_COOLDOWN_MS,FIGHTER_DODGE_COOLDOWN_MS } from '../protocol.generated.js';
 import { paintCountdown } from '../countdown.js';
 import { arenaInfo,drawFighterArena } from './fighter-arenas.js';
@@ -20,18 +22,19 @@ const GROUND=H-59;
 export function createFighter(stage,ctx){
   stage.innerHTML='<section class="fg-wrap"><header class="fg-head"><div><div class="fg-kicker" id="fg-mode-label">PAPER ARENA · 自由格斗</div><strong>纸上擂台</strong></div><div id="fg-clock" class="fg-clock"></div></header><div class="fg-teams" hidden aria-label="本局队伍状态"></div><div class="fg-hud" id="fg-hud"></div><section class="fg-select" hidden aria-label="选择格斗角色"><div class="fg-select-head"><strong>选择角色</strong><small>可自由选同一角色 · 下局生效</small></div><div class="fg-team-preview" hidden></div><div class="fg-roster"></div></section><div class="fg-arena-status" hidden aria-label="场地机制"><b data-arena-name></b><span data-arena-rule></span><span data-arena-wind></span></div><div class="fg-arena"><canvas class="fg-canvas" aria-label="格斗擂台"></canvas><div class="fg-overlay"></div></div><div class="fg-controls" aria-label="格斗操作"><div class="fg-buttons"><button data-key="left" aria-label="向左">◀<small>A</small></button><button data-key="right" aria-label="向右">▶<small>D</small></button><button data-key="jump">跳跃<small>W</small></button><button data-key="dash" hidden>冲刺<small>Shift</small><i></i></button><button data-key="dodge" hidden>闪避<small>U</small><i></i></button></div><div class="fg-buttons"><button data-key="punch">轻拳<small>J</small></button><button data-key="kick">重踢<small>K</small></button><button data-key="guard">防御<small>L</small></button><button data-key="special">奥义<small>I</small></button></div></div><p class="fg-help">轻拳命中后迅速按重踢，重踢命中再接奥义；<span data-mobility-help hidden>跳起后使用 J/K 可空中攻击，Shift 冲刺，U 闪避。 </span>朝向对手防御，60 气释放奥义。</p></section>';
   const root=stage.querySelector('.fg-wrap'), canvas=stage.querySelector('canvas'), hud=stage.querySelector('#fg-hud'),timer=stage.querySelector('#fg-clock'),overlay=stage.querySelector('.fg-overlay'),buttons=[...stage.querySelectorAll('[data-key]')];
-  const settings=stage.closest('.room')?.querySelector('dialog'),selection=stage.querySelector('.fg-select'),roster=stage.querySelector('.fg-roster'),teams=stage.querySelector('.fg-teams'),teamPreview=stage.querySelector('.fg-team-preview'),modeLabel=stage.querySelector('#fg-mode-label'),arenaStatus=stage.querySelector('.fg-arena-status'),mobilityHelp=stage.querySelector('[data-mobility-help]');
+  const selection=stage.querySelector('.fg-select'),roster=stage.querySelector('.fg-roster'),teams=stage.querySelector('.fg-teams'),teamPreview=stage.querySelector('.fg-team-preview'),modeLabel=stage.querySelector('#fg-mode-label'),arenaStatus=stage.querySelector('.fg-arena-status'),mobilityHelp=stage.querySelector('[data-mobility-help]');
   let c=canvas.getContext('2d');
   const scenery=document.createElement('canvas');scenery.width=W;scenery.height=H;
-  let view=null,buffer=[],particles=[],raf=0,lastHud=0,input=EMPTY(),lastWire='',pressed=new Set(),pointers=new Map(),destroyed=false;
+  const buffer=new FrameBuffer();
+  let view=null,particles=[],lastHud=0,input=EMPTY(),lastWire='',pressed=new Set(),pointers=new Map();
   let slotNumbers=new Map(),lastOverlay='',roundKey=0,knownNames=new Map(),shakeUntil=0,sceneryKey='';
   const supportsMobility=()=>!!view?.arena;
   const selectedStyle=pid=>view?.selections?.find(s=>s.player===pid)?.style||STYLES[(slotNumbers.get(pid)||0)%4].id;
   const selectedTeam=pid=>view?.selections?.find(s=>s.player===pid)?.team;
   const nameOf=pid=>knownNames.get(pid)||ctx.nameOf(pid);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-  function active(){return view?.phase==='playing'&&view.you_are_player&&(buffer.at(-1)?.fighters??view.fighters).some(f=>f.player===ctx.me()&&f.hp>0);}
-  function blocked(){return document.hidden||!!settings?.open||!!document.querySelector('dialog[open]');}
+  function active(){return view?.phase==='playing'&&view.you_are_player&&(buffer.latest?.fighters??view.fighters).some(f=>f.player===ctx.me()&&f.hp>0);}
+  const blocked=realtimeBlocked;
   function send(force=false){
     const {dash,dodge,...basic}=input,wire=supportsMobility()?input:basic;
     const next=JSON.stringify(wire);
@@ -55,11 +58,8 @@ export function createFighter(stage,ctx){
   function pointerDown(e){if(!active()||blocked())return;e.preventDefault();const b=e.currentTarget;b.setPointerCapture(e.pointerId);pointers.set(e.pointerId,b.dataset.key);syncInput();}
   function pointerUp(e){pointers.delete(e.pointerId);syncInput();}
   buttons.forEach(b=>{b.addEventListener('pointerdown',pointerDown);b.addEventListener('pointerup',pointerUp);b.addEventListener('pointercancel',pointerUp);b.addEventListener('lostpointercapture',pointerUp);});
-  window.addEventListener('keydown',keydown);window.addEventListener('keyup',keyup);window.addEventListener('blur',release);
-  document.addEventListener('visibilitychange',release);
-  const heartbeat=setInterval(()=>{if(blocked()||!active())release();else if(Object.values(input).some(Boolean))send(true);},200);
-  function resize(){const rect=canvas.getBoundingClientRect();const dpr=Math.min(2,devicePixelRatio||1);const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;} schedule();}
-  const ro=new ResizeObserver(resize);ro.observe(canvas);
+  function heartbeat(){if(blocked()||!active())release();else if(Object.values(input).some(Boolean))send(true);}
+  function resize(){const rect=canvas.getBoundingClientRect();const dpr=Math.min(2,devicePixelRatio||1);const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;return true;}return false;}
   function line(points,color,width=3){c.strokeStyle=color;c.lineWidth=width;c.lineCap='round';c.lineJoin='round';c.beginPath();points.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke();}
   function oval(x,y,rx,ry,fill,stroke='#3c4137',width=3){c.beginPath();c.ellipse(x,y,rx,ry,0,0,Math.PI*2);c.fillStyle=fill;c.fill();if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke();}}
   function poly(points,fill,stroke='#3c4137',width=3){c.beginPath();points.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.closePath();c.fillStyle=fill;c.fill();c.strokeStyle=stroke;c.lineWidth=width;c.stroke();}
@@ -79,7 +79,7 @@ export function createFighter(stage,ctx){
     }
   }
   function updateWind(){
-    const wind=buffer.at(-1)?.wind??view?.wind??0;
+    const wind=buffer.latest?.wind??view?.wind??0;
     const el=arenaStatus.querySelector('[data-arena-wind]');
     setText(el,sceneryKey==='rooftop'&&view?.phase==='playing'?(wind>0?'横风 →':wind<0?'← 横风':''):'');
   }
@@ -154,9 +154,7 @@ export function createFighter(stage,ctx){
     if(f.combo>1&&!dead){c.fillStyle='#ad633d';c.font='bold 18px sans-serif';c.strokeStyle='#fff5e3';c.lineWidth=3;const combo=f.combo+' 连击';c.strokeText(combo,x,labelY-23);c.fillText(combo,x,labelY-23);}
   }
   function sampleAt(f,target){
-    let a=buffer[0],b=buffer.at(-1);
-    for(let i=1;i<buffer.length;i++){if(buffer[i].now_ms>=target){a=buffer[i-1];b=buffer[i];break;}a=buffer[i];}
-    const ratio=Math.max(0,Math.min(1,(target-a.now_ms)/Math.max(1,b.now_ms-a.now_ms)));
+    const {before:a,after:b,ratio}=buffer.sample(target);
     const before=a.fighters.find(p=>p.player===f.player),after=b.fighters.find(p=>p.player===f.player)||f;
     return before?{...after,x:before.x+(after.x-before.x)*ratio,y:before.y+(after.y-before.y)*ratio,
       action_progress:before.pose===after.pose?before.action_progress+(after.action_progress-before.action_progress)*ratio:after.action_progress}:after;
@@ -165,7 +163,7 @@ export function createFighter(stage,ctx){
     if(!buffer.length)return view?.fighters||[];
     const now=ctx.serverNow(),mine=ctx.me();
     // Shorter interpolation delay for the local avatar; remote avatars remain smooth.
-    return buffer.at(-1).fighters.map(f=>sampleAt(f,now-(f.player===mine?25:65)));
+    return buffer.latest.fighters.map(f=>sampleAt(f,now-(f.player===mine?25:65)));
   }
   function renderSelection(){
     selection.hidden=view?.phase==='playing';
@@ -248,7 +246,6 @@ export function createFighter(stage,ctx){
     });
   }
   function frame(t){
-    raf=0;if(destroyed||blocked())return;
     c.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
     c.drawImage(scenery,0,0,W,H);
     c.save();
@@ -266,10 +263,10 @@ export function createFighter(stage,ctx){
       if(!reduced.matches)for(let i=0;i<8;i++){const angle=i*Math.PI/4;line([[p.x+Math.cos(angle)*r*.45,y+Math.sin(angle)*r*.45],[p.x+Math.cos(angle)*r,y+Math.sin(angle)*r]],p.evaded?'#548592':p.blocked?'#789a68':p.special?impact:'#a94f3e',p.special?5:3);}
       c.textAlign='center';c.font='bold 22px sans-serif';c.fillStyle=p.evaded?'#386f85':p.blocked?'#557948':p.special?impact:'#a94f3e';c.strokeStyle='#fff5e3';c.lineWidth=4;const source=slotNumbers.has(p.attacker)?'P'+(slotNumbers.get(p.attacker)+1)+' ':'';
       const label=p.evaded?'闪避！':source+(p.blocked?'防御 −':p.special?'奥义 −':'−')+p.damage;c.strokeText(label,p.x,y-20-age*30);c.fillText(label,p.x,y-20-age*30);c.restore();}
-    if(t-lastHud>95){lastHud=t;updateHud(buffer.at(-1)?.fighters||fighters);updateWind();}
-    if(view?.phase==='playing'){paintCountdown(timer,view.deadline_ms-ctx.serverNow(),{format:'clock'});schedule();}
+    if(t-lastHud>95){lastHud=t;updateHud(buffer.latest?.fighters||fighters);updateWind();}
+    if(view?.phase==='playing')paintCountdown(timer,view.deadline_ms-ctx.serverNow(),{format:'clock'});
   }
-  function schedule(){if(!raf&&!destroyed&&!blocked())raf=requestAnimationFrame(frame);}
+  function schedule(){runtime.schedule();}
   function renderOverlay(){
     if(!view)return;
     const playing=view.phase==='playing';overlay.hidden=playing;
@@ -280,7 +277,7 @@ export function createFighter(stage,ctx){
     const enoughOnline=view.mode!=='teams'||(ctx.view()?.players||[]).filter(p=>p.online).length===4;
     const button=view.can_start&&enoughOnline?(view.phase==='finished'?'再来一局':'开始格斗'):'';
     const hint=ctx.view()?.host===ctx.me()?(view.mode==='teams'?'2v2 需要 4 名在线玩家':'至少 2 人才能开始，邀请好友加入'):'等待房主开始';
-    const html='<div class="fg-paper'+(winnerTeam?' fg-team-result '+view.winning_team:'')+'"><div class="fg-kicker">'+(view.phase==='finished'?'ROUND OVER':'READY?')+'</div><h2>'+esc(title)+'</h2><p>'+esc(text)+'</p>'+(button?'<button class="btn primary" data-fighter-start>'+button+'</button>':'<p>'+hint+'</p>')+'</div>';
+    const html='<div class="fg-paper'+(winnerTeam?' fg-team-result '+view.winning_team:'')+'"><div class="fg-kicker">'+(view.phase==='finished'?'ROUND OVER':'READY?')+'</div><h2>'+esc(title)+'</h2><p>'+esc(text)+'</p>'+(button?'<button class="btn primary" data-fighter-start data-game-start>'+button+'</button>':'<p>'+hint+'</p>')+'</div>';
     if(lastOverlay!==html){lastOverlay=html;setMarkup(overlay,html);}
   }
   overlay.addEventListener('click',e=>{if(e.target.closest('[data-fighter-start]'))ctx.send({type:'action',action:{type:'start'}});});
@@ -290,18 +287,17 @@ export function createFighter(stage,ctx){
     if(g.phase==='playing'&&phaseChanged)knownNames.clear();
     for(const p of ctx.view()?.players||[])knownNames.set(p.id,p.name);
     view=g;roundKey=nextKey;
-    if(phaseChanged){buffer=[];particles=[];release();}
+    if(phaseChanged){buffer.clear();particles=[];release();}
     if(g.phase==='playing'&&!buffer.length)buffer.push({seq:g.seq,now_ms:ctx.serverNow(),fighters:g.fighters,hits:[],wind:g.wind??0});
     if(g.phase!=='playing'){paintCountdown(timer,null,{format:'clock'});lastWire='';}
     const ids=g.fighters.length?g.fighters.map(f=>f.player):(ctx.view()?.players||[]).map(p=>p.id);
     slotNumbers=new Map(ids.map((p,i)=>[p,i]));
     const mode=g.phase==='lobby'?g.mode:g.round_mode;
     setText(modeLabel,'PAPER ARENA · '+(mode==='teams'?'2V2 组队格斗':'自由格斗'));
-    renderScenery();renderSelection();renderOverlay();updateHud(buffer.at(-1)?.fighters||g.fighters);resize();schedule();
+    renderScenery();renderSelection();renderOverlay();updateHud(buffer.latest?.fighters||g.fighters);resize();schedule();
   }
   function onFighterTick(tick){
-    if(view?.phase!=='playing'||(buffer.length&&tick.seq<buffer.at(-1).seq))return;
-    buffer.push(tick);while(buffer.length>8)buffer.shift();
+    if(view?.phase!=='playing'||!buffer.push(tick))return;
     const at=performance.now();
     for(const hit of tick.hits){
       particles.push({...hit,t:at});
@@ -310,8 +306,16 @@ export function createFighter(stage,ctx){
     if(particles.length>24)particles=particles.slice(-24);
     root.dataset.seq=String(tick.seq);if(!active())release();schedule();
   }
-  function destroy(){release();destroyed=true;clearInterval(heartbeat);cancelAnimationFrame(raf);ro.disconnect();window.removeEventListener('keydown',keydown);window.removeEventListener('keyup',keyup);window.removeEventListener('blur',release);document.removeEventListener('visibilitychange',release);settings?.removeEventListener('close',schedule);document.removeEventListener('visibilitychange',schedule);stage.innerHTML='';}
+  const runtime=createRealtimeRuntime({
+    draw:frame,running:()=>view?.phase==='playing',observe:canvas,resize,
+    onKeyDown:keydown,onKeyUp:keyup,release,heartbeat,
+  });
+  function destroy(){runtime.destroy();stage.innerHTML='';}
   drawFighterArena(scenery.getContext('2d'),'dojo');sceneryKey='dojo';
-  settings?.addEventListener('close',schedule);document.addEventListener('visibilitychange',schedule);resize();
-  return {update,onFighterTick,destroy};
+  resize();schedule();
+  return {
+    update,destroy,
+    onMessage(msg){if(msg.type==='fighter_tick')onFighterTick(msg.tick);},
+    connectionChanged(open){if(!open){pressed.clear();pointers.clear();input=EMPTY();lastWire='';buttons.forEach(b=>b.classList.remove('active'));}},
+  };
 }
