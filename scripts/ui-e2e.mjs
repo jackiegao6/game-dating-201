@@ -29,6 +29,7 @@ class Page {
     this.seq = 0;
     this.pending = new Map();
     this.errors = [];
+    this.fighterFrames = [];
     ws.addEventListener('message', (ev) => {
       const m = JSON.parse(ev.data);
       if (m.id && this.pending.has(m.id)) {
@@ -36,6 +37,8 @@ class Page {
         this.pending.delete(m.id);
         if (m.error) reject(new Error(`CDP error ${m.error.message}`));
         else resolve(m.result);
+      } else if (m.method === 'Network.webSocketFrameReceived' && m.params.response.opcode===1) {
+        try{const frame=JSON.parse(m.params.response.payloadData);if(frame.type==='fighter_tick'){this.fighterFrames.push(frame.tick);if(this.fighterFrames.length>300)this.fighterFrames.shift();}}catch{}
       } else if (m.method === 'Runtime.exceptionThrown') {
         const d = m.params.exceptionDetails;
         this.errors.push(`exception: ${d.text} ${d.exception?.description || ''}`);
@@ -45,7 +48,7 @@ class Page {
     });
   }
 
-  static async open(url) {
+  static async open(url, captureFighterFrames=false) {
     const res = await fetch(`${CDP_HTTP}/json/new?about:blank`, { method: 'PUT' });
     const info = await res.json();
     const ws = new WebSocket(info.webSocketDebuggerUrl);
@@ -57,6 +60,7 @@ class Page {
     p.targetId = info.id;
     await p.send('Page.enable');
     await p.send('Runtime.enable');
+    if(captureFighterFrames)await p.send('Network.enable');
     await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await p.send('Page.navigate', { url });
     return p;
@@ -2263,7 +2267,7 @@ async function testFighterUi(){
     ok(await host.eval("document.querySelector('.room').dataset.gameKind==='fighter'"),'fighter card opens arena');
     await setSelect(host,'#fg-secs','60');
     for(let i=1;i<4;i++){
-      const p=await Page.open(APP+'/r/'+code);pages.push(p);
+      const p=await Page.open(APP+'/r/'+code,i===1);pages.push(p);
       await p.wait("!!document.querySelector('#join-name')",'fighter join');
       await setInput(p,'#join-name','Fight'+i+suffix);
       await p.eval("document.querySelector('#join-go').click()");
@@ -2308,12 +2312,29 @@ async function testFighterUi(){
     await host.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
     await sleep(200);
     ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1 && document.querySelectorAll('.fg-controls button').length===7"),'mobile no overflow and touch controls');
-    await host.eval("document.querySelector('[data-key=kick]').scrollIntoView({block:'center'})");
-    const pos=await host.eval("(()=>{const r=document.querySelector('[data-key=kick]').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}})()");
-    await host.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[pos]});
-    await sleep(150);
-    await host.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-    ok(await host.eval("__fgSent.some(x=>x.kick)&&__fgSent.at(-1).kick===false"),'touch attack and release');
+    await host.eval("document.querySelector('.fg-controls').scrollIntoView({block:'center'})");
+    const positions=await host.eval("(()=>{const pos=(key,id)=>{const r=document.querySelector('[data-key='+key+']').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2,id}};return{move:pos('right',1),attack:pos('kick',2)}})()");
+    const observer=pages[1],first=observer.fighterFrames.at(-1)?.fighters[0];
+    ok(!!first,'remote browser receives real authoritative fighter frames');
+    await host.eval("window.__fgSent=[]");
+    await host.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[positions.move]});
+    await sleep(200);
+    await host.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[positions.move,positions.attack]});
+    await sleep(120);
+    ok(await host.eval("__fgSent.some(x=>x.right&&x.kick)"),'two touches send movement and attack together');
+    // CDP touchEnd identifies the finger being released; direction stays active.
+    await host.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[positions.attack]});
+    await sleep(700);
+    ok(await host.eval("__fgSent.at(-1).right&&!__fgSent.at(-1).kick"),'releasing attack leaves movement held');
+    await host.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+    await sleep(220);
+    ok(await host.eval("Object.values(__fgSent.at(-1)).every(v=>v===false)"),'touch cancellation clears remaining input');
+    const after=observer.fighterFrames.at(-1)?.fighters[0];
+    const frames=observer.fighterFrames.filter(t=>t.fighters.some(f=>f.player===first.player&&f.pose==='kick'));
+    ok(after.x>first.x+10&&frames.length>0,'remote client observes movement and attack');
+    await sleep(240);
+    const stopped=observer.fighterFrames.at(-1).fighters[0];
+    ok(Math.abs(stopped.x-after.x)<2,'server observes no stuck movement after cancel');
     await host.eval("window.__fgNow=Date.now;Date.now=()=>window.__fgNow()+52000");
     await host.wait("document.querySelector('#fg-clock').classList.contains('countdown-pulse')",'last ten seconds warning');
     ok(await host.eval("document.querySelector('#fg-clock').classList.contains('countdown-urgent')"),'last ten seconds red pulse');
@@ -2336,7 +2357,25 @@ async function testFighterUi(){
   }finally{pages.forEach(p=>p.close());}
 }
 
+async function testLegacyFighterGuard(){
+  console.log('\n== Legacy runtime / new frontend mismatch ==');
+  const page=await Page.open(APP);
+  try{
+    await page.wait("!!document.querySelector('#name-input')",'legacy lobby');
+    await resetToGuest(page,'legacy guest');
+    await setInput(page,'#name-input','Legacy'+Date.now().toString(36).slice(-5));
+    await page.eval("window.__createMsgs=[];const send=WebSocket.prototype.send;WebSocket.prototype.send=function(s){try{const m=JSON.parse(s);if(m.type==='create')__createMsgs.push(m.game)}catch{}return send.call(this,s)}");
+    await page.eval("document.querySelector('[data-create=fighter]').click()");
+    await page.wait("document.querySelector('#home-err').textContent.includes('服务端版本过旧')",'explicit legacy runtime warning');
+    ok(await page.eval("!__createMsgs.includes('fighter') && !!document.querySelector('#name-input')"),'unsupported fighter never sent to old server');
+    await page.eval("document.querySelector('[data-create=gomoku]').click()");
+    await page.wait("!!document.querySelector('#gm-canvas')",'legacy Gomoku still usable');
+    ok(true,'older supported game still opens');
+  }finally{page.close();}
+}
+
 try {
+  if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_ONLY==='1'){await testFighterUi();console.log('Fighter UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_ARCHIVE_AUDIT_ONLY==='1'){await testArchiveScrollAudit();console.log('Archive scroll checks passed: '+passed);process.exit(0);}
   if(process.env.UI_SCROLL_ONLY==='1'){await testDialogScrollPerf();console.log('Dialog scroll checks passed: '+passed);process.exit(0);}

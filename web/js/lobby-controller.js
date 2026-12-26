@@ -5,6 +5,7 @@ import { esc, gameTitle } from './view-utils.js';
 import { matchesListHtml, leaderboardHtml, playerPanelShellHtml, playerPanelParts, roomsListHtml } from './lobby-views.js';
 import { findElement, requireElement } from './dom-types.js';
 import { isGameKind } from './wire-contract.js';
+import { fighterCompatibilityError } from './server-capabilities.js';
 import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 
 // 大厅与加入页控制器：房间入口、列表请求、公开档案与事件绑定。
@@ -12,8 +13,23 @@ import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 export function createLobbyController({state, app, conn, account, sendOrQueue, render, clearGame, leaveToHomeLocal, go}) {
   const {displayName, userBarHtml, bindUserBar, ensureLogin, syncUserPoints} = account;
 
+  let checkingFighter=false;
+  /** @param {string} message */
+  function reportVersionError(message){
+    state.homeError=message;
+    const el=document.getElementById('home-err');
+    if(el)setText(el,message);
+  }
   /** @param {import("./protocol.generated.js").GameKind} game */
-  function createRoom(game) {
+  async function createRoom(game) {
+    if(game==='fighter'){
+      if(checkingFighter)return;
+      checkingFighter=true;
+      const error=await fighterCompatibilityError();
+      checkingFighter=false;
+      if(state.screen!=='home')return;
+      if(error){reportVersionError(error);return;}
+    }
     const input = findElement('name-input',HTMLInputElement);
     const name = (input?.value || '').trim();
     if (!name) {
@@ -95,7 +111,8 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   /** 快速加入：让服务端挑一个可加入的公开房间。 */
-  function quickJoin() {
+  async function quickJoin() {
+    if(state.roomFilter==='fighter'){const error=await fighterCompatibilityError();if(error){reportVersionError(error);return;}if(state.screen!=='home')return;}
     const name = (findElement('name-input',HTMLInputElement)?.value || '').trim();
     if (!name) {
       state.homeError = '先起个昵称吧';
@@ -116,7 +133,16 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
     });
   }
 
-  function requestRoomList() {
+  async function requestRoomList() {
+    if(state.roomFilter==='fighter'){
+      const error=await fighterCompatibilityError();
+      if(state.screen!=='home'||state.roomFilter!=='fighter')return;
+      if(error){
+        state.roomFilter='';state.roomList=null;
+        const select=findElement('room-filter',HTMLSelectElement);if(select)select.value='';
+        reportVersionError(error);renderRoomList();
+      }
+    }
     if (conn.isOpen) {
       conn.send({ type: 'list_rooms', game: state.roomFilter || null });
     } else {
@@ -141,7 +167,13 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
   }
 
   /** @param {string} nickname @param {import("./controller-types.js").GameFilter|null} game @param {number} page */
-  function requestPlayerMatches(nickname, game=null, page=0) {
+  async function requestPlayerMatches(nickname, game=null, page=0) {
+    if(game==='fighter'){
+      const error=await fighterCompatibilityError();
+      const p=state.playerPanel;
+      if(!p||p.nickname!==nickname||p.page!==page||p.game!==game)return;
+      if(error){handleProfileError('store_error',error);return;}
+    }
     if (conn.isOpen) {
       conn.send({ type: 'list_player_matches', nickname, game:game||null, page });
     } else {
@@ -431,9 +463,14 @@ export function createLobbyController({state, app, conn, account, sendOrQueue, r
       requestRoomList();
     });
     const roomFilter = requireElement('room-filter',HTMLSelectElement);
-    roomFilter.addEventListener('change', () => {
+    roomFilter.addEventListener('change', async () => {
       const game=roomFilter.value;
       if (game !== '' && !isGameKind(game)) return;
+      if(game==='fighter'){
+        const error=await fighterCompatibilityError();
+        if(!roomFilter.isConnected||roomFilter.value!==game)return;
+        if(error){roomFilter.value=state.roomFilter;reportVersionError(error);return;}
+      }
       state.roomFilter = game;
       state.roomList = null;
       renderRoomList();

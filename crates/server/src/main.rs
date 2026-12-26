@@ -45,6 +45,14 @@ async fn main() {
     let app = Router::new()
         .route("/ws", get(ws::ws_handler))
         .route("/healthz", get(|| async { "ok" }))
+        // Capabilities describe the running binary rather than the static files
+        // on disk, which can be newer when a server has not been rebuilt.
+        .route("/api/capabilities", get(|| async {
+            axum::Json(serde_json::json!({
+                "games": protocol::GameKind::ALL,
+                "fighter_rules": 2
+            }))
+        }))
         .fallback_service(static_files)
         .layer(middleware::from_fn(no_cache))
         .with_state(state);

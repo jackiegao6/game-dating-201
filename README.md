@@ -75,7 +75,7 @@ cargo run -p server            # 监听 0.0.0.0:3000，读取 ./web
 ```bash
 source scripts/env.sh
 cargo build --release -j 2     # 产物在 C:\cargo-target\04-rust-pro-2\release\party-server.exe（约 1.9 MB）
-PORT=8080 bash scripts/start.sh  # 在项目根目录运行，WEB_DIR 默认 web
+PORT=8080 bash scripts/start.sh  # 启动前增量编译当前源码，WEB_DIR 默认 web
 ```
 
 环境变量：
@@ -189,6 +189,7 @@ bash scripts/public-url.sh   # 只打印 cpolar 当前公网地址；日志 5 �
 - **断线重连**：连接断开只把座位标为离线（`online:false`），`OFFLINE_KEEP` 秒内带 token 重连即恢复原座位并踢掉旧连接；超时由清扫任务移除（五子棋进行中被移除则对手胜，你画我猜画手离开则本轮提前揭晓）。房主离开/被移除自动移交。
 - **心跳（双向）**：服务端每 15 秒发 WS Ping，45 秒没收到任何帧（含 Pong）即断开该连接；客户端看门狗每 5 秒检查，连接静默满 25 秒就发应用层 `ping`，发出后 10 秒内没有任何消息（含 `pong`）即判定半开连接并立即重连。浏览器 `online` 事件/页面重新可见时也立即触发重连。
 - **慢客户端与增量不丢**：全量快照和画笔增量都用有界队列 `try_send`；队列满（慢客户端）不再静默丢消息，而是把该连接踢下线（标记离线），客户端自动重连带 token 重连后（`synced_strokes_rev=None`）拿到含完整 `strokes` 的快照，不会永久少一笔。画手发出的 draw 被引擎拒绝时只给该连接补发一份完整快照回滚。
+- **服务端版本检查**：纸上擂台入口通过 /api/capabilities 确认运行中的二进制支持当前格斗协议，旧版会提示重新编译和重启。正常部署应先停止旧服务，再用 scripts/start.sh（自动增量编译）启动，避免前端更新而运行的 exe 未更新。
 - **静态资源缓存**：所有 HTTP 响应带 `Cache-Control: no-cache, must-revalidate`，浏览器每次加载都会校验，发版后普通刷新即生效，不再需要 Ctrl+F5。
 - **限制与限流**：单条 WS 消息上限 512KB（出站最大的是你画我猜全量快照，引擎把一轮笔画预算限制在 800 笔 / 单笔 200 点 / 一轮 18000 点，保证合法快照在此上限内）；同一连接两次猜词/聊天至少间隔 250ms，超限返回 `throttled` 且不入日志不广播；聊天/昵称长度截断。
 - **实时游戏（坦克大战）**：`Game` trait 增加 `needs_realtime()` / `tick_realtime(seats, now_ms)` / `tank_input(actor, dir, fire)`（默认不启用，其他游戏不受影响）。服务端 `realtime_loop` 每 33ms 遍历需要推进的房间，调 `tick_realtime` 拿到紧凑 `TankTick` 用 `send_all` 广播（不进日志、不重建全量视图）；只有击毁、重生、阶段变化等 `state_changed` 时才再 `broadcast(now)` 一次 `room_state`。引擎内部按 16ms 子步长推进移动与炮弹防穿透；坦克位置、碰撞、命数、重生保护、胜负全部由服务端判定，客户端只发输入意图（方向 + 是否按住开火，输入没变化不重复发）并做 80ms 插值渲染。实时帧共用同一有界出站队列，慢客户端照旧被踢下线、重连后经全量视图补齐。

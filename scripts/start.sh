@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# 生产启动：使用已构建的 release 二进制（先执行 cargo build --release）
+# 生产启动：先增量编译当前 checkout，再启动 release，避免旧服务端读取新前端。
 # 用法：PORT=8080 bash scripts/start.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
 # 编译产物在 C 盘 SSD（CARGO_TARGET_DIR 见 scripts/env.sh）
-BIN="${BIN:-/c/cargo-target/04-rust-pro-2/release/party-server.exe}"
+if [ -z "${BIN:-}" ]; then
+  echo "检查并增量编译当前版本..."
+  cargo build --release --locked -p server -j 2
+  BIN="/c/cargo-target/04-rust-pro-2/release/party-server.exe"
+fi
 if [ ! -x "$BIN" ]; then
   echo "未找到 $BIN，请先执行: source scripts/env.sh && cargo build --release -j 2" >&2
   exit 1

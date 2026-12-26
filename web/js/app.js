@@ -104,7 +104,7 @@ const conn = new Connection({
     if (state.user?.token) conn.send({ type: 'login', token: state.user.token });
     // 首页每次连上就拉一次公开房间列表、积分榜与最近战绩
     if (state.screen === 'home') {
-      conn.send({ type: 'list_rooms', game: state.roomFilter || null });
+      lobby.requestRoomList();
       conn.send({ type: 'list_leaderboard' });
       conn.send({ type: 'list_matches' });
       if (state.playerPanel) lobby.requestPlayerMatches(state.playerPanel.nickname, state.playerPanel.game, state.playerPanel.page);
