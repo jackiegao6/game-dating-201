@@ -99,9 +99,9 @@ struct Fighter {
 }
 
 impl Fighter {
-    fn new(player: PlayerId, x: f32, facing: i8, style: FighterStyle) -> Self {
+    fn new(player: PlayerId, x: f32, facing: i8, style: FighterStyle, team: Option<FighterTeam>) -> Self {
         Self {
-            e: FighterEntity { player, style, x, y: 0., facing, hp: FIGHTER_HP, energy: 0,
+            e: FighterEntity { player, style, team, x, y: 0., facing, hp: FIGHTER_HP, energy: 0,
                 pose: FighterPose::Idle, combo: 0, action_progress: 0., windup: false },
             input: FighterInput::default(), input_at: 0, buffer: InputBuffer::default(),
             vx: 0., vy: 0., attack: None, stun_until: 0, last_hit: 0,
@@ -193,29 +193,59 @@ pub struct FighterGame {
     phase:FighterPhase, fighters:Vec<Fighter>, deadline:u64, last_tick:u64, seq:u32,
     secs:u32, winner:Option<PlayerId>, result:Option<String>, pending:Option<MatchOutcome>,
     selections:std::collections::HashMap<PlayerId,FighterStyle>,
+    mode:FighterMode,round_mode:FighterMode,team_pattern:u8,winning_team:Option<FighterTeam>,
 }
 impl FighterGame {
-    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:90,winner:None,result:None,pending:None,selections:Default::default()}}
+    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:90,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None}}
     fn style_for(&self, player:&PlayerId, index:usize)->FighterStyle{
         self.selections.get(player).copied().unwrap_or(FighterStyle::ALL[index%4])
+    }
+    // P1 always belongs to Crimson; the host can choose any of the three
+    // possible partners. Teams are frozen in the entities when a round starts.
+    fn team_for(&self,index:usize)->Option<FighterTeam>{
+        if self.mode!=FighterMode::Teams{return None;}
+        let partner=match self.team_pattern{1=>1,2=>3,_=>2};
+        Some(if index==0||index==partner {FighterTeam::Crimson}else{FighterTeam::Indigo})
     }
     fn entities(&self)->Vec<FighterEntity>{self.fighters.iter().map(|f|f.e.clone()).collect()}
     fn conclude(&mut self, now:u64, logs:&mut Vec<String>)->bool {
         if self.phase!=FighterPhase::Playing{return false;}
-        let alive:Vec<_>=self.fighters.iter().filter(|f|f.e.hp>0).collect();
-        if alive.len()>1 && now<self.deadline{return false;}
-        let max=alive.iter().map(|f|f.e.hp).max().unwrap_or(0);
-        let leaders:Vec<_>=alive.iter().filter(|f|f.e.hp==max).collect();
-        self.winner=if leaders.len()==1{Some(leaders[0].e.player.clone())}else{None};
-        let reason=if alive.len()<=1 {"最后存活"}else{"时间到，按剩余生命值"};
-        let detail=if let Some(w)=&self.winner{format!("{reason}：@{w} 获胜")}else{"本局平局".into()};
-        logs.push(detail.clone());
-        self.result=Some(if self.winner.is_some(){reason.into()}else{"平局".into()});
+        let reason;
+        if self.round_mode==FighterMode::Teams {
+            let hp=|team|self.fighters.iter().filter(|f|f.e.team==Some(team)).map(|f|f.e.hp).sum::<u32>();
+            let red=hp(FighterTeam::Crimson);
+            let blue=hp(FighterTeam::Indigo);
+            if red>0&&blue>0&&now<self.deadline{return false;}
+            reason=if red==0||blue==0 {"整队击倒"}else{"时间到，按全队剩余生命值"};
+            self.winning_team=if red>blue {Some(FighterTeam::Crimson)}else if blue>red {Some(FighterTeam::Indigo)}else{None};
+            self.winner=None;
+        }else{
+            let alive:Vec<_>=self.fighters.iter().filter(|f|f.e.hp>0).collect();
+            if alive.len()>1 && now<self.deadline{return false;}
+            let max=alive.iter().map(|f|f.e.hp).max().unwrap_or(0);
+            let leaders:Vec<_>=alive.iter().filter(|f|f.e.hp==max).collect();
+            self.winner=if leaders.len()==1{Some(leaders[0].e.player.clone())}else{None};
+            self.winning_team=None;
+            reason=if alive.len()<=1 {"最后存活"}else{"时间到，按剩余生命值"};
+        }
+        let detail=if let Some(team)=self.winning_team {
+            format!("{reason}：{} 获胜",team.title())
+        }else if let Some(w)=&self.winner{format!("{reason}：@{w} 获胜")}else{"本局平局".into()};
+        logs.push(detail);
+        self.result=Some(if self.winner.is_some()||self.winning_team.is_some(){reason.into()}else{"平局".into()});
         self.phase=FighterPhase::Finished;
         self.deadline=0;
-        self.pending=Some(MatchOutcome{winner:self.winner.clone(), winner_label:None,
-            awards:self.fighters.iter().map(|f|PlayerAward{player:f.e.player.clone(),points:match &self.winner{
-                Some(w) if *w==f.e.player=>POINTS_WIN,Some(_)=>POINTS_LOSE,None=>POINTS_DRAW}}).collect(),detail:Some(self.result.clone().unwrap_or_default())});
+        self.pending=Some(MatchOutcome{
+            winner:self.winner.clone(),
+            winner_label:self.winning_team.map(|t|t.title().to_string()),
+            awards:self.fighters.iter().map(|f|{
+                let points=if let Some(team)=self.winning_team {
+                    if f.e.team==Some(team){POINTS_WIN}else{POINTS_LOSE}
+                }else{match &self.winner{Some(w) if *w==f.e.player=>POINTS_WIN,Some(_)=>POINTS_LOSE,None=>POINTS_DRAW}};
+                PlayerAward{player:f.e.player.clone(),points}
+            }).collect(),
+            detail:Some(self.result.clone().unwrap_or_default()),
+        });
         true
     }
     fn step(&mut self, now:u64)->RealtimeStep {
@@ -230,7 +260,7 @@ impl FighterGame {
                 for j in i+1..self.fighters.len() {
                     let (left,right)=self.fighters.split_at_mut(j);
                     let (a,b)=(&mut left[i].e,&mut right[0].e);
-                    if a.hp==0||b.hp==0||(a.y-b.y).abs()>62. {continue;}
+                    if a.hp==0||b.hp==0||(a.team.is_some()&&a.team==b.team)||(a.y-b.y).abs()>62. {continue;}
                     let gap=b.x-a.x;
                     if gap.abs()<42. {
                         let dir=if gap>=0.{1.}else{-1.};
@@ -253,7 +283,7 @@ impl FighterGame {
             let a=active.data;
             for (j,t) in snap.iter().enumerate() {
                 let dx=t.x-f.e.x;
-                if j==i || t.hp==0 || (!a.radial && dx*(f.e.facing as f32) < -12.) ||
+                if j==i || t.hp==0 || (f.e.team.is_some()&&f.e.team==t.team) || (!a.radial && dx*(f.e.facing as f32) < -12.) ||
                     dx.abs()>a.range || (t.y-f.e.y).abs()>72. {continue;}
                 let blocked=t.pose==FighterPose::Guard && (f.e.x-t.x)*t.facing as f32>=-12.;
                 let dir=if a.radial {if dx>=0. {1} else {-1}} else {f.e.facing};
@@ -302,21 +332,34 @@ impl FighterGame {
 }
 impl Game for FighterGame {
     fn kind(&self)->GameKind{GameKind::Fighter}
+    fn minimum_players(&self)->usize{if self.mode==FighterMode::Teams{4}else{2}}
     fn phase_label(&self)->&'static str{match self.phase{FighterPhase::Lobby=>"waiting",FighterPhase::Playing=>"playing",FighterPhase::Finished=>"ended"}}
     fn handle(&mut self,seats:&[PlayerId],host:&PlayerId,actor:&PlayerId,action:GameAction,now:u64)->Result<Vec<String>,GameError>{
         match action {
-            GameAction::Start|GameAction::SetFighterRules{..} if actor!=host=>Err(GameError::new("not_host","只有房主可以操作")),
-            GameAction::Start|GameAction::SetFighterRules{..} if self.phase==FighterPhase::Playing=>Err(GameError::new("wrong_phase","对局进行中")),
+            GameAction::Start|GameAction::SetFighterRules{..}|GameAction::SetFighterMode{..} if actor!=host=>Err(GameError::new("not_host","只有房主可以操作")),
+            GameAction::Start|GameAction::SetFighterRules{..}|GameAction::SetFighterMode{..} if self.phase==FighterPhase::Playing=>Err(GameError::new("wrong_phase","对局进行中")),
             GameAction::Start=>{
-                if seats.len()<2{return Err(GameError::new("not_enough_players","至少需要两名玩家"));}
+                if seats.len()<self.minimum_players(){return Err(GameError::new("not_enough_players",format!("当前模式至少需要 {} 名玩家",self.minimum_players())));}
                 let n=seats.len().min(FIGHTER_MAX_PLAYERS);
+                let mut red=0;let mut blue=0;
                 self.fighters=seats.iter().take(n).enumerate().map(|(i,p)|{
-                    let x=130.+740.*i as f32/(n-1) as f32;
-                    Fighter::new(p.clone(),x,if x<500.{1}else{-1},self.style_for(p,i))
+                    let team=self.team_for(i);
+                    let x=match team{
+                        Some(FighterTeam::Crimson)=>{let x=160.+170.*red as f32;red+=1;x},
+                        Some(FighterTeam::Indigo)=>{let x=840.-170.*blue as f32;blue+=1;x},
+                        None=>130.+740.*i as f32/(n-1) as f32,
+                    };
+                    Fighter::new(p.clone(),x,if x<500.{1}else{-1},self.style_for(p,i),team)
                 }).collect();
-                self.phase=FighterPhase::Playing;self.deadline=now+self.secs as u64*1000;self.last_tick=now;self.seq=0;
-                self.winner=None;self.result=None;self.pending=None;
-                Ok(vec!["纸上擂台开战！最后存活或限时生命值最高者获胜".into()])
+                self.round_mode=self.mode;self.phase=FighterPhase::Playing;self.deadline=now+self.secs as u64*1000;self.last_tick=now;self.seq=0;
+                self.winner=None;self.winning_team=None;self.result=None;self.pending=None;
+                Ok(vec![if self.mode==FighterMode::Teams{"2v2 开战！队友免伤，整队击倒或剩余生命值最高的队伍获胜".into()}
+                    else{"纸上擂台开战！最后存活或限时生命值最高者获胜".into()}])
+            }
+            GameAction::SetFighterMode{mode,team_pattern}=>{
+                if team_pattern>2 {return Err(GameError::new("bad_team_pattern","分组方式无效"));}
+                self.mode=mode;self.team_pattern=team_pattern;
+                Ok(vec![if mode==FighterMode::Teams{"房主切换为 2v2 组队格斗，准备状态已重置".into()}else{"房主切换为自由乱斗，准备状态已重置".into()}])
             }
             GameAction::SelectFighter{style}=>{
                 if self.phase==FighterPhase::Playing{return Err(GameError::new("wrong_phase","对局中不能换角色"));}
@@ -349,8 +392,9 @@ impl Game for FighterGame {
     fn take_outcome(&mut self)->Option<MatchOutcome>{self.pending.take()}
     fn view_for(&self,seats:&[PlayerId],host:&PlayerId,actor:&PlayerId)->GameView{
         GameView::Fighter(FighterView {phase:self.phase,fighters:self.entities(),deadline_ms:self.deadline,
-            selections:seats.iter().enumerate().map(|(i,p)|FighterSelection{player:p.clone(),style:self.style_for(p,i)}).collect(),
-            winner:self.winner.clone(),result_text:self.result.clone(),can_start:actor==host&&seats.len()>=2&&self.phase!=FighterPhase::Playing,
+            mode:Some(self.mode),round_mode:Some(self.round_mode),team_pattern:self.team_pattern,winning_team:self.winning_team,
+            selections:seats.iter().enumerate().map(|(i,p)|FighterSelection{player:p.clone(),style:self.style_for(p,i),team:self.team_for(i)}).collect(),
+            winner:self.winner.clone(),result_text:self.result.clone(),can_start:actor==host&&seats.len()>=self.minimum_players()&&self.phase!=FighterPhase::Playing,
             can_config:actor==host&&self.phase!=FighterPhase::Playing,you_are_player:self.fighters.iter().any(|f|&f.e.player==actor),secs:self.secs,seq:self.seq})
     }
 }
@@ -424,6 +468,62 @@ mod tests{
         assert_eq!(g.fighters[0].e.hp,75);assert_eq!(g.fighters[2].e.hp,75);
         assert_eq!(g.fighters[1].e.combo,1);assert_eq!(g.fighters[1].e.energy,14);
         assert!(moves(FighterStyle::Bamboo).guard_divisor>moves(FighterStyle::Vermilion).guard_divisor);
+    }
+
+    fn team_started(pattern:u8)->(FighterGame,Vec<PlayerId>){
+        let seats=(0..4).map(|i|format!("p{i}")).collect::<Vec<_>>();
+        let mut g=FighterGame::new();
+        g.handle(&seats,&seats[0],&seats[0],GameAction::SetFighterMode{mode:FighterMode::Teams,team_pattern:pattern},100).unwrap();
+        g.handle(&seats,&seats[0],&seats[0],GameAction::Start,1000).unwrap();
+        (g,seats)
+    }
+    #[test]
+    fn team_mode_requires_four_and_host_controls_pairing(){
+        let seats=vec!["a".into(),"b".into(),"c".into()];
+        let mut g=FighterGame::new();
+        assert!(g.handle(&seats,&seats[0],&seats[1],GameAction::SetFighterMode{mode:FighterMode::Teams,team_pattern:0},100).is_err());
+        g.handle(&seats,&seats[0],&seats[0],GameAction::SetFighterMode{mode:FighterMode::Teams,team_pattern:2},100).unwrap();
+        assert_eq!(g.minimum_players(),4);
+        assert_eq!(g.handle(&seats,&seats[0],&seats[0],GameAction::Start,1000).unwrap_err().code,"not_enough_players");
+        for pattern in 0..3 {
+            let(g,s)=team_started(pattern);
+            let partner=match pattern{1=>1,2=>3,_=>2};
+            assert_eq!(g.fighters[partner].e.team,g.fighters[0].e.team);
+            assert_eq!(g.fighters.iter().filter(|f|f.e.team==Some(FighterTeam::Crimson)).count(),2);
+            assert!(!s.is_empty());
+        }
+    }
+    #[test]
+    fn teammates_ignore_attack_and_team_wins_as_a_unit(){
+        let(mut g,s)=team_started(0);
+        g.fighters[0].e.x=400.;g.fighters[2].e.x=445.;g.fighters[1].e.x=460.;g.fighters[3].e.x=850.;
+        g.fighter_input(&s[0],FighterInput{punch:true,..Default::default()},1000);
+        g.step(1033);let frame=g.step(1160).fighter_tick.unwrap();
+        assert!(frame.hits.iter().any(|h|h.target==s[1]));
+        assert!(frame.hits.iter().all(|h|h.target!=s[2]));
+        assert_eq!(g.fighters[2].e.hp,100);
+        g.on_player_removed(&s,&s[1],1200);
+        assert!(g.needs_realtime());
+        g.on_player_removed(&s,&s[3],1300);
+        let result=g.take_outcome().unwrap();
+        assert_eq!(result.winner_label.as_deref(),Some("朱砂队"));
+        assert!(result.winner.is_none());
+        assert_eq!(result.awards.iter().map(|p|p.points).collect::<Vec<_>>(),vec![30,10,30,10]);
+        assert!(g.take_outcome().is_none());
+    }
+    #[test]
+    fn timeout_sums_whole_team_and_mode_change_preserves_previous_result(){
+        let(mut g,s)=team_started(1);
+        // Red's strongest fighter is weaker than Blue's, but red's total is higher.
+        g.fighters[0].e.hp=60;g.fighters[1].e.hp=60;g.fighters[2].e.hp=100;g.fighters[3].e.hp=10;
+        g.step(91000);
+        assert_eq!(g.winning_team,Some(FighterTeam::Crimson));
+        g.handle(&s,&s[0],&s[0],GameAction::SetFighterMode{mode:FighterMode::Solo,team_pattern:0},92000).unwrap();
+        assert_eq!(g.round_mode,FighterMode::Teams);
+        assert_eq!(g.take_outcome().unwrap().winner_label.as_deref(),Some("朱砂队"));
+        let(mut draw,_)=team_started(2);
+        draw.step(91000);
+        assert!(draw.take_outcome().unwrap().awards.iter().all(|p|p.points==POINTS_DRAW));
     }
 
 }

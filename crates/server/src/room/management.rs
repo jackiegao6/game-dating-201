@@ -156,7 +156,7 @@ impl Room {
         let open = self.ready_open();
         let required = if open { self.ready_seat_count() } else { 0 };
         let ready_count = self.players.iter().take(required).filter(|p| p.online() && p.ready).count();
-        let minimum = self.kind().min_players();
+        let minimum = self.game.minimum_players();
         ReadinessView {
             enforced: self.wait_ready,
             open,

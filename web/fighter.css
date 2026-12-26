@@ -55,3 +55,22 @@
 .fg-controls button[data-key="special"].charged{background:#e7b54d;outline:2px solid #b17a26;outline-offset:1px}
 @media(max-width:800px){.fg-roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:390px){.fg-choice-icon{width:24px;height:29px;font-size:18px}.fg-choice-text>span{font-size:10px}.fg-select-head small{font-size:10px}}
+
+/* Team color and text are independent of each fighter's character color. */
+.crimson{--fg-team-color:#a74f42;--fg-team-paper:#f4d3c6}
+.indigo{--fg-team-color:#386f85;--fg-team-paper:#d4e7ec}
+.fg-teams,.fg-team-preview{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:7px;align-items:center}
+.fg-teams[hidden],.fg-team-preview[hidden]{display:none}
+.fg-team{display:grid;grid-template-columns:1fr auto;gap:3px 8px;background:var(--fg-team-paper);border:1.5px solid var(--fg-team-color);border-radius:9px 6px 8px 7px;padding:6px 9px;color:var(--fg-team-color);min-width:0;font-size:12px}
+.fg-team b{font-size:13px}.fg-team small{grid-column:1/-1}
+.fg-team-meter{grid-column:1/-1;height:7px;background:#fff9eca0;border-radius:3px;overflow:hidden}
+.fg-team-meter i{display:block;width:100%;height:100%;transform-origin:left;background:var(--fg-team-color);transition:transform .16s linear}
+.fg-versus{font:800 13px sans-serif;color:#827059}
+.fg-team-preview{margin-bottom:8px;font-size:12px}
+.fg-team-preview-side{display:grid;gap:2px;background:var(--fg-team-paper);color:var(--fg-team-color);border:1px solid var(--fg-team-color);padding:7px;border-radius:8px;min-width:0}
+.fg-team-preview-side span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#4b483e}
+.fg-team-card{border-bottom:3px solid var(--fg-team-color)}
+.fg-team-result{border-color:var(--fg-team-color)}
+.fg-team-result h2{color:var(--fg-team-color)}
+.fg-seat-team{background:var(--fg-team-paper)!important;color:var(--fg-team-color)!important;border-color:var(--fg-team-color)!important}
+@media(prefers-reduced-motion:reduce){.fg-team-meter i{transition:none}}

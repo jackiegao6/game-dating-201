@@ -8,7 +8,7 @@ export async function fighterCompatibilityError(){
       return '服务端版本过旧，支持纸上擂台的新版尚未启动。请重新编译并重启服务。';
     if(!response.ok)return '无法确认服务端版本，请检查连接后重试。';
     const caps=await response.json();
-    if(!Array.isArray(caps.games)||!caps.games.includes('fighter')||caps.fighter_rules!==2)
+    if(!Array.isArray(caps.games)||!caps.games.includes('fighter')||typeof caps.fighter_rules!=='number'||caps.fighter_rules<2)
       return '服务端版本过旧，请重新编译并重启服务后体验纸上擂台。';
     return '';
   }catch{

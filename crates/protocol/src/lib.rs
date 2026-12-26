@@ -253,6 +253,7 @@ pub enum GameAction {
     SetUndercoverRunoff { enabled: bool },
     SetFighterRules { secs: u32 },
     SelectFighter { style: FighterStyle },
+    SetFighterMode { mode: FighterMode, team_pattern: u8 },
 }
 
 // ---------------------------------------------------------------------------
@@ -771,6 +772,17 @@ pub struct FighterInput {
 pub enum FighterPhase { Lobby, Playing, Finished }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum FighterMode { Solo, Teams }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FighterTeam { Crimson, Indigo }
+impl FighterTeam {
+    pub fn title(self) -> &'static str {
+        match self { Self::Crimson => "朱砂队", Self::Indigo => "青墨队" }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FighterPose { Idle, Walk, Jump, Punch, Kick, Guard, Special, Hit, Ko }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -782,11 +794,15 @@ impl FighterStyle {
 pub struct FighterSelection {
     pub player: PlayerId,
     pub style: FighterStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<FighterTeam>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterEntity {
     pub player: PlayerId,
     pub style: FighterStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<FighterTeam>,
     pub x: f32,
     pub y: f32,
     pub facing: i8,
@@ -818,6 +834,15 @@ pub struct FighterTick {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FighterView {
     pub phase: FighterPhase,
+    // Optional on the wire for compatibility with the previous server release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<FighterMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_mode: Option<FighterMode>,
+    #[serde(default)]
+    pub team_pattern: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winning_team: Option<FighterTeam>,
     pub selections: Vec<FighterSelection>,
     pub fighters: Vec<FighterEntity>,
     pub deadline_ms: u64,

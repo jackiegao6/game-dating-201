@@ -76,7 +76,7 @@ impl Room {
             host_grace_secs: self.host_grace_secs,
             host_grace_max_secs: self.host_grace_max_secs,
             settlement_pending: self.has_pending_settlements(),
-            replay_names: if self.kind() == GameKind::Undercover && self.game.phase_label() == "ended" {
+            replay_names: if (self.kind() == GameKind::Undercover && self.game.phase_label() == "ended") || self.kind()==GameKind::Fighter {
                 self.replay_names.clone()
             } else { Vec::new() },
             game_kind: self.kind(),

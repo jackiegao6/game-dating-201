@@ -120,11 +120,17 @@ pub(super) async fn action(req: RequestCtx<'_>, action: GameAction) {
         out.send(err("players_not_ready", "请等全部参与玩家在线且准备后再开始"));
         return;
     }
-    let capture_replay = matches!(&action, GameAction::Start) && r.kind() == GameKind::Undercover;
+    if matches!(&action, GameAction::Start) && r.kind()==GameKind::Fighter &&
+        r.game.minimum_players()==4 && r.players.iter().filter(|p|p.online()).count()<4 {
+        out.send(err("not_enough_online", "2v2 需要四名在线玩家"));
+        return;
+    }
+    let reset_ready=matches!(&action,GameAction::SetFighterMode{..});
+    let capture_replay = matches!(&action, GameAction::Start) && matches!(r.kind(),GameKind::Undercover|GameKind::Fighter);
     match r.game.handle(&seats, &host, &pid, action, now) {
         Ok(logs) => {
             if capture_replay { r.capture_replay_names(); }
-            if r.game.phase_label() == "playing" { r.clear_ready(); }
+            if reset_ready || r.game.phase_label() == "playing" { r.clear_ready(); }
             r.push_logs(logs, now);
             r.broadcast(now);
         }

@@ -53,7 +53,7 @@ export function turnCueFor(v) {
       return null;
     case 'fighter':
       if(g.phase!=='playing'||!g.you_are_player)return null;
-      return cue('start:'+g.deadline_ms,'擂台开战！','拳脚相对 · 最后存活者胜','event');
+      return cue('start:'+g.deadline_ms,'擂台开战！',g.round_mode==='teams'?'双人协作 · 击倒敌方全队':'拳脚相对 · 最后存活者胜','event');
     case 'tank':
       if(g.phase!=='playing'||!g.you_are_player)return null;
       return cue('start:'+g.deadline_ms,'实时对局进行中','注意战场变化，和好友一起玩','event');

@@ -2357,6 +2357,59 @@ async function testFighterUi(){
   }finally{pages.forEach(p=>p.close());}
 }
 
+async function testFighterTeamsUi(){
+  console.log('\n== Paper arena 2v2 browser ==');
+  const host=await Page.open(APP),pages=[host],suffix=Date.now().toString(36).slice(-5);
+  try{
+    await host.wait("!!document.querySelector('#name-input')",'team lobby');
+    await resetToGuest(host,'team guest');
+    await setInput(host,'#name-input','RedA'+suffix);
+    await host.eval("document.querySelector('[data-create=fighter]').click()");
+    const code=await host.wait("(()=>{const v=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(v||'')?v:''})()",'team room');
+    await host.wait("!!document.querySelector('.fg-canvas')",'arena');
+    await setSelect(host,'#fg-mode','teams');
+    await host.wait("!document.querySelector('.fg-team-preview').hidden",'team preview');
+    ok(await host.eval("document.querySelector('.fg-paper').textContent.includes('4 名在线玩家')&&!document.querySelector('[data-fighter-start]')"),'2v2 waits for four players');
+    for(let i=1;i<4;i++){
+      const p=await Page.open(APP+'/r/'+code);pages.push(p);
+      await p.wait("!!document.querySelector('#join-name')",'join team');
+      await setInput(p,'#join-name','Team'+i+suffix);
+      await p.eval("document.querySelector('#join-go').click()");
+      await host.wait(`document.querySelectorAll('#players .chip').length===${i+1}`,'seats');
+    }
+    await host.send('Page.bringToFront');
+    await setSelect(host,'#fg-team-pattern','1');
+    await host.wait("document.querySelector('.fg-team-preview-side.crimson').textContent.includes('Team1')",'changed partner');
+    await setSelect(host,'#fg-team-pattern','0');
+    await host.wait("document.querySelector('.fg-team-preview-side.crimson').textContent.includes('Team2')",'original pairing');
+    ok(await host.eval("document.querySelector('.fg-team-preview-side.indigo').textContent.includes('Team1')&&document.querySelectorAll('.fg-seat-team').length===4"),'actual teammates visible in room and preview');
+    await pages[1].wait("document.querySelector('.fg-team-preview-side.crimson')?.textContent.includes('Team2')",'other client sees same teams');
+    ok(true,'four clients share team allocation');
+    await host.eval("document.querySelector('[data-fighter-start]').click()");
+    await host.wait("Number(document.querySelector('.fg-wrap')?.dataset.seq)>2",'team combat frames');
+    ok(await host.eval("!document.querySelector('.fg-teams').hidden&&document.querySelector('.fg-team.crimson [data-team-hp]').textContent==='200 / 200'&&document.querySelector('.fg-team.indigo [data-team-hp]').textContent==='200 / 200'"),'both team health bars initialized');
+    ok(await host.eval("document.querySelector('.fg-card.me').classList.contains('crimson')&&document.querySelectorAll('.fg-team-card.indigo').length===2"),'team identity separate from fighter style');
+    if(process.env.UI_SCREENSHOT_DIR){
+      const {writeFile}=await import('node:fs/promises'),{join}=await import('node:path');
+      const {data}=await host.send('Page.captureScreenshot',{format:'png'});
+      await writeFile(join(process.env.UI_SCREENSHOT_DIR,'fighter-teams.png'),Buffer.from(data,'base64'));
+    }
+    await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+    await sleep(180);
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1"),'2v2 HUD fits 320px');
+    for(const p of [pages[1],pages[3]]){await p.eval("document.querySelector('#leave-btn').click()");await sleep(180);}
+    await host.wait("document.querySelector('.fg-paper h2')?.textContent.includes('朱砂队 获胜')",'team result');
+    ok(await host.eval("document.querySelector('.fg-team.indigo [data-team-hp]').textContent==='0 / 200'"),'team result keeps final remaining health');
+    await setSelect(host,'#fg-mode','solo');
+    await host.wait("!!document.querySelector('[data-fighter-start]:not(:disabled)')",'solo rematch');
+    ok(await host.eval("document.querySelector('.fg-paper h2').textContent.includes('朱砂队 获胜')"),'previous result survives mode change');
+    await host.eval("document.querySelector('[data-fighter-start]').click()");
+    await host.wait("document.querySelector('.fg-overlay').hidden&&document.querySelector('.fg-teams').hidden&&document.querySelectorAll('.fg-hud .fg-card').length===2",'solo again');
+    ok(true,'same room changes back to free-for-all');
+    ok(pages.every(p=>p.errors.length===0),'2v2 UI has no exceptions');
+  }finally{pages.forEach(p=>p.close());}
+}
+
 async function testLegacyFighterGuard(){
   console.log('\n== Legacy runtime / new frontend mismatch ==');
   const page=await Page.open(APP);
@@ -2376,6 +2429,7 @@ async function testLegacyFighterGuard(){
 
 try {
   if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
+  if(process.env.UI_FIGHTER_TEAM_ONLY==='1'){await testFighterTeamsUi();console.log('Fighter teams UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_ONLY==='1'){await testFighterUi();console.log('Fighter UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_ARCHIVE_AUDIT_ONLY==='1'){await testArchiveScrollAudit();console.log('Archive scroll checks passed: '+passed);process.exit(0);}
   if(process.env.UI_SCROLL_ONLY==='1'){await testDialogScrollPerf();console.log('Dialog scroll checks passed: '+passed);process.exit(0);}
@@ -2440,6 +2494,7 @@ try {
   await testDrawGuessSaveUi();
   await testUndercoverUi();
   await testFighterUi();
+  await testFighterTeamsUi();
   console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

@@ -607,6 +607,7 @@ fn action_name(a: &GameAction) -> &'static str {
         GameAction::SetUndercoverRunoff { .. } => "set_undercover_runoff",
         GameAction::SetFighterRules { .. } => "set_fighter_rules",
         GameAction::SelectFighter { .. } => "select_fighter",
+        GameAction::SetFighterMode { .. } => "set_fighter_mode",
     }
 }
 

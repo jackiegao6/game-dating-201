@@ -20,9 +20,15 @@ function gameStatusTag(v, p) {
     if (g.phase === 'drawing' && (g.guessed || []).includes(p.id)) return '<span class="game-tag done">已猜中</span>';
     return '';
   }
-  if (g.kind === 'fighter' && g.phase === 'playing') {
-    const fighter=g.fighters.find(f=>f.player===p.id);
-    return fighter ? (fighter.hp ? '<span class="game-tag turn">参战</span>' : '<span class="game-tag out">KO</span>') : '<span class="game-tag">观战</span>';
+  if(g.kind==='fighter'){
+    const f=g.phase==='playing'?g.fighters.find(x=>x.player===p.id):g.selections?.find(x=>x.player===p.id);
+    const team=f?.team;
+    const teamTag=team?'<span class="game-tag fg-seat-team '+team+'">'+(team==='crimson'?'朱砂队':'青墨队')+'</span>':'';
+    if(g.phase==='playing'){
+      const fighter=g.fighters.find(x=>x.player===p.id);
+      return teamTag+(fighter?(fighter.hp?'<span class="game-tag turn">参战</span>':'<span class="game-tag out">KO</span>'):'<span class="game-tag">观战</span>');
+    }
+    return teamTag;
   }
   if (g.kind !== 'undercover') return '';
   if (!g || g.phase === 'lobby') return '';

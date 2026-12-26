@@ -11,18 +11,21 @@ const STYLES=[
   {id:'violet',name:'紫电',role:'敏捷 · 快攻',move:'闪电连袭',desc:'移动与出招最快，奥义闪进',color:PALETTE[3],icon:'ϟ'},
 ];
 const styleOf=id=>STYLES.find(s=>s.id===id)||STYLES[0];
+const TEAM_INFO={crimson:{name:'朱砂队',short:'朱',color:'#a74f42',pale:'#f4d3c6'},indigo:{name:'青墨队',short:'墨',color:'#386f85',pale:'#d4e7ec'}};
+const teamOf=id=>TEAM_INFO[id]||null;
 const KEYS={KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',KeyW:'jump',ArrowUp:'jump',Space:'jump',KeyJ:'punch',KeyK:'kick',KeyL:'guard',KeyI:'special'};
 const EMPTY=()=>({left:false,right:false,jump:false,punch:false,kick:false,guard:false,special:false});
 const GROUND=H-59;
 export function createFighter(stage,ctx){
-  stage.innerHTML='<section class="fg-wrap"><header class="fg-head"><div><div class="fg-kicker">PAPER ARENA · 自由格斗</div><strong>纸上擂台</strong></div><div id="fg-clock" class="fg-clock"></div></header><div class="fg-hud" id="fg-hud"></div><section class="fg-select" hidden aria-label="选择格斗角色"><div class="fg-select-head"><strong>选择角色</strong><small>可自由选同一角色 · 下局生效</small></div><div class="fg-roster"></div></section><div class="fg-arena"><canvas class="fg-canvas" aria-label="格斗擂台"></canvas><div class="fg-overlay"></div></div><div class="fg-controls" aria-label="格斗操作"><div class="fg-buttons"><button data-key="left" aria-label="向左">◀<small>A</small></button><button data-key="right" aria-label="向右">▶<small>D</small></button><button data-key="jump">跳跃<small>W</small></button></div><div class="fg-buttons"><button data-key="punch">轻拳<small>J</small></button><button data-key="kick">重踢<small>K</small></button><button data-key="guard">防御<small>L</small></button><button data-key="special">奥义<small>I</small></button></div></div><p class="fg-help">轻拳命中后迅速按重踢，重踢命中再接奥义，可缩短收招。朝向对手防御，60 气释放奥义。</p></section>';
+  stage.innerHTML='<section class="fg-wrap"><header class="fg-head"><div><div class="fg-kicker" id="fg-mode-label">PAPER ARENA · 自由格斗</div><strong>纸上擂台</strong></div><div id="fg-clock" class="fg-clock"></div></header><div class="fg-teams" hidden aria-label="本局队伍状态"></div><div class="fg-hud" id="fg-hud"></div><section class="fg-select" hidden aria-label="选择格斗角色"><div class="fg-select-head"><strong>选择角色</strong><small>可自由选同一角色 · 下局生效</small></div><div class="fg-team-preview" hidden></div><div class="fg-roster"></div></section><div class="fg-arena"><canvas class="fg-canvas" aria-label="格斗擂台"></canvas><div class="fg-overlay"></div></div><div class="fg-controls" aria-label="格斗操作"><div class="fg-buttons"><button data-key="left" aria-label="向左">◀<small>A</small></button><button data-key="right" aria-label="向右">▶<small>D</small></button><button data-key="jump">跳跃<small>W</small></button></div><div class="fg-buttons"><button data-key="punch">轻拳<small>J</small></button><button data-key="kick">重踢<small>K</small></button><button data-key="guard">防御<small>L</small></button><button data-key="special">奥义<small>I</small></button></div></div><p class="fg-help">轻拳命中后迅速按重踢，重踢命中再接奥义，可缩短收招。朝向对手防御，60 气释放奥义。</p></section>';
   const root=stage.querySelector('.fg-wrap'), canvas=stage.querySelector('canvas'), hud=stage.querySelector('#fg-hud'),timer=stage.querySelector('#fg-clock'),overlay=stage.querySelector('.fg-overlay'),buttons=[...stage.querySelectorAll('[data-key]')];
-  const settings=stage.closest('.room')?.querySelector('dialog'),selection=stage.querySelector('.fg-select'),roster=stage.querySelector('.fg-roster');
+  const settings=stage.closest('.room')?.querySelector('dialog'),selection=stage.querySelector('.fg-select'),roster=stage.querySelector('.fg-roster'),teams=stage.querySelector('.fg-teams'),teamPreview=stage.querySelector('.fg-team-preview'),modeLabel=stage.querySelector('#fg-mode-label');
   let c=canvas.getContext('2d');
   const scenery=document.createElement('canvas');scenery.width=W;scenery.height=H;
   let view=null,buffer=[],particles=[],raf=0,lastHud=0,input=EMPTY(),lastWire='',pressed=new Set(),pointers=new Map(),destroyed=false;
   let slotNumbers=new Map(),lastOverlay='',roundKey=0,knownNames=new Map(),shakeUntil=0;
   const selectedStyle=pid=>view?.selections?.find(s=>s.player===pid)?.style||STYLES[(slotNumbers.get(pid)||0)%4].id;
+  const selectedTeam=pid=>view?.selections?.find(s=>s.player===pid)?.team;
   const nameOf=pid=>knownNames.get(pid)||ctx.nameOf(pid);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   function active(){return view?.phase==='playing'&&view.you_are_player&&(buffer.at(-1)?.fighters??view.fighters).some(f=>f.player===ctx.me()&&f.hp>0);}
@@ -72,9 +75,10 @@ export function createFighter(stage,ctx){
   function drawFighter(f,t){
     const character=styleOf(f.style||selectedStyle(f.player)),color=character.color,dead=f.hp<=0,style=STYLES.indexOf(character);
     const y=GROUND-f.y,x=f.x,face=f.facing||1;
-    const own=f.player===ctx.me()&&!!f.player&&!dead;
+    const own=f.player===ctx.me()&&!!f.player&&!dead,team=teamOf(f.team);
     oval(x,GROUND+3,dead?31:24,6,'#58453430',null);
-    if(own)oval(x,GROUND+4,30,9,'#dce8c566','#607c46',3);
+    if(team&&!dead)oval(x,GROUND+4,own?30:25,own?9:7,team.pale,team.color,own?3:2);
+    else if(own)oval(x,GROUND+4,30,9,'#dce8c566','#607c46',3);
     c.save();c.translate(x,y);c.scale(face,1);
     if(dead){c.translate(0,-15);c.rotate(-Math.PI/2);c.globalAlpha=.58;}
     const walking=f.pose==='walk',jump=f.pose==='jump',punch=f.pose==='punch',kick=f.pose==='kick',guard=f.pose==='guard',special=f.pose==='special',hit=f.pose==='hit';
@@ -120,12 +124,19 @@ export function createFighter(stage,ctx){
     c.font='bold 14px sans-serif';c.textAlign='center';c.fillStyle='#403c37';
     if(own){
       const left=Math.max(5,Math.min(W-65,x-30));
-      poly([[left,labelY-17],[left+60,labelY-17],[left+60,labelY+3],[left,labelY+3]],'#3f673d','#faf4dd',2);
+      const badgeColor=team?.color||'#3f673d';
+      poly([[left,labelY-17],[left+60,labelY-17],[left+60,labelY+3],[left,labelY+3]],badgeColor,'#faf4dd',2);
       c.fillStyle='#fff8e3';c.fillText('我 · '+slot,left+30,labelY-2);
-      poly([[x-6,labelY+5],[x+6,labelY+5],[x,labelY+12]],'#3f673d','#faf4dd',1);
+      poly([[x-6,labelY+5],[x+6,labelY+5],[x,labelY+12]],badgeColor,'#faf4dd',1);
     }else if(f.player){
-      c.strokeStyle='#faf1d5';c.lineWidth=3;c.strokeText(slot,x,labelY);
-      c.fillStyle='#403c37';c.fillText(slot,x,labelY);
+      if(team){
+        const left=Math.max(5,Math.min(W-52,x-24)),label=team.short+' · '+slot;
+        poly([[left,labelY-15],[left+47,labelY-15],[left+47,labelY+3],[left,labelY+3]],team.pale,team.color,1.5);
+        c.fillStyle=team.color;c.fillText(label,left+23.5,labelY-2);
+      }else{
+        c.strokeStyle='#faf1d5';c.lineWidth=3;c.strokeText(slot,x,labelY);
+        c.fillStyle='#403c37';c.fillText(slot,x,labelY);
+      }
     }
     if(f.combo>1&&!dead){c.fillStyle='#ad633d';c.font='bold 18px sans-serif';c.strokeStyle='#fff5e3';c.lineWidth=3;const combo=f.combo+' 连击';c.strokeText(combo,x,labelY-23);c.fillText(combo,x,labelY-23);}
   }
@@ -147,6 +158,11 @@ export function createFighter(stage,ctx){
     selection.hidden=view?.phase==='playing';
     if(selection.hidden||!view)return;
     const mine=selectedStyle(ctx.me());
+    teamPreview.hidden=view.mode!=='teams';
+    if(!teamPreview.hidden){
+      const group=id=>(view.selections||[]).filter(s=>s.team===id).map(s=>esc(nameOf(s.player))+(s.player===ctx.me()?'（我）':'')).join(' + ')||'等待好友';
+      setMarkup(teamPreview,'<div class="fg-team-preview-side crimson"><b>朱砂队</b><span>'+group('crimson')+'</span></div><strong>VS</strong><div class="fg-team-preview-side indigo"><b>青墨队</b><span>'+group('indigo')+'</span></div>');
+    }
     if(!roster.children.length)roster.innerHTML=STYLES.map(s=>
       '<button class="fg-choice" type="button" data-style="'+s.id+'" aria-pressed="false" style="--fighter-color:'+s.color+'"><span class="fg-choice-icon" aria-hidden="true">'+s.icon+'</span><span class="fg-choice-text"><b>'+s.name+' <small>'+s.role+'</small></b><span>'+s.move+' · '+s.desc+'</span><em></em></span></button>'
     ).join('');
@@ -162,14 +178,29 @@ export function createFighter(stage,ctx){
     if(!btn||view?.phase==='playing'||btn.dataset.style===selectedStyle(ctx.me()))return;
     ctx.send({type:'action',action:{type:'select_fighter',style:btn.dataset.style}});
   });
+  function updateTeamBoard(fighters){
+    const show=view?.phase!=='lobby'&&view?.round_mode==='teams'&&fighters.length>0;
+    teams.hidden=!show;
+    if(!show)return;
+    if(!teams.children.length)teams.innerHTML=['crimson','indigo'].map(id=>'<div class="fg-team '+id+'" data-team="'+id+'"><b>'+teamOf(id).name+'</b><span data-team-hp></span><div class="fg-team-meter"><i></i></div><small data-team-alive></small></div>').join('<strong class="fg-versus">VS</strong>');
+    for(const card of teams.querySelectorAll('[data-team]')){
+      const members=fighters.filter(f=>f.team===card.dataset.team);
+      const hp=members.reduce((n,f)=>n+f.hp,0);
+      setText(card.querySelector('[data-team-hp]'),hp+' / 200');
+      setText(card.querySelector('[data-team-alive]'),members.filter(f=>f.hp>0).length+' / 2 存活');
+      const bar=card.querySelector('i'),size='scaleX('+hp/200+')';
+      if(bar.style.transform!==size)bar.style.transform=size;
+    }
+  }
   function updateHud(fighters){
-    const list=fighters.length?fighters:(ctx.view()?.players||[]).map(p=>({player:p.id,style:selectedStyle(p.id),hp:100,energy:0}));
-    const key=list.map(f=>f.player+'|'+nameOf(f.player)+'|'+f.style).join(';');
+    updateTeamBoard(fighters);
+    const list=fighters.length?fighters:(ctx.view()?.players||[]).map(p=>({player:p.id,style:selectedStyle(p.id),team:selectedTeam(p.id),hp:100,energy:0}));
+    const key=list.map(f=>f.player+'|'+nameOf(f.player)+'|'+f.style+'|'+(f.team||'')).join(';');
     if(hud.dataset.roster!==key){
       hud.dataset.roster=key;
       hud.innerHTML=list.map((f,i)=>{
-        const s=styleOf(f.style);
-        return '<div class="fg-card '+(f.player===ctx.me()?'me':'')+'" style="--fighter-color:'+s.color+'"><div class="fg-card-head"><b>'+esc(nameOf(f.player))+'</b><span data-hp></span></div><div class="fg-hp" role="meter" aria-label="生命值" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="fg-energy" role="meter" aria-label="气槽" aria-valuemin="0" aria-valuemax="100"><i></i></div><small class="fg-kicker">P'+(i+1)+(f.player===ctx.me()?' · 我':'')+' · '+s.name+' <span data-energy></span></small></div>';
+        const s=styleOf(f.style),team=teamOf(f.team);
+        return '<div class="fg-card '+(f.player===ctx.me()?'me ':'')+(team?'fg-team-card '+f.team:'')+'" style="--fighter-color:'+s.color+'"><div class="fg-card-head"><b>'+esc(nameOf(f.player))+'</b><span data-hp></span></div><div class="fg-hp" role="meter" aria-label="生命值" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="fg-energy" role="meter" aria-label="气槽" aria-valuemin="0" aria-valuemax="100"><i></i></div><small class="fg-kicker">P'+(i+1)+(f.player===ctx.me()?' · 我':'')+' · '+s.name+(team?' · '+team.name:'')+' <span data-energy></span></small></div>';
       }).join('');
     }
     [...hud.children].forEach((card,i)=>{
@@ -218,10 +249,13 @@ export function createFighter(stage,ctx){
     if(!view)return;
     const playing=view.phase==='playing';overlay.hidden=playing;
     if(playing){lastOverlay='';return;}
-    const title=view.phase==='finished'?(view.winner?nameOf(view.winner)+' 获胜！':'平局！'):'准备开战';
-    const text=view.phase==='finished'?(view.result_text||'本场结束'):'2–4 人同屏自由格斗 · '+view.secs+' 秒';
-    const button=view.can_start?(view.phase==='finished'?'再来一局':'开始格斗'):'';
-    const html='<div class="fg-paper"><div class="fg-kicker">'+(view.phase==='finished'?'ROUND OVER':'READY?')+'</div><h2>'+esc(title)+'</h2><p>'+esc(text)+'</p>'+(button?'<button class="btn primary" data-fighter-start>'+button+'</button>':'<p>'+ (ctx.view()?.host===ctx.me()?'至少 2 人才能开始，邀请好友加入':'等待房主开始') +'</p>')+'</div>';
+    const winnerTeam=teamOf(view.winning_team);
+    const title=view.phase==='finished'?(winnerTeam?winnerTeam.name+' 获胜！':view.winner?nameOf(view.winner)+' 获胜！':'平局！'):'准备开战';
+    const text=view.phase==='finished'?(view.result_text||'本场结束'):(view.mode==='teams'?'2v2 组队格斗 · 队友免伤':'2–4 人同屏自由格斗')+' · '+view.secs+' 秒';
+    const enoughOnline=view.mode!=='teams'||(ctx.view()?.players||[]).filter(p=>p.online).length===4;
+    const button=view.can_start&&enoughOnline?(view.phase==='finished'?'再来一局':'开始格斗'):'';
+    const hint=ctx.view()?.host===ctx.me()?(view.mode==='teams'?'2v2 需要 4 名在线玩家':'至少 2 人才能开始，邀请好友加入'):'等待房主开始';
+    const html='<div class="fg-paper'+(winnerTeam?' fg-team-result '+view.winning_team:'')+'"><div class="fg-kicker">'+(view.phase==='finished'?'ROUND OVER':'READY?')+'</div><h2>'+esc(title)+'</h2><p>'+esc(text)+'</p>'+(button?'<button class="btn primary" data-fighter-start>'+button+'</button>':'<p>'+hint+'</p>')+'</div>';
     if(lastOverlay!==html){lastOverlay=html;setMarkup(overlay,html);}
   }
   overlay.addEventListener('click',e=>{if(e.target.closest('[data-fighter-start]'))ctx.send({type:'action',action:{type:'start'}});});
@@ -236,6 +270,8 @@ export function createFighter(stage,ctx){
     if(g.phase!=='playing'){paintCountdown(timer,null,{format:'clock'});lastWire='';}
     const ids=g.fighters.length?g.fighters.map(f=>f.player):(ctx.view()?.players||[]).map(p=>p.id);
     slotNumbers=new Map(ids.map((p,i)=>[p,i]));
+    const mode=g.phase==='lobby'?g.mode:g.round_mode;
+    setText(modeLabel,'PAPER ARENA · '+(mode==='teams'?'2V2 组队格斗':'自由格斗'));
     renderSelection();renderOverlay();updateHud(buffer.at(-1)?.fighters||g.fighters);resize();schedule();
   }
   function onFighterTick(tick){

@@ -93,6 +93,9 @@ pub fn render_log(text: &str, players: &[PlayerView]) -> String {
 pub trait Game: Send {
     fn kind(&self) -> GameKind;
 
+    /// A configured game may need more players than its default mode.
+    fn minimum_players(&self) -> usize { self.kind().min_players() }
+
     /// 处理玩家动作。`seats` 是房间当前玩家（按加入顺序），`host` 是房主。
     fn handle(
         &mut self,

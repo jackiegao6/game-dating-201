@@ -207,6 +207,66 @@ async function testFighter(){
   }finally{clients.forEach(c=>c.close());}
 }
 
+async function testFighterTeams(){
+  console.log('\n== Fighter 2v2 teams ==');
+  const clients=Array.from({length:4},(_,i)=>new Client('Team'+i)),[host,p2,p3,p4]=clients;
+  const suffix=Date.now().toString(36).slice(-5),names=clients.map((_,i)=>'Team'+i+suffix);
+  try{
+    await Promise.all(clients.map(c=>c.opened));
+    await host.create('fighter',names[0],true);
+    await host.waitState(s=>s.game.kind==='fighter','room');
+    await p2.join(host.room,names[1]);await host.waitState(s=>s.players.length===2,'two seats');
+    p2.action({type:'set_fighter_mode',mode:'teams',team_pattern:0});
+    await p2.waitFor(m=>m.type==='error'&&m.code==='not_host','guest cannot set mode');
+    host.send({type:'ready',ready:true});await host.waitState(s=>s.readiness.ready_count===1,'ready');
+    host.action({type:'set_fighter_mode',mode:'teams',team_pattern:0});
+    await host.waitState(s=>s.game.mode==='teams','2v2 mode');
+    ok(host.state().readiness.minimum===4&&!host.state().game.can_start&&host.state().readiness.ready_count===0,'2v2 requires four and clears readiness');
+    host.action({type:'start'});
+    await host.waitFor(m=>m.type==='error'&&m.code==='players_not_ready','early start denied');
+    for(let i=2;i<4;i++){await clients[i].join(host.room,names[i]);await host.waitState(s=>s.players.length===i+1,'seat');}
+    host.action({type:'set_fighter_mode',mode:'teams',team_pattern:1});
+    await host.waitState(s=>s.game.team_pattern===1,'pairing switch');
+    ok(host.state().game.selections[1].team==='crimson','host can choose a different partner');
+    host.action({type:'set_fighter_mode',mode:'teams',team_pattern:0});
+    await host.waitState(s=>s.game.team_pattern===0,'pairing restore');
+    for(const c of clients)c.send({type:'ready',ready:true});
+    await host.waitState(s=>s.readiness.all_ready,'all four ready');
+    host.action({type:'start'});
+    await host.waitState(s=>s.game.phase==='playing'&&s.game.fighters.length===4,'team match');
+    const teams=host.state().game.fighters.map(f=>f.team);
+    ok(JSON.stringify(teams)===JSON.stringify(['crimson','indigo','crimson','indigo']),'2v2 teams assigned and locked');
+    host.action({type:'set_fighter_mode',mode:'solo',team_pattern:0});
+    await host.waitFor(m=>m.type==='error'&&m.code==='wrong_phase','no switch during match');
+    const latest=c=>c.msgs.filter(m=>m.type==='fighter_tick').at(-1)?.tick;
+    await until(()=>clients.every(c=>latest(c)?.fighters.length===4),'4 team streams');
+    const gap=()=>Math.abs(latest(host).fighters.find(f=>f.player===p3.playerId).x-latest(host).fighters.find(f=>f.player===host.playerId).x);
+    host.send({type:'fighter_input',input:{right:true}});
+    const keep=setInterval(()=>host.send({type:'fighter_input',input:{right:true}}),180);
+    try{await until(()=>gap()<55,'approach ally',3000);}finally{clearInterval(keep);host.send({type:'fighter_input',input:{}});}
+    host.send({type:'fighter_input',input:{punch:true}});host.send({type:'fighter_input',input:{}});
+    await sleep(400);
+    ok(latest(host).fighters.find(f=>f.player===p3.playerId).hp===100&&latest(host).fighters.find(f=>f.player===host.playerId).energy===0,'teammate immune to hits and energy farming');
+    p2.send({type:'leave'});
+    await host.waitState(s=>s.game.phase==='playing'&&s.game.fighters.find(f=>f.player===p2.playerId)?.hp===0,'one opponent leaves');
+    ok(true,'one remaining enemy keeps round alive');
+    p4.send({type:'leave'});
+    await host.waitState(s=>s.game.phase==='finished'&&s.game.winning_team==='crimson','team victory');
+    host.send({type:'list_matches'});
+    const records=await host.waitFor(m=>m.type==='match_list'&&m.matches.some(x=>x.room===host.room),'result');
+    const rec=records.matches.find(x=>x.room===host.room);
+    ok(rec.winner_label==='朱砂队'&&rec.points.map(p=>p.points).join(',')==='30,10,30,10','both teammates earn win, both enemies lose');
+    for(const [name,outcome] of [[names[0],'wins'],[names[1],'losses']]){
+      host.send({type:'list_player_matches',nickname:name,game:'fighter',page:0});
+      const archive=await host.waitFor(m=>m.type==='player_matches'&&m.nickname===name&&m.game==='fighter','team archive');
+      ok(archive.profile.games.find(g=>g.game==='fighter')[outcome]===1,'team '+outcome+' in personal archive');
+    }
+    host.action({type:'set_fighter_mode',mode:'solo',team_pattern:0});
+    await host.waitState(s=>s.game.mode==='solo','solo next round');
+    ok(host.state().game.winning_team==='crimson'&&host.state().game.round_mode==='teams'&&host.state().readiness.minimum===2,'change next mode preserves previous team result');
+  }finally{clients.forEach(c=>c.close());}
+}
+
 async function testRoomsAndPassword() {
   console.log('\n== 房间发现：公开列表 / 快速加入 / 房间密码 ==');
   const hostA = new Client('R1');
@@ -1967,6 +2027,7 @@ try {
     console.log('Validated '+checkedServerMessages+' real ServerMsg frames against Rust contract');
     console.log('Room core checks passed: '+passed);process.exit(0);
   }
+  if(process.env.FIGHTER_TEAM_ONLY==='1'){await testFighterTeams();console.log('Fighter teams WS checks passed: '+passed);process.exit(0);}
   if(process.env.FIGHTER_ONLY==='1'){await testFighter();console.log('Fighter WS checks passed: '+passed);process.exit(0);}
   if(process.env.WS_HANDLERS_ONLY==='1'){
     await testRoomsAndPassword();
@@ -2016,6 +2077,7 @@ try {
   await testKickOtherTab();
   await testUndercover();
   await testFighter();
+  await testFighterTeams();
   await testErrors();
   console.log("Validated "+checkedServerMessages+" real ServerMsg frames against Rust contract");
   console.log(`\n全部通过（${passed} 项断言）`);
