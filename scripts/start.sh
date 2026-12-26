@@ -1,21 +1,53 @@
 #!/usr/bin/env bash
-# 生产启动：先增量编译当前 checkout，再启动 release，避免旧服务端读取新前端。
-# 用法：PORT=8080 bash scripts/start.sh
+# 一键启动：先构建所选模式，避免旧版后端读取新前端。
+# 正式运行：PORT=8080 bash scripts/start.sh [release]
+# 开发试玩：bash scripts/start.sh dev
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
-# 编译产物在 C 盘 SSD（CARGO_TARGET_DIR 见 scripts/env.sh）
+MODE="${1:-release}"
+if [ "$#" -gt 1 ]; then
+  echo "用法：bash scripts/start.sh [dev|release]" >&2
+  exit 2
+fi
+case "$MODE" in
+  dev)
+    PROFILE=dev-fast
+    echo "启动模式：开发试玩（dev-fast，增量编译）"
+    export DATA_DIR="${DATA_DIR:-data-dev}"
+    ;;
+  release)
+    PROFILE=release
+    echo "启动模式：正式运行（release，完整优化）"
+    export DATA_DIR="${DATA_DIR:-data}"
+    ;;
+  -h|--help)
+    echo "用法：bash scripts/start.sh [dev|release]（默认 release）"
+    echo "开发模式默认 data-dev；正式模式默认 data。PORT 默认 3000。"
+    echo "可通过 DATA_DIR、PORT、CARGO_BUILD_JOBS 覆盖默认值。"
+    exit 0
+    ;;
+  *)
+    echo "未知启动模式：$MODE。请选择 dev 或 release。" >&2
+    exit 2
+    ;;
+esac
+# 编译产物放在 C 盘 SSD；两个 profile 各自缓存。
+# 保留适合本机 GNU 工具链的并行度，允许按需覆盖。
 if [ -z "${BIN:-}" ]; then
-  echo "检查并增量编译当前版本..."
-  cargo build --release --locked -p server -j 2
-  BIN="/c/cargo-target/04-rust-pro-2/release/party-server.exe"
+  echo "检查并编译当前版本..."
+  cargo build --profile "$PROFILE" --locked -p server -j "${CARGO_BUILD_JOBS:-2}"
+  BIN="${CARGO_TARGET_DIR%/}/$PROFILE/party-server.exe"
+else
+  echo "使用手动指定的 BIN（跳过编译）：$BIN"
 fi
 if [ ! -x "$BIN" ]; then
-  echo "未找到 $BIN，请先执行: source scripts/env.sh && cargo build --release -j 2" >&2
+  echo "未找到可执行文件 $BIN" >&2
   exit 1
 fi
 export PORT="${PORT:-3000}"
 export WEB_DIR="${WEB_DIR:-web}"
+echo "数据目录：$DATA_DIR"
 
 # 启动时打印访问地址。公网地址从 cpolar 当前隧道读取（免费版重建隧道后会变，不保证固定）。
 echo "本机访问：http://127.0.0.1:${PORT}/ （healthz: http://127.0.0.1:${PORT}/healthz）"

@@ -64,19 +64,23 @@ source scripts/env.sh   # 仅补 PATH（cargo + msys64 gcc）并设置 CARGO_TAR
 
 ## 运行
 
+日常开发试玩，使用 `dev-fast`（适度优化、开启增量编译、关闭 LTO）：
+
 ```bash
-source scripts/env.sh
-cargo run -p server            # 监听 0.0.0.0:3000，读取 ./web
+bash scripts/dev.sh             # 等价于 bash scripts/start.sh dev
 # 打开 http://127.0.0.1:3000
+# 默认使用独立 data-dev/，不会影响正式积分和战绩
 ```
 
-或跑 release：
+正式对外运行，保持原启动命令：
 
 ```bash
-source scripts/env.sh
-cargo build --release -j 2     # 产物在 C:\cargo-target\04-rust-pro-2\release\party-server.exe（约 1.9 MB）
-PORT=8080 bash scripts/start.sh  # 启动前增量编译当前源码，WEB_DIR 默认 web
+PORT=8080 bash scripts/start.sh  # 默认 release，也可显式传入 release
 ```
+
+两种模式均会先编译当前源码，构建失败不会启动旧 exe。首次使用开发模式需要构建其独立缓存，后续改动可复用增量成果。只改 HTML/CSS/JS 不需要重新编译 Rust，刷新浏览器即可。快速检查 Rust 代码时可运行 `source scripts/env.sh && cargo check -p server`；诊断构建耗时可运行 `cargo build --profile dev-fast -p server --timings`（先加载 env.sh）。
+
+开发模式默认 3000，正式服务常用 8080，可并行运行。若指定同一个端口，须先停止旧服务；如确需开发模式使用正式数据，可显式设置 `DATA_DIR=data`，但不要与正式实例同时使用。
 
 环境变量：
 
@@ -86,7 +90,8 @@ PORT=8080 bash scripts/start.sh  # 启动前增量编译当前源码，WEB_DIR �
 | `WEB_DIR` | `web` | 静态资源目录（相对当前目录） |
 | `OFFLINE_KEEP` | `180` | 断线后保留座位/分数的秒数 |
 | `ROOM_IDLE` | `1800` | 全员离线且无操作多久回收房间 |
-| `DATA_DIR` | `data` | 数据目录：`party.db`（SQLite 用户/积分/战绩） |
+| `DATA_DIR` | `data`（release）/ `data-dev`（dev） | 数据目录：`party.db`（SQLite 用户/积分/战绩） |
+| `CARGO_BUILD_JOBS` | `2` | 编译任务并行数，可按本机稳定性调整 |
 | `RUST_LOG` | `info,tower_http=warn` | 日志级别 |
 
 ### 公网链接
