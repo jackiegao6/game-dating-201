@@ -130,8 +130,10 @@ impl Room {
     // Caller has checked the transition policy. This shared path keeps room
     // codes, seats, points, chat and per-client draw synchronization.
     pub(super) fn replace_game(&mut self, replacement:Box<dyn Game>,message:String,now:u64){
+        self.flush_realtime_events();
         self.settle_if_needed(now);
         self.game=replacement;
+        self.realtime_state_dirty=false;
         self.recent_removed.clear();
         self.replay_names.clear();
         self.clear_ready();

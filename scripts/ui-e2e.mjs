@@ -2592,9 +2592,9 @@ async function testPerformanceUi(){
     await enable(peer);
     await enable(host);
     await host.wait("Number(document.querySelector('#perf-panel').dataset.fps)>5 && Number(document.querySelector('#perf-panel').dataset.tick)>10 && Number(document.querySelector('#perf-panel').dataset.delay)>=45",'real sampled foreground FPS, server Tick and interpolation',10000);
-    const metrics=p=>p.eval("(()=>{const d=document.querySelector('#perf-panel').dataset,val=k=>d[k]===''?null:Number(d[k]);return {rtt:val('rtt'),fps:val('fps'),tick:val('tick'),delay:val('delay'),frame:document.querySelector('[data-perf=frames]').textContent}})()");
+    const metrics=p=>p.eval("(()=>{const d=document.querySelector('#perf-panel').dataset,val=k=>d[k]===''?null:Number(d[k]);return {rtt:val('rtt'),fps:val('fps'),tick:val('tick'),sync:val('sync'),delay:val('delay'),frame:document.querySelector('[data-perf=frames]').textContent}})()");
     const before=await metrics(host);
-    ok(before.rtt>=0&&before.fps>5&&before.tick>10&&before.delay<=180,'five diagnostic values from real match');
+    ok(before.rtt>=0&&before.fps>5&&before.tick>48&&before.sync>=25&&before.sync<=35&&before.delay<=180,'60Hz simulation and 30Hz network metrics in real match');
     console.log('UNTHROTTLED '+JSON.stringify(before));
     relay.setDelay(90);
     await host.wait("Number(document.querySelector('#perf-panel').dataset.rtt)>"+(before.rtt+100),'real delayed websocket RTT',9000);

@@ -89,14 +89,18 @@ async fn tick_loop(state: AppState) {
     }
 }
 
-/// 每 33ms 推进坦克大战等实时游戏：调用引擎 `tick_realtime` 拿到紧凑帧广播给房间所有在线连接；
-/// 发生击毁/结束等状态变化时再广播一次 `room_state`（视图命数/阶段/胜者 + 日志）。
+/// 权威模拟默认 60Hz，常规实时帧 30Hz；结束局立即发布最后一帧。
 async fn realtime_loop(state: AppState) {
-    let mut interval = tokio::time::interval(performance::TICK_INTERVAL);
+    let hz=state.config.simulation_hz;
+    let sync_hz=protocol::REALTIME_SYNC_HZ.min(hz);
+    let mut cadence=performance::SyncCadence::new(hz,sync_hz);
+    let mut interval=tokio::time::interval(performance::simulation_interval(hz));
+    tracing::info!("realtime simulation {hz} Hz / network {sync_hz} Hz");
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        interval.tick().await;
+        let scheduled=interval.tick().await;
         let start=Instant::now();
+        let publish=cadence.next(scheduled.into_std());
         let now=now_ms();
         let rooms=state.room_list().await;
         let mut work=performance::TickWork{rooms_scanned:rooms.len(),..Default::default()};
@@ -105,9 +109,9 @@ async fn realtime_loop(state: AppState) {
             let before_lock=Instant::now();
             let mut room=arc.lock().await;
             lock_wait+=before_lock.elapsed();
-            work.add(room.advance_realtime(now));
+            work.add(room.advance_realtime(now,publish));
         }
-        state.performance.record(start,start.elapsed(),lock_wait,work);
+        state.performance.record(start,start.elapsed(),lock_wait,publish,work);
     }
 }
 

@@ -197,16 +197,26 @@ pub trait Game: Send {
         false
     }
 
-    /// 是否处于需要约 30Hz 实时推进的阶段。
+    /// 是否处于需要高频权威模拟的阶段。
     fn needs_realtime(&self) -> bool {
         false
     }
 
-    /// 实时帧推进：按服务器当前时间步进模拟。默认无事可做。
-    fn tick_realtime(&mut self, seats: &[PlayerId], now_ms: u64) -> RealtimeStep {
-        let _ = (seats, now_ms);
+    /// Advance authority on every simulation pulse. Only build a network
+    /// snapshot when requested (or immediately on a terminal transition).
+    fn simulate_realtime(&mut self, seats: &[PlayerId], now_ms: u64, publish: bool) -> RealtimeStep {
+        let _ = (seats, now_ms, publish);
         RealtimeStep::default()
     }
+
+    /// Compatibility/test adapter: simulate and publish together.
+    fn tick_realtime(&mut self, seats: &[PlayerId], now_ms: u64) -> RealtimeStep {
+        self.simulate_realtime(seats, now_ms, true)
+    }
+
+    /// Drain unsent delta events before externally removing a player or
+    /// replacing the game. Do not advance time or replay previous events.
+    fn flush_realtime(&mut self) -> Option<RealtimeFrame> { None }
 
     /// Receive intent without emitting a room snapshot. A game rejects unrelated inputs.
     fn realtime_input(&mut self, actor: &PlayerId, input: RealtimeInput, now_ms: u64) -> bool {

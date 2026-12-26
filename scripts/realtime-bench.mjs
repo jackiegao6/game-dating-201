@@ -11,14 +11,14 @@ const quantile=(values,p)=>{const s=[...values].sort((a,b)=>a-b);return s.length
 class Client{
   constructor(){
     this.ws=new WebSocket(base.replace(/^http/,'ws')+'/ws');
-    this.events=[];this.frames=[];this.rtts=[];this.perf=null;this.sent=0;this.last=null;this.gaps=0;this.trace=[];this.count=0;
+    this.events=[];this.frames=[];this.rtts=[];this.perf=null;this.sent=0;this.last=null;this.gaps=0;this.trace=[];this.count=0;this.bytes=0;
     this.open=new Promise((resolve,reject)=>{this.ws.addEventListener('open',resolve,{once:true});this.ws.addEventListener('error',reject,{once:true});});
     this.ws.addEventListener('message',e=>{
       const m=JSON.parse(e.data),t=performance.now();
       if(m.type==='fighter_tick'){
         if(recording){
           if(this.last){this.frames.push(t-this.last.at);this.gaps+=Math.max(0,m.tick.seq-this.last.seq-1);}
-          this.last={at:t,seq:m.tick.seq};this.count++;this.trace.push({arrival:t,seq:m.tick.seq,now_ms:m.tick.now_ms});
+          this.last={at:t,seq:m.tick.seq};this.count++;this.bytes+=Buffer.byteLength(e.data);this.trace.push({arrival:t,seq:m.tick.seq,now_ms:m.tick.now_ms});
         }
       }else if(m.type==='pong'){
         if(recording&&this.sent)this.rtts.push(t-this.sent);
@@ -49,10 +49,19 @@ try{
   const duration=(performance.now()-start)/1000;
   const frameCount=all.reduce((n,c)=>n+c.count,0);
   const report={rooms,clients:all.length,seconds:duration,frameCount,frameHzPerClient:Number((frameCount/duration/all.length).toFixed(2)),
+    payloadBytes:all.reduce((n,c)=>n+c.bytes,0),payloadBytesPerSecondPerClient:Math.round(all.reduce((n,c)=>n+c.bytes,0)/duration/all.length),
     expectedRecipientCopies:frameCount,interval_p50_ms:quantile(all.flatMap(c=>c.frames),.5),interval_p95_ms:quantile(all.flatMap(c=>c.frames),.95),
     rtt_p50_ms:quantile(all.flatMap(c=>c.rtts),.5),rtt_p95_ms:quantile(all.flatMap(c=>c.rtts),.95),sequenceGaps:all.reduce((n,c)=>n+c.gaps,0),
     server:all.find(c=>c.perf)?.perf??null};
   console.log(JSON.stringify(report));
   if(process.env.PERF_TRACE_OUT)await writeFile(process.env.PERF_TRACE_OUT,JSON.stringify({report,trace:all[0].trace},null,2));
   if(frameCount<all.length*duration*15)throw Error('Realtime stream below half nominal rate');
+  if(process.env.PERF_EXPECT_SIM_HZ){
+    const hz=Number(process.env.PERF_EXPECT_SIM_HZ),m=report.server;
+    if(!m||m.simulation_target_hz!==hz||m.sync_target_hz!==30)throw Error('unexpected target rates');
+    if(Math.abs(m.tick_hz-hz)>hz*.15||Math.abs(m.sync_hz-30)>4)throw Error('actual scheduler rates outside tolerance');
+    if(Math.abs(report.frameHzPerClient-30)>4||report.sequenceGaps!==0)throw Error('network frame rate or sequence continuity regression');
+    const ratio=m.simulation_steps/m.encoded_frames;
+    if(Math.abs(ratio-hz/30)>.3)throw Error('unexpected simulation-to-encode ratio');
+  }
 }finally{for(const c of all){try{c.ws.close();}catch{}}}

@@ -124,7 +124,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
             <div class="perf-metric"><small>游戏渲染</small><b data-perf="fps">—</b><em>真实绘制帧率</em></div>
             <div class="perf-metric"><small>接收帧率</small><b data-perf="frames">—</b><em data-perf="frameHint">实时帧流</em></div>
             <div class="perf-metric"><small>自适应插值</small><b data-perf="delay">—</b><em>本地 / 远端缓冲</em></div>
-            <div class="perf-metric"><small>服务端 Tick</small><b data-perf="tick">—</b><em data-perf="tickHint">正在采样</em></div>
+            <div class="perf-metric"><small>服务端模拟 / 同步</small><b data-perf="tick">—</b><em data-perf="tickHint">正在采样</em></div>
             <div class="perf-metric"><small>共享帧编码 → 投递</small><b data-perf="fanout">—</b><em data-perf="fanoutHint">近 2 秒</em></div>
           </div>
         </section>

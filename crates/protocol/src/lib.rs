@@ -416,11 +416,19 @@ pub enum ServerMsg {
     },
 }
 
+/// Default realtime cadence: two authority steps per network snapshot.
+pub const REALTIME_SIM_HZ: u32 = 60;
+pub const REALTIME_SYNC_HZ: u32 = 30;
+
 /// A bounded recent window of the realtime scheduler, not network RTT.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RealtimePerformance {
     pub window_ms: u32,
     pub tick_hz: f64,
+    #[serde(default)] pub simulation_target_hz: u32,
+    #[serde(default)] pub sync_target_hz: u32,
+    #[serde(default)] pub sync_hz: f64,
+    #[serde(default)] pub simulation_steps: u64,
     pub tick_avg_ms: f64,
     pub tick_p95_ms: f64,
     pub tick_max_ms: f64,

@@ -23,6 +23,7 @@ impl Room {
     /// 队列已满（慢客户端）或已关闭的连接直接被踢下线：丢弃连接句柄并标记离线，
     /// 由客户端自动重连带 token 恢复后拿最新全量快照，避免状态永久落后。
     pub fn broadcast(&mut self, now_ms: u64) {
+        self.realtime_state_dirty=false;
         self.revoke_stale_connections();
         if self.game.phase_label() == "playing" { self.clear_ready(); }
         // 先结算刚结束的一局（加积分 / 写战绩 / 写日志），让随后的快照带上最新积分与日志

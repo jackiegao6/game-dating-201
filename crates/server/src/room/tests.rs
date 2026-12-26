@@ -459,3 +459,30 @@ fn shared_realtime_frame_encodes_once_and_does_not_drop_delta_for_fast_client() 
     assert!(matches!(serde_json::from_str::<ServerMsg>(a.as_str()).unwrap(),ServerMsg::FighterTick{..}));
     assert!(!room.slot("p3").unwrap().online());
 }
+
+#[test]
+fn room_emits_only_scheduled_network_frames_with_contiguous_sequences() {
+    for kind in [GameKind::Tank,GameKind::Fighter] {
+        let mut room=Room::new("SIM".into(),crate::state::new_game(kind,None,false));
+        let (a,_,mut a_rx)=seat("p1",8);let (b,_,mut b_rx)=seat("p2",8);
+        room.players.extend([a,b]);room.host="p1".into();
+        let seats=room.seats();room.game.handle(&seats,&seats[0],&seats[0],GameAction::Start,1000).unwrap();
+        let a=room.advance_realtime(1017,false);assert_eq!(a.simulation_steps,1);
+        assert_eq!(a.encoded_frames,0);assert!(a_rx.try_recv().is_err());
+        let b=room.advance_realtime(1033,true);assert_eq!(b.encoded_frames,1);assert_eq!(b.frame_recipients,2);
+        let c=room.advance_realtime(1050,false);assert_eq!(c.encoded_frames,0);
+        room.advance_realtime(1066,true);
+        for (i,rx) in [&mut a_rx,&mut b_rx].into_iter().enumerate() {
+            for seq in 1..=2 {
+                let OutMsg::Realtime(bytes)=rx.try_recv().unwrap()else{panic!("not a frame")};
+                let m:ServerMsg=serde_json::from_str(bytes.as_str()).unwrap();
+                match m {
+                    ServerMsg::TankTick{tick}=>assert_eq!(tick.seq,seq),
+                    ServerMsg::FighterTick{tick}=>assert_eq!(tick.seq,seq),
+                    _=>panic!("unexpected network frame for receiver {i}"),
+                }
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}

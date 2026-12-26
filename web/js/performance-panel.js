@@ -26,13 +26,14 @@ export function createPerformancePanel(conn,game){
     write('frameHint',local?.running?'抖动 '+fmt(local.jitterMs,' ms')+' · 等待 '+fmt(local.holdPct,'%'):'实时帧流');
     const delay=local?.delayMs,from=local?.localDelayMs;
     write('delay',local?.running&&delay!=null?(from!=null&&Math.round(from)!==Math.round(delay)?Math.round(from)+'–'+Math.round(delay)+' ms':fmt(delay,' ms')):'—');
-    write('tick',server?fmt(server.tick_hz,' Hz'):'—');
+    write('tick',server?((server.sync_hz??0)>0?fmt(server.tick_hz)+' / '+fmt(server.sync_hz,' Hz'):fmt(server.tick_hz,' Hz')):'—');
     write('tickHint',server?'耗时 '+fmt(server.tick_p95_ms,' ms')+' P95 · 均值 '+fmt(server.tick_avg_ms,' ms'):(net?'当前服务端未提供':'正在采样'));
     write('fanout',server?server.encoded_frames+' → '+server.frame_recipients:'—');
     write('fanoutHint',server?'近 '+(server.window_ms/1000).toFixed(1)+' 秒 · '+server.active_rooms+' 房间':'编码 → 投递');
     panel.dataset.rtt=typeof rtt==='number'?String(rtt):'';
     panel.dataset.fps=local?.fps==null?'':String(local.fps);
     panel.dataset.tick=server?String(server.tick_hz):'';
+    panel.dataset.sync=server?.sync_hz?String(server.sync_hz):'';
     panel.dataset.delay=delay==null?'':String(delay);
     panel.dataset.overruns=server?String(server.over_budget_ticks):'';
   }

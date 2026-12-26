@@ -251,14 +251,14 @@ impl Fighter {
     }
 }
 pub struct FighterGame {
-    phase:FighterPhase, fighters:Vec<Fighter>, deadline:u64, last_tick:u64, seq:u32,
+    phase:FighterPhase, fighters:Vec<Fighter>, deadline:u64, last_tick:u64, seq:u32, pending_hits:Vec<FighterHit>,
     secs:u32, winner:Option<PlayerId>, result:Option<String>, pending:Option<MatchOutcome>,
     selections:std::collections::HashMap<PlayerId,FighterStyle>,
     mode:FighterMode,round_mode:FighterMode,team_pattern:u8,winning_team:Option<FighterTeam>,
     arena:FighterArena,round_arena:FighterArena,round_started:u64,
 }
 impl FighterGame {
-    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,secs:FIGHTER_DEFAULT_SECS,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None,arena:FighterArena::Dojo,round_arena:FighterArena::Dojo,round_started:0}}
+    pub fn new()->Self {Self{phase:FighterPhase::Lobby,fighters:vec![],deadline:0,last_tick:0,seq:0,pending_hits:vec![],secs:FIGHTER_DEFAULT_SECS,winner:None,result:None,pending:None,selections:Default::default(),mode:FighterMode::Solo,round_mode:FighterMode::Solo,team_pattern:0,winning_team:None,arena:FighterArena::Dojo,round_arena:FighterArena::Dojo,round_started:0}}
     fn style_for(&self, player:&PlayerId, index:usize)->FighterStyle{
         self.selections.get(player).copied().unwrap_or(FighterStyle::ALL[index%4])
     }
@@ -310,7 +310,9 @@ impl FighterGame {
         });
         true
     }
-    fn step(&mut self, now:u64)->RealtimeStep {
+    #[cfg(test)]
+    fn step(&mut self, now:u64)->RealtimeStep { self.simulate_step(now,true) }
+    fn simulate_step(&mut self, now:u64, publish:bool)->RealtimeStep {
         let mut out=RealtimeStep::default();
         if self.phase!=FighterPhase::Playing{return out;}
         let dt=now.saturating_sub(self.last_tick).min(100) as f32/1000.;
@@ -396,9 +398,16 @@ impl FighterGame {
             }
         }
         out.state_changed|=self.conclude(now,&mut out.logs);
-        self.seq=self.seq.wrapping_add(1);
-        out.frame=Some(RealtimeFrame::Fighter(FighterTick{seq:self.seq,now_ms:now,wind,fighters:self.entities(),hits}));
+        self.pending_hits.extend(hits);
+        if publish || self.phase!=FighterPhase::Playing {
+            out.frame=Some(self.publish_frame(now,wind));
+        }
         out
+    }
+    fn publish_frame(&mut self,now:u64,wind:i8)->RealtimeFrame{
+        self.seq=self.seq.wrapping_add(1);
+        RealtimeFrame::Fighter(FighterTick{seq:self.seq,now_ms:now,wind,
+            fighters:self.entities(),hits:std::mem::take(&mut self.pending_hits)})
     }
     fn fighter_input(&mut self,actor:&PlayerId,input:FighterInput,now:u64)->bool{
         if self.phase!=FighterPhase::Playing{return false;}
@@ -429,7 +438,7 @@ impl Game for FighterGame {
                     };
                     Fighter::new(p.clone(),x,if x<500.{1}else{-1},self.style_for(p,i),team)
                 }).collect();
-                self.round_mode=self.mode;self.round_arena=self.arena;self.round_started=now;self.phase=FighterPhase::Playing;self.deadline=now+self.secs as u64*1000;self.last_tick=now;self.seq=0;
+                self.round_mode=self.mode;self.round_arena=self.arena;self.round_started=now;self.phase=FighterPhase::Playing;self.deadline=now+self.secs as u64*1000;self.last_tick=now;self.seq=0;self.pending_hits.clear();
                 self.winner=None;self.winning_team=None;self.result=None;self.pending=None;
                 Ok(vec![if self.mode==FighterMode::Teams{"2v2 开战！队友免伤，整队击倒或剩余生命值最高的队伍获胜".into()}
                     else{"纸上擂台开战！最后存活或限时生命值最高者获胜".into()}])
@@ -451,7 +460,12 @@ impl Game for FighterGame {
         }
     }
     fn needs_realtime(&self)->bool{self.phase==FighterPhase::Playing}
-    fn tick_realtime(&mut self,_:&[PlayerId],now:u64)->RealtimeStep{self.step(now)}
+    fn simulate_realtime(&mut self,_:&[PlayerId],now:u64,publish:bool)->RealtimeStep{self.simulate_step(now,publish)}
+    fn flush_realtime(&mut self)->Option<RealtimeFrame>{
+        if self.pending_hits.is_empty(){return None;}
+        let now=self.last_tick;
+        Some(self.publish_frame(now,wind_for(self.round_arena,now.saturating_sub(self.round_started))))
+    }
     fn realtime_input(&mut self, actor: &PlayerId, input: RealtimeInput, now: u64) -> bool {
         match input {
             RealtimeInput::Fighter(input) => self.fighter_input(actor, input, now),
@@ -663,6 +677,38 @@ mod tests{
         let mut airborne=Fighter::new("p".into(),500.,1,FighterStyle::Vermilion,None);
         airborne.e.y=60.;airborne.advance(1033,0.033,FighterArena::Rooftop,1);
         assert!(airborne.e.x>500.);
+    }
+
+
+    #[test]
+    fn split_fighter_steps_merge_hits_in_order_without_sequence_gaps() {
+        let(mut g,s)=started(4);
+        for (i,x) in [200.,260.,700.,760.].into_iter().enumerate(){g.fighters[i].e.x=x;}
+        g.fighters[0].e.style=FighterStyle::Vermilion;g.fighters[2].e.style=FighterStyle::Vermilion;
+        g.fighters[0].e.facing=1;g.fighters[2].e.facing=1;
+        let punch=moves(FighterStyle::Vermilion).punch;
+        g.fighters[0].begin_attack(punch,1000);g.fighters[2].begin_attack(punch,1017);
+        let at=g.fighters[0].attack.unwrap().at;
+        assert!(g.simulate_realtime(&s,at,false).frame.is_none());
+        assert!(g.fighters[1].e.hp<FIGHTER_HP);assert_eq!(g.seq,0);
+        let next=g.simulate_realtime(&s,at+17,true).into_fighter_tick().unwrap();
+        assert_eq!(next.seq,1);assert_eq!(next.hits.len(),2);
+        assert_eq!(next.hits[0].target,s[1]);assert_eq!(next.hits[1].target,s[3]);
+        assert_eq!(g.simulate_realtime(&s,at+34,true).into_fighter_tick().unwrap().hits.len(),0);
+        assert!(g.flush_realtime().is_none());
+    }
+
+    #[test]
+    fn fighter_final_hit_on_unsent_step_is_published_before_one_time_settlement() {
+        let(mut g,s)=started(2);g.fighters[0].e.x=450.;g.fighters[1].e.x=510.;
+        g.fighters[1].e.hp=1;
+        g.fighters[0].begin_attack(moves(FighterStyle::Vermilion).punch,1000);
+        let at=g.fighters[0].attack.unwrap().at;
+        let step=g.simulate_realtime(&s,at,false);
+        assert!(step.state_changed);assert_eq!(g.phase,FighterPhase::Finished);
+        let tick=step.into_fighter_tick().unwrap();
+        assert_eq!(tick.seq,1);assert_eq!(tick.hits.len(),1);assert_eq!(tick.fighters[1].hp,0);
+        assert_eq!(g.take_outcome().unwrap().winner,Some(s[0].clone()));assert!(g.take_outcome().is_none());
     }
 
 }

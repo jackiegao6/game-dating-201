@@ -167,6 +167,8 @@ pub struct TankGame {
     bullets: Vec<Bullet>,
     next_bullet_id: u32,
     seq: u32,
+    pending_broken: Vec<u16>,
+    pending_blasts: Vec<[f32; 2]>,
     last_tick_ms: u64,
     deadline_ms: u64,
     winner: Option<PlayerId>,
@@ -192,6 +194,8 @@ impl TankGame {
             bullets: Vec::new(),
             next_bullet_id: 1,
             seq: 0,
+            pending_broken: Vec::new(),
+            pending_blasts: Vec::new(),
             last_tick_ms: 0,
             deadline_ms: 0,
             winner: None,
@@ -303,6 +307,8 @@ impl TankGame {
         self.bullets.clear();
         self.next_bullet_id = 1;
         self.seq = 0;
+        self.pending_broken.clear();
+        self.pending_blasts.clear();
         self.tanks.clear();
         for (i, p) in seats.iter().take(TANK_MAX_PLAYERS).enumerate() {
             let (x, y) = SPAWNS[i];
@@ -636,7 +642,7 @@ impl TankGame {
         }
     }
 
-    fn step_realtime(&mut self, now_ms: u64) -> RealtimeStep {
+    fn step_realtime(&mut self, now_ms: u64, publish: bool) -> RealtimeStep {
         let mut out = RealtimeStep::default();
         if self.phase != TankPhase::Playing {
             return out;
@@ -676,17 +682,26 @@ impl TankGame {
         if self.evaluate_end(now_ms, &mut out.logs) {
             out.state_changed = true;
         }
-        // 6) 组装本帧
+        // Delta events are ordered and retained across the unsent half-step.
+        self.pending_broken.extend(broken);
+        self.pending_blasts.extend(blasts);
+        if publish || self.phase != TankPhase::Playing {
+            out.frame = Some(self.publish_frame(now_ms));
+        }
+        out
+    }
+
+    fn publish_frame(&mut self, now_ms: u64) -> RealtimeFrame {
+        // seq is the NETWORK sequence, not the simulation-step count.
         self.seq = self.seq.wrapping_add(1);
-        out.frame = Some(RealtimeFrame::Tank(TankTick {
+        RealtimeFrame::Tank(TankTick {
             seq: self.seq,
             now_ms,
             tanks: self.tank_entities(now_ms),
             bullets: self.bullet_entities(),
-            broken,
-            blasts,
-        }));
-        out
+            broken: std::mem::take(&mut self.pending_broken),
+            blasts: std::mem::take(&mut self.pending_blasts),
+        })
     }
 
     fn tank_entities(&self, now_ms: u64) -> Vec<TankEntity> {
@@ -778,8 +793,13 @@ impl Game for TankGame {
         self.phase == TankPhase::Playing
     }
 
-    fn tick_realtime(&mut self, _seats: &[PlayerId], now_ms: u64) -> RealtimeStep {
-        self.step_realtime(now_ms)
+    fn simulate_realtime(&mut self, _seats: &[PlayerId], now_ms: u64, publish: bool) -> RealtimeStep {
+        self.step_realtime(now_ms, publish)
+    }
+
+    fn flush_realtime(&mut self) -> Option<RealtimeFrame> {
+        if self.pending_broken.is_empty() && self.pending_blasts.is_empty() { return None; }
+        Some(self.publish_frame(self.last_tick_ms))
     }
 
     fn realtime_input(&mut self, actor: &PlayerId, input: RealtimeInput, _now_ms: u64) -> bool {
@@ -1451,4 +1471,44 @@ mod tests {
         assert_eq!(g4.phase(), TankPhase::Finished);
         assert!(g4.winner.is_none(), "击毁数并列平局");
     }
+
+    #[test]
+    fn split_simulation_keeps_ordered_bricks_and_blasts_until_publish() {
+        let (mut g,seats)=duel(5);
+        let first=7*20+7;
+        let second=6*20+7;
+        g.map[first]=CELL_BRICK;g.map[second]=CELL_BRICK;
+        g.bullets.push(Bullet{id:1,owner:seats[0].clone(),x:6.85,y:7.5,dir:TANK_DIR_RIGHT,born_ms:T0});
+        let a=g.simulate_realtime(&seats,T0+16,false);
+        assert!(a.frame.is_none());
+        assert_eq!(g.map[first],CELL_EMPTY);
+        assert_eq!(g.seq,0,"the simulation pulse does not consume a network sequence");
+        g.bullets.push(Bullet{id:2,owner:seats[0].clone(),x:6.85,y:6.5,dir:TANK_DIR_RIGHT,born_ms:T0});
+        let b=g.simulate_realtime(&seats,T0+33,true).into_tank_tick().unwrap();
+        assert_eq!(b.seq,1);assert_eq!(b.broken,vec![first as u16,second as u16]);assert_eq!(b.blasts.len(),2);
+        assert_eq!(g.map[second],CELL_EMPTY);
+        let c=g.simulate_realtime(&seats,T0+50,true).into_tank_tick().unwrap();
+        assert_eq!(c.seq,2);assert!(c.broken.is_empty()&&c.blasts.is_empty(),"delivered deltas are never replayed");
+
+        let third=5*20+7;
+        g.map[third]=CELL_BRICK;
+        g.bullets.push(Bullet{id:3,owner:seats[0].clone(),x:6.85,y:5.5,dir:TANK_DIR_RIGHT,born_ms:T0});
+        assert!(g.simulate_realtime(&seats,T0+67,false).frame.is_none());
+        let Some(RealtimeFrame::Tank(last))=g.flush_realtime()else{panic!("pending event was lost")};
+        assert_eq!(last.seq,3);assert_eq!(last.now_ms,T0+67);assert_eq!(last.broken,vec![third as u16]);
+        assert!(g.flush_realtime().is_none());
+    }
+
+    #[test]
+    fn terminal_tank_half_step_publishes_and_settles_once() {
+        let (mut g,seats)=duel(5);
+        g.tanks[1].lives=1;
+        g.bullets.push(Bullet{id:1,owner:seats[0].clone(),x:7.55,y:7.5,dir:TANK_DIR_RIGHT,born_ms:T0});
+        let step=g.simulate_realtime(&seats,T0+17,false);
+        assert!(step.state_changed);assert_eq!(g.phase,TankPhase::Finished);
+        let last=step.into_tank_tick().unwrap();assert_eq!(last.seq,1);assert_eq!(last.blasts.len(),1);
+        assert_eq!(g.take_outcome().unwrap().winner,Some(seats[0].clone()));assert!(g.take_outcome().is_none());
+        assert!(g.flush_realtime().is_none());
+    }
+
 }

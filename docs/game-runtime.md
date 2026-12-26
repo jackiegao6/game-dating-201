@@ -16,7 +16,7 @@
 ## 新增一个游戏
 
 1. 在 Rust protocol 中增加 GameKind、动作、视图及必要常量，在 catalog.rs 登记元数据与规则描述（新游戏的 min_runtime_version 应大于零，防止旧服务端无法识别其消息）；实时游戏额外提供输入和帧 DTO。
-2. 在 engine 中实现 Game，登记 create_game。实时游戏实现统一 realtime_input、tick_realtime，扩展类型化 RealtimeInput/RealtimeFrame，而不是新增房间循环。
+2. 在 engine 中实现 Game，登记 create_game。实时游戏实现统一 realtime_input、simulate_realtime(seats, now, publish)；每次模拟更新权威状态，但仅 publish 为真或终局时构造网络帧。跨半步的事件由引擎保存，并用 flush_realtime 在外部离场/换游戏前排空。扩展类型化 RealtimeInput/RealtimeFrame，而不是新增房间循环。
 3. 在 WS 边界映射新输入及 frame 到 JSON；保留不同游戏的可辨识 wire 类型，并重新生成前端协议。
 4. 新建游戏前端模块，从 game-registry 注册。实现 update、destroy，按需处理 onMessage 和 connectionChanged；开始按钮加 data-game-start，再来一局按钮按现有规则标记。
 5. 实时游戏复用 FrameBuffer 和 createRealtimeRuntime，自行实现渲染、实体插值与按键映射；大厅卡片、筛选、派对资格和标准设置字段自动消费目录，独特画风和结算仍按游戏语义实现。

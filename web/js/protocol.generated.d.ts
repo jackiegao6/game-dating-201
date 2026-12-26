@@ -35,6 +35,8 @@ export declare const MAX_CHAT_LEN: 120;
 export declare const MAX_GUESS_LEN: 40;
 export declare const MAX_NAME_LEN: 16;
 export declare const PARTY_BREAK_MS: 10000;
+export declare const REALTIME_SIM_HZ: 60;
+export declare const REALTIME_SYNC_HZ: 30;
 export declare const ROOM_CODE_ALPHABET: "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export declare const ROOM_CODE_LEN: 6;
 export declare const TANK_COLS: 20;
@@ -249,7 +251,7 @@ export type PlayerView = { "id": PlayerId; "name": string; "online": boolean; "i
 
 export type ReadinessView = { "enforced": boolean; "open": boolean; "ready_count": number; "required": number; "minimum": number; "all_ready": boolean; };
 
-export type RealtimePerformance = { "window_ms": number; "tick_hz": number; "tick_avg_ms": number; "tick_p95_ms": number; "tick_max_ms": number; "lock_wait_avg_ms": number; "over_budget_ticks": number; "rooms_scanned": number; "active_rooms": number; "encoded_frames": number; "frame_recipients": number; "encode_avg_ms": number; "slow_disconnects": number; };
+export type RealtimePerformance = { "window_ms": number; "tick_hz": number; "simulation_target_hz"?: number; "sync_target_hz"?: number; "sync_hz"?: number; "simulation_steps"?: number; "tick_avg_ms": number; "tick_p95_ms": number; "tick_max_ms": number; "lock_wait_avg_ms": number; "over_budget_ticks": number; "rooms_scanned": number; "active_rooms": number; "encoded_frames": number; "frame_recipients": number; "encode_avg_ms": number; "slow_disconnects": number; };
 
 export type ReplayName = { "player": PlayerId; "name": string; };
 

@@ -15,6 +15,8 @@ use crate::store::Store;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub port: u16,
+    /// Diagnostic A/B switch: default 60Hz, optional 30Hz baseline.
+    pub simulation_hz: u32,
     pub web_dir: PathBuf,
     /// 断线后保留座位的时长（秒）
     pub offline_keep_secs: u64,
@@ -37,7 +39,9 @@ impl Config {
             .and_then(|v| v.parse().ok())
             .unwrap_or(1800);
         let data_dir = std::env::var("DATA_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("data"));
-        Self { port, web_dir, offline_keep_secs, room_idle_secs, data_dir }
+        let simulation_hz=std::env::var("SIM_HZ").ok().and_then(|v|v.parse().ok())
+            .filter(|n|matches!(n,30|60)).unwrap_or(protocol::REALTIME_SIM_HZ);
+        Self { port, simulation_hz, web_dir, offline_keep_secs, room_idle_secs, data_dir }
     }
 }
 
@@ -55,12 +59,13 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: Config) -> Result<Self, String> {
         let store = Store::open(&config.data_dir)?;
+        let simulation_hz=config.simulation_hz;
         Ok(Self {
             rooms: Arc::new(Mutex::new(HashMap::new())),
             config: Arc::new(config),
             store: Arc::new(store),
             auth_permits: Arc::new(tokio::sync::Semaphore::new(1)),
-            performance: Arc::new(crate::performance::RealtimeMonitor::default()),
+            performance: Arc::new(crate::performance::RealtimeMonitor::new(simulation_hz)),
         })
     }
 
@@ -123,6 +128,7 @@ pub(crate) fn new_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bo
 pub fn remove_player(room: &mut Room, pid: &str, now: u64) {
     let Some(pos) = room.players.iter().position(|p| p.id == pid) else { return };
     let slot = room.players.remove(pos);
+    room.flush_realtime_events();
     room.cancel_party_for_departure(&slot.name,now);
     // 记下离开者信息：若离开让本局立即结束，结算时还需要它的昵称与用户 id（算积分/写战绩）
     room.note_removed(&slot.id, &slot.name, &slot.user_id);
