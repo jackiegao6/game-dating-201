@@ -50,7 +50,8 @@ async fn main() {
         .route("/api/capabilities", get(|| async {
             axum::Json(serde_json::json!({
                 "games": protocol::GameKind::ALL,
-                "fighter_rules": 4
+                "fighter_rules": 4,
+                "party": true
             }))
         }))
         .fallback_service(static_files)
@@ -87,11 +88,8 @@ async fn tick_loop(state: AppState) {
         interval.tick().await;
         let now = now_ms();
         for (_, arc) in state.room_list().await {
-            let needs = { arc.lock().await.game.needs_tick() };
-            if !needs {
-                continue;
-            }
             let mut r = arc.lock().await;
+            if r.advance_party(now){r.broadcast(now);continue;}
             if !r.game.needs_tick() {
                 continue;
             }

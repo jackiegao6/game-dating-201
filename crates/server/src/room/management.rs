@@ -51,6 +51,7 @@ impl Room {
     }
 
     pub fn set_ready_gate(&mut self, actor: &str, wait_ready: bool, now: u64) -> Result<(), GameError> {
+        if self.party_active(){return Err(GameError::new("party_ready","派对赛每站必须全员准备"));}
         self.require_idle_host(actor)?;
         if self.wait_ready == wait_ready { return Ok(()); }
         self.wait_ready = wait_ready;
@@ -92,7 +93,7 @@ impl Room {
     }
 
     pub(super) fn switch_options(&self, actor: &str) -> Vec<SwitchGameOption> {
-        if !self.can_manage_room(actor) {
+        if self.party_active() || !self.can_manage_room(actor) {
             return Vec::new();
         }
         GameKind::ALL.iter().copied().filter(|g| *g != self.kind()).map(|game_kind| SwitchGameOption {
@@ -104,6 +105,7 @@ impl Room {
 
     /// 仅替换游戏状态机；保留房间码、密码、房主、座位、连接凭证、聊天及积分。
     pub fn switch_game(&mut self, actor: &str, from: GameKind, replacement: Box<dyn Game>, now: u64) -> Result<(), GameError> {
+        if self.party_active(){return Err(GameError::new("party_locked","派对赛进行中，请按路线进入下一站"));}
         if actor != self.host {
             return Err(GameError::new("not_host", "只有房主可以切换游戏"));
         }
@@ -121,23 +123,26 @@ impl Room {
         if self.players.len() > next.max_players() {
             return Err(GameError::new("switch_capacity", format!("{} 最多 {} 人，当前有 {} 个座位", next.title(), next.max_players(), self.players.len())));
         }
-        // 旧局若有待结算结果，先按旧游戏落账，不能丢弃或记到新游戏。
+        self.replace_game(replacement,format!("房主将游戏从 {} 切换为 {}，准备状态已重置",old.title(),next.title()),now);
+        Ok(())
+    }
+
+    // Caller has checked the transition policy. This shared path keeps room
+    // codes, seats, points, chat and per-client draw synchronization.
+    pub(super) fn replace_game(&mut self, replacement:Box<dyn Game>,message:String,now:u64){
         self.settle_if_needed(now);
-        self.game = replacement;
+        self.game=replacement;
         self.recent_removed.clear();
         self.replay_names.clear();
         self.clear_ready();
         for p in &mut self.players {
-            if let Some(conn) = &mut p.conn {
-                conn.synced_strokes_rev = None;
-            }
+            if let Some(conn)=&mut p.conn{conn.synced_strokes_rev=None;}
         }
-        self.push_log(format!("房主将游戏从 {} 切换为 {}，准备状态已重置", old.title(), next.title()), now);
-        let seats = self.seats();
-        let logs = self.game.on_seats_changed(&seats, now);
-        self.push_logs(logs, now);
-        self.last_active = Instant::now();
-        Ok(())
+        self.push_log(message,now);
+        let seats=self.seats();
+        let logs=self.game.on_seats_changed(&seats,now);
+        self.push_logs(logs,now);
+        self.last_active=Instant::now();
     }
 
     pub(super) fn ready_seat_count(&self) -> usize {
@@ -145,6 +150,7 @@ impl Room {
     }
 
     pub(super) fn ready_open(&self) -> bool {
+        if self.party_between(){return false;}
         match self.game.phase_label() {
             "waiting" => true,
             "ended" => self.kind() != GameKind::Gomoku,

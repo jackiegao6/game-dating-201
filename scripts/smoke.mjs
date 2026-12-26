@@ -207,6 +207,75 @@ async function testFighter(){
   }finally{clients.forEach(c=>c.close());}
 }
 
+async function testPartySeries(){
+  console.log('\n== Friend party multi-game series ==');
+  const host=new Client('PartyHost'),guest=new Client('PartyGuest'),outsider=new Client('PartyOut'),suffix=Date.now().toString(36).slice(-5);
+  let resumed=null;
+  try{
+    await Promise.all([host.opened,guest.opened,outsider.opened]);
+    const hostName='TourA'+suffix,guestName='TourB'+suffix;
+    await host.create('fighter',hostName);
+    await host.waitState(s=>s.party_supported,'party support');await guest.join(host.room,guestName);
+    await host.waitState(s=>s.players.length===2,'two seats');
+    ok(host.state().party_plan.join(',')==='gomoku,tank,fighter','two-player route excludes incompatible games');
+    guest.send({type:'start_party',games:['gomoku','fighter']});
+    await guest.waitFor(m=>m.type==='error'&&m.code==='not_host','guest cannot start');
+    host.send({type:'start_party',games:['undercover','fighter']});
+    await host.waitFor(m=>m.type==='error'&&m.code==='party_route','invalid route rejected');
+    host.send({type:'start_party',games:['gomoku','fighter']});
+    await host.waitState(s=>s.party?.phase==='active'&&s.game_kind==='gomoku','party starts first game');
+    ok(host.state().readiness.enforced&&host.state().switch_games.length===0,'party locks manual game switch and requires readiness');
+    outsider.send({type:'join',room:host.room,name:'Other'+suffix});
+    await outsider.waitFor(m=>m.type==='error'&&m.code==='party_locked','no new seats');
+    ok(true,'outsider cannot join active series');
+    host.send({type:'set_ready_gate',wait_ready:false});
+    await host.waitFor(m=>m.type==='error'&&m.code==='party_ready','readiness locked');
+    host.send({type:'ready',ready:true});guest.send({type:'ready',ready:true});
+    await host.waitState(s=>s.game.phase==='playing','first round started');
+    guest.action({type:'resign'});
+    await host.waitState(s=>s.party?.phase==='between','first station scored');
+    const after=host.state();
+    ok(after.party.rounds.length===1&&after.party.scores.map(x=>x.total).join(',')==='3,1','round award recorded once as 3/1 party points');
+    ok(after.players.find(p=>p.id===host.playerId).points===30,'normal account points only');
+    host.action({type:'rematch'});
+    await host.waitFor(m=>m.type==='error'&&m.code==='party_between','old rematch blocked');
+    guest.close();await guest.closed;
+    await host.waitState(s=>s.players.some(p=>p.id===guest.playerId&&!p.online),'disconnected');
+    resumed=new Client('PartyResumed');await resumed.opened;
+    const w=await resumed.join(host.room,guestName,guest.token);
+    ok(w.resumed&&w.player_id===guest.playerId,'reconnect preserves party seat');
+    await resumed.waitState(s=>s.party?.phase==='between'||s.party?.station===1,'resumed party snapshot');
+    await host.waitState(s=>s.party?.station===1&&s.game_kind==='fighter','automatic next station',16000);
+    ok(host.state().room===host.room&&host.state().party.rounds.length===1&&host.state().readiness.ready_count===0,'10-second auto transition retains room and resets readiness');
+    host.action({type:'set_fighter_rules',secs:30});
+    await host.waitState(s=>s.game.secs===30,'short test match');
+    host.send({type:'ready',ready:true});resumed.send({type:'ready',ready:true});
+    await host.waitState(s=>s.readiness.all_ready,'second ready');
+    host.action({type:'start'});
+    await host.waitState(s=>s.game.phase==='playing','second started');
+    const latest=()=>host.msgs.filter(m=>m.type==='fighter_tick').at(-1)?.tick;
+    await until(()=>latest()?.fighters.length===2,'second frames');
+    const gap=()=>Math.abs(latest().fighters.find(f=>f.player===host.playerId).x-latest().fighters.find(f=>f.player===guest.playerId).x);
+    host.send({type:'fighter_input',input:{right:true}});
+    const keep=setInterval(()=>host.send({type:'fighter_input',input:{right:true}}),180);
+    try{await until(()=>gap()<62,'approach opponent',4000);}finally{clearInterval(keep);host.send({type:'fighter_input',input:{}});}
+    host.send({type:'fighter_input',input:{punch:true}});host.send({type:'fighter_input',input:{}});
+    await until(()=>latest().fighters.find(f=>f.player===guest.playerId).hp<100,'second hit');
+    await host.waitState(s=>s.party?.phase==='finished','series champion',40000);
+    const final=host.state();
+    ok(final.party.rounds.length===2&&final.party.scores.map(x=>x.total).join(',')==='6,2'&&final.party.champions[0]===host.playerId,'final champion and accumulated score');
+    ok(final.players.find(p=>p.id===host.playerId).points===60&&final.players.find(p=>p.id===guest.playerId).points===20&&!final.readiness.enforced,'exactly two account awards and original readiness restored');
+    host.send({type:'list_matches'});
+    const m=await host.waitFor(m=>m.type==='match_list'&&m.matches.filter(r=>r.room===host.room).length===2,'exact two ordinary records');
+    ok(m.matches.filter(r=>r.room===host.room).length===2,'only normal match history stored, no double awards');
+    host.send({type:'start_party',games:['fighter','gomoku']});
+    await host.waitState(s=>s.party?.phase==='active'&&s.party?.rounds.length===0,'new party can reset');
+    resumed.send({type:'leave'});
+    await host.waitState(s=>s.party?.phase==='cancelled','departure cancels series');
+    ok(!host.state().readiness.enforced,'departure restores previous room rules');
+  }finally{host.close();guest.close();outsider.close();resumed?.close();}
+}
+
 async function testFighterArenas(){
   console.log('\n== Fighter arena mechanics and movement ==');
   const host=new Client('ArenaH'),guest=new Client('ArenaG'),suffix=Date.now().toString(36).slice(-5);
@@ -2068,6 +2137,7 @@ try {
     console.log('Validated '+checkedServerMessages+' real ServerMsg frames against Rust contract');
     console.log('Room core checks passed: '+passed);process.exit(0);
   }
+  if(process.env.PARTY_ONLY==='1'){await testPartySeries();console.log('Party WS checks passed: '+passed);process.exit(0);}
   if(process.env.FIGHTER_ARENA_ONLY==='1'){await testFighterArenas();console.log('Fighter arena WS checks passed: '+passed);process.exit(0);}
   if(process.env.FIGHTER_TEAM_ONLY==='1'){await testFighterTeams();console.log('Fighter teams WS checks passed: '+passed);process.exit(0);}
   if(process.env.FIGHTER_ONLY==='1'){await testFighter();console.log('Fighter WS checks passed: '+passed);process.exit(0);}
@@ -2121,6 +2191,7 @@ try {
   await testFighter();
   await testFighterTeams();
   await testFighterArenas();
+  await testPartySeries();
   await testErrors();
   console.log("Validated "+checkedServerMessages+" real ServerMsg frames against Rust contract");
   console.log(`\n全部通过（${passed} 项断言）`);

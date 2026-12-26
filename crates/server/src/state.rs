@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use engine::rng::Rng64;
-use protocol::ROOM_CODE_ALPHABET;
+use engine::{rng::Rng64, draw_guess::DrawGuess, gomoku::Gomoku, tank::TankGame, fighter::FighterGame, undercover::Undercover, Game};
+use protocol::{GameKind, TimeControl, ROOM_CODE_ALPHABET};
 use tokio::sync::Mutex;
 
 use crate::room::Room;
@@ -113,10 +113,28 @@ pub fn next_conn_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+pub(crate) fn new_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bool) -> Box<dyn Game> {
+    match kind {
+        GameKind::Gomoku => {
+            let mut g = Gomoku::new();
+            g.set_auto_start(!wait_ready);
+            if let Some(t) = time {
+                g.configure(t.total_secs, t.move_secs);
+            }
+            Box::new(g)
+        }
+        GameKind::DrawGuess => Box::new(DrawGuess::new(random_u64())),
+        GameKind::Tank => Box::new(TankGame::new(random_u64())),
+        GameKind::Undercover => Box::new(Undercover::new(random_u64())),
+        GameKind::Fighter => Box::new(FighterGame::new()),
+    }
+}
+
 /// 房间内玩家被移除（主动离开或离线超时）后的统一处理。
 pub fn remove_player(room: &mut Room, pid: &str, now: u64) {
     let Some(pos) = room.players.iter().position(|p| p.id == pid) else { return };
     let slot = room.players.remove(pos);
+    room.cancel_party_for_departure(&slot.name,now);
     // 记下离开者信息：若离开让本局立即结束，结算时还需要它的昵称与用户 id（算积分/写战绩）
     room.note_removed(&slot.id, &slot.name, &slot.user_id);
     let seats = room.seats();

@@ -4,10 +4,9 @@ use std::time::Instant;
 use protocol::{sanitize_name, GameKind, PlayerId, ServerMsg, TimeControl};
 use crate::auth::AuthError;
 use crate::room::{Conn, Outbox, PlayerSlot, Room};
-use crate::state::{gen_room_code, gen_token, now_ms, remove_player, AppState};
+use crate::state::{gen_room_code, gen_token, now_ms, remove_player, new_game, AppState};
 use crate::store::UserRow;
 use super::account::{auth_err, resolve_user};
-use super::gameplay::new_game;
 use super::{err, RequestCtx, Session};
 
 pub(super) async fn create_room(req: RequestCtx<'_>, game: GameKind, name: String, time: Option<TimeControl>, password: Option<String>, user_token: Option<String>, wait_ready: bool) {
@@ -98,7 +97,7 @@ pub(super) async fn quick_join(req: RequestCtx<'_>, name: String, game: Option<G
     let mut candidates: Vec<(u8, usize, String)> = Vec::new();
     for (code, arc) in state.room_list().await {
         let r = arc.lock().await;
-        if r.password.is_some() || r.players.is_empty() || !r.has_online() {
+        if r.party_active() || r.password.is_some() || r.players.is_empty() || !r.has_online() {
             continue;
         }
         if game.is_some_and(|g| g != r.game.kind()) {
@@ -288,6 +287,8 @@ pub(super) async fn join_room(
         resume_slot(&mut r, idx, user,state, conn_id, out, &code, session, now);
         return;
     }
+
+    if r.party_active(){out.send(err("party_locked","派对赛进行中，仅原参赛者可重连"));return;}
 
     // 4) 新玩家：带锁房间必须给出正确密码
     if let Some(expected) = r.password.clone() {

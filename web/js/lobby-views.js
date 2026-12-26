@@ -108,7 +108,7 @@ export function roomsListHtml(rooms, pending, filter) {
     const online = Number(r.online_players ?? count);
     const active = r.phase === 'playing';
     const spectate = active || (r.game_kind === 'gomoku' && count >= 2);
-    const seatText = spaces === 0 ? '已满' : spectate ? '剩 ' + spaces + ' 座位 · 可观战或候补'
+    const seatText = r.party_active?'派对赛进行中 · 原玩家可重连':spaces === 0 ? '已满' : spectate ? '剩 ' + spaces + ' 座位 · 可观战或候补'
       : r.game_kind === 'gomoku' ? '剩 ' + Math.max(0, 2-count) + ' 对弈位'
         : '剩 ' + spaces + ' 参战位';
     const ready = r.readiness?.open && r.readiness?.enforced
@@ -119,8 +119,8 @@ export function roomsListHtml(rooms, pending, filter) {
     return '<div class="room-row" data-room="' + esc(r.room) + '" data-game-kind="' + esc(r.game_kind) + '">' +
       '<div class="rr-main"><strong>' + esc(gameTitle(r.game_kind)) + '</strong><span class="mono">' + esc(r.room) + '</span>' +
       '<span class="muted rr-meta">房主 ' + esc(r.host || '—') + ' · ' + count + '/' + max + ' 人 · ' + online + ' 在线 · ' + phaseLabel(r.phase) + '</span>' +
-      '<span class="room-seat-badge ' + (spaces ? 'available' : 'full') + '">' + esc(seatText) + '</span>' + ready +
+      '<span class="room-seat-badge ' + (spaces&&!r.party_active ? 'available' : 'full') + '">' + esc(seatText) + '</span>' + ready +
       (r.locked ? '<span class="lock-tag">需密码</span>' : '') + '</div>' +
-      '<div class="rr-actions">' + pwInput + '<button class="btn small" type="button" data-join-room="' + esc(r.room) + '">' + (spaces ? '加入' : '进入/重连') + '</button></div></div>';
+      '<div class="rr-actions">' + pwInput + '<button class="btn small" type="button" data-join-room="' + esc(r.room) + '">' + (spaces&&!r.party_active ? '加入' : '进入/重连') + '</button></div></div>';
   }).join('');
 }

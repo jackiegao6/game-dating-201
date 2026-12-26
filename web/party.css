@@ -1,0 +1,33 @@
+
+/* A compact itinerary ticket in the same warm hand-inked tabletop style. */
+.party-sheet[hidden],#party-settings[hidden]{display:none}
+.party-sheet{border:1.5px solid #8d8d6d;background:#fff5dc;border-radius:12px 9px 13px 8px;padding:11px 14px;box-shadow:2px 2px #48513a33;display:grid;gap:9px;margin-bottom:12px;min-width:0}
+.party-head{display:flex;flex-wrap:wrap;gap:7px 12px;align-items:center;justify-content:space-between}
+.party-head>div{display:grid;gap:2px;min-width:0}
+.party-kicker{font-size:11px;letter-spacing:.12em;font-weight:800;color:#8c7953}
+#party-title{font-size:17px;line-height:1.3;color:#354338}
+.party-countdown{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums;color:#59684a}
+.party-countdown[hidden],#party-next[hidden],#party-end[hidden],#party-start[hidden]{display:none}
+.party-route{display:flex;flex-wrap:wrap;gap:6px}
+.party-stop{display:flex;align-items:center;gap:6px;border:1px dashed #aaa28b;background:#f9efdb;color:#756d58;border-radius:7px 10px 7px 9px;padding:5px 9px;font-size:12px;min-width:0}
+.party-stop b{display:grid;place-items:center;width:19px;height:19px;border:1px solid currentColor;border-radius:50%;font-size:11px;flex:none}
+.party-stop.current{background:#f3d28a;border:1.5px solid #b18843;color:#51442b;font-weight:800}
+.party-stop.done{background:#dce8cf;border:1px solid #9bb18a;color:#466243}
+.party-scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px}
+.party-score{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 6px;align-items:center;min-width:0;background:#fffaf0;border:1px solid #c1b69a;border-radius:8px 6px 9px 7px;padding:6px 8px;font-size:12px}
+.party-score b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.party-score b small{color:#647b54}
+.party-place{width:19px;text-align:center;color:#82734b;font-weight:800}
+.party-score>strong{color:#42583b;font-size:16px}.party-score>strong small{font-size:10px}
+.party-round-points{grid-column:2/-1;color:#82734b;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.party-score.me{outline:1.5px solid #668451}
+.party-score.champion{background:#f9df9a;border:1.5px solid #a57e36}
+.party-note{font-size:12px;line-height:1.4;color:#74664d;margin:0}
+.party-sheet[data-phase=finished]{background:#fae9b5;border-color:#aa8848}
+.party-plan-options{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}
+.party-plan-option{display:flex;gap:5px;align-items:center;padding:6px 8px;background:#fffaf0;border:1px solid #aeb69d;border-radius:7px;font-size:13px;cursor:pointer}
+.party-plan-option input{accent-color:#426947}
+.party-settings-active{padding:8px;background:#dfe8ca;border-radius:7px;font-size:13px;color:#435a3b}
+.room[data-party-phase=between] .stage [data-start],.room[data-party-phase=between] .stage [data-act=rematch],.room[data-party-phase=between] .stage [data-tk-start],.room[data-party-phase=between] .stage [data-uc-start],.room[data-party-phase=between] .stage [data-fighter-start]{display:none!important}
+@media(max-width:550px){.party-sheet{padding:9px;gap:7px}.party-scores{grid-template-columns:repeat(2,minmax(0,1fr))}.party-stop{padding:4px 6px}.party-score{padding:5px;gap:3px}.party-head{gap:6px}.party-round-points{font-size:9px}}
+
+.party-scores[hidden],.party-note[hidden],#party-expand[hidden]{display:none}

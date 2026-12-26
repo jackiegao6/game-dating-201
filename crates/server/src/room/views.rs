@@ -17,6 +17,7 @@ impl Room {
             max_players: self.kind().max_players(),
             phase: self.game.phase_label().to_string(),
             locked: self.password.is_some(),
+            party_active:self.party_active(),
         }
     }
 
@@ -71,6 +72,7 @@ impl Room {
             you: pid.to_string(),
             players: self.player_views(),
             readiness: self.readiness(),
+            party_supported:true,party_plan:self.party_plan(),party:self.party_view(),
             switch_games: self.switch_options(pid),
             can_manage_room: self.can_manage_room(pid),
             host_grace_secs: self.host_grace_secs,

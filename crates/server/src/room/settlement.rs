@@ -22,6 +22,7 @@ impl Room {
     pub fn settle_if_needed(&mut self, now_ms: u64) -> bool {
         let mut changed = false;
         if let Some(outcome) = self.game.take_outcome() {
+            self.record_party_round(&outcome,now_ms);
             self.capture_settlement(outcome, now_ms);
             changed = true;
         }

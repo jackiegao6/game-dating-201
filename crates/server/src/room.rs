@@ -3,6 +3,7 @@
 
 mod delivery;
 mod management;
+mod party;
 mod settlement;
 mod views;
 #[cfg(test)]
@@ -101,6 +102,7 @@ pub struct Room {
     pub recent_removed: Vec<RemovedPlayer>,
     /// 谁是卧底开局的公开昵称快照，结算后用于离场玩家复盘。
     replay_names: Vec<ReplayName>,
+    party: Option<party::PartySeries>,
     pending_settlements: VecDeque<PendingSettlement>,
     last_settlement_failure: Option<Instant>,
 }
@@ -126,6 +128,7 @@ impl Room {
             store: None,
             recent_removed: Vec::new(),
             replay_names: Vec::new(),
+            party:None,
             pending_settlements: VecDeque::new(),
             last_settlement_failure: None,
         }

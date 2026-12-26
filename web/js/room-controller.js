@@ -12,6 +12,7 @@ import { createTank } from './games/tank.js';
 import { createUndercover } from './games/undercover.js';
 import { createFighter } from './games/fighter.js';
 import { createTurnReminder } from './turn-reminder.js';
+import { createPartyController } from './party-controller.js';
 import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 
 // 房间控制器：会话进入/离开、快照、游戏挂载、房间 UI 与实时帧。
@@ -20,6 +21,7 @@ import { setMarkup, setText, setAnchoredMarkup } from './dom-patch.js';
 export function createRoomController({state, app, conn, ctx, account, sendOrQueue, render, go, toast, resetProfile}) {
   const {adoptUser, syncUserPoints} = account;
   const reminder = createTurnReminder();
+  const party = createPartyController(ctx);
 
   /** @param {import("./protocol.generated.js").GameKind} kind @param {HTMLElement} stage @param {import("./game-context.js").GameContext} ctx @returns {import("./controller-types.js").GameController} */
   function createGame(kind, stage, ctx) {
@@ -34,6 +36,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   const FATAL_ERRORS = new Set([
     'room_not_found',
     'room_full',
+    'party_locked',
     'bad_name',
     'already_in_room',
     'bad_password',
@@ -59,6 +62,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
   }
 
   function clearGame() {
+    party.clear();
     reminder.clear();
     if (state.game) {
       try { state.game.destroy(); } catch { /* ignore */ }
@@ -119,6 +123,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
           <button id="ready-toggle" class="btn primary" type="button" aria-pressed="false" hidden></button>
           <div id="ready-roster" class="ready-roster" aria-label="&#x53C2;&#x6218;&#x73A9;&#x5BB6;&#x51C6;&#x5907;&#x72B6;&#x6001;"></div>
         </div>
+        <section id="party-panel" class="party-sheet" aria-label="好友派对赛" hidden></section>
         <dialog id="room-settings" class="room-settings" aria-labelledby="settings-title">
           <div class="settings-head">
             <div><div class="settings-kicker">TABLE NOTES · 桌边规则</div><h2 id="settings-title">房间设置</h2><p id="settings-access" class="muted"></p></div>
@@ -135,8 +140,9 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
               <h3 id="settings-game-title"><span>02</span> <b id="settings-game-name">游戏规则</b></h3>
               <div id="settings-game-fields"></div>
             </section>
+            <section id="party-settings" class="settings-card" hidden></section>
             <section id="manage-room" class="settings-card manage-room" aria-labelledby="settings-manage-title" hidden>
-              <h3 id="settings-manage-title"><span>03</span> 房主管理</h3>
+              <h3 id="settings-manage-title"><span>04</span> 房主管理</h3>
               <form id="switch-game-form" class="switch-game-strip" hidden>
                 <label for="switch-game"><strong>换个游戏</strong><small>同一房间、同一群朋友</small></label>
                 <select id="switch-game" aria-label="选择下一款游戏"></select>
@@ -148,7 +154,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
               <small class="muted">释放离线座位不封禁好友，仍可重新加入。</small>
             </section>
             <section class="settings-card reminder-settings" aria-labelledby="settings-reminder-title">
-              <h3 id="settings-reminder-title"><span>04</span> 我的提醒</h3>
+              <h3 id="settings-reminder-title"><span>05</span> 我的提醒</h3>
               <p class="muted settings-note">仅本浏览器生效，不改变房间规则。音效与震动默认关闭。</p>
               <label class="setting-row" for="reminder-visual"><span><strong>桌边纸签动效</strong><small>轮到自己操作时出现手绘提示。</small></span><input type="checkbox" role="switch" id="reminder-visual"></label>
               <label class="setting-row" for="reminder-title"><span><strong>后台标签页提醒</strong><small>切换到其他标签页时显示当前任务。</small></span><input type="checkbox" role="switch" id="reminder-title"></label>
@@ -222,6 +228,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     };
     state.roomShell = shell;
     reminder.bind();
+    party.bind(requireElement('party-panel',HTMLElement),requireElement('party-settings',HTMLElement),shell.settingsDialog);
 
     shell.copy.addEventListener('click', async () => {
       const url = `${location.origin}/r/${state.code}`;
@@ -359,6 +366,9 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     }
     renderReadiness(shell, v, state.status);
     renderSettings(shell, v, state.status);
+    shell.room.dataset.partyPhase=v.party?.phase||'';
+    if(v.party?.phase==='active'||v.party?.phase==='between')shell.manageGate.disabled=true;
+    party.update(v,state.status);
     updatePointsBadge(v);
     updateLog(shell, v);
 
@@ -370,7 +380,7 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     if (state.gameKey !== v.game_kind || !state.game) {
       if (state.game) {
         shell.input.value = '';
-        toast('房主已切换为' + gameTitle(v.game_kind));
+        toast((v.party?.phase==='active'?(v.party.station===0?'派对赛开始：':'派对赛下一站：'):'房主已切换为') + gameTitle(v.game_kind));
         try { state.game.destroy(); } catch { /* ignore */ }
       }
       state.game = createGame(v.game_kind, shell.stage, ctx);
@@ -378,6 +388,9 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
     }
     state.game.update(v.game, v);
     reminder.update(v,state.status);
+    if(v.party?.phase==='between'){
+      for(const btn of shell.stage.querySelectorAll('[data-start],[data-tk-start],[data-uc-start],[data-fighter-start],[data-act=rematch]'))if(btn instanceof HTMLButtonElement)btn.disabled=true;
+    }
     if (v.readiness?.enforced && v.readiness.open) {
       for (const btn of shell.stage.querySelectorAll('[data-start], [data-tk-start], [data-uc-start], [data-fighter-start]')) {
         if (!(btn instanceof HTMLButtonElement)) continue;
@@ -472,7 +485,10 @@ export function createRoomController({state, app, conn, ctx, account, sendOrQueu
       updateConnBadge();
       if (state.roomShell?.readyToggle) state.roomShell.readyToggle.disabled = state.status !== 'open';
       if (state.roomShell?.switchSelect) updateSwitchButton(state.roomShell, state.view, state.status);
-      if (state.roomShell?.manageRoom && state.view) renderSettings(state.roomShell, state.view, state.status);
+      if (state.roomShell?.manageRoom && state.view) {renderSettings(state.roomShell, state.view, state.status);
+        if(state.view.party?.phase==='active'||state.view.party?.phase==='between')state.roomShell.manageGate.disabled=true;
+        party.update(state.view,state.status);
+      }
   }
   /** @param {import("./protocol.generated.js").DrawEvent} event */
   function handleDraw(event) {

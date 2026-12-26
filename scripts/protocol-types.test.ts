@@ -18,6 +18,9 @@ ctx.send({type:'action',action:{type:'select_fighter',style:'azure'}});
 ctx.send({type:'action',action:{type:'set_fighter_mode',mode:'teams',team_pattern:0}});
 ctx.send({type:'fighter_input',input:{dash:true,dodge:false}});
 ctx.send({type:'action',action:{type:'set_fighter_arena',arena:'rooftop'}});
+ctx.send({type:'start_party',games:['gomoku','fighter']});
+ctx.send({type:'party_next'});
+ctx.send({type:'end_party'});
 // @ts-expect-error unknown arenas are rejected.
 ctx.send({type:'action',action:{type:'set_fighter_arena',arena:'unknown'}});
 // @ts-expect-error only the authoritative solo/teams modes are permitted.

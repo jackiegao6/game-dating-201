@@ -1,30 +1,13 @@
 //! 房间内请求：房主管理、准备、切换游戏以及各游戏动作与同步。
 use std::time::{Duration, Instant};
-use protocol::{DrawEvent, GameAction, GameKind, ServerMsg, TimeControl, MAX_CHAT_LEN};
-use engine::{draw_guess::DrawGuess, gomoku::Gomoku, tank::TankGame, fighter::FighterGame, undercover::Undercover, Game};
-use crate::state::{now_ms, random_u64};
+use protocol::{DrawEvent, GameAction, GameKind, ServerMsg, MAX_CHAT_LEN};
+use crate::state::{now_ms, new_game};
 use super::membership::{current_room, is_current_conn};
 use super::{err, RequestCtx};
 
 /// 同一连接两次「猜词 / 聊天」的最小间隔（毫秒），防止刷屏放大广播。
 const GUESS_MIN_INTERVAL_MS: u64 = 250;
 
-pub(super) fn new_game(kind: GameKind, time: Option<TimeControl>, wait_ready: bool) -> Box<dyn Game> {
-    match kind {
-        GameKind::Gomoku => {
-            let mut g = Gomoku::new();
-            g.set_auto_start(!wait_ready);
-            if let Some(t) = time {
-                g.configure(t.total_secs, t.move_secs);
-            }
-            Box::new(g)
-        }
-        GameKind::DrawGuess => Box::new(DrawGuess::new(random_u64())),
-        GameKind::Tank => Box::new(TankGame::new(random_u64())),
-        GameKind::Undercover => Box::new(Undercover::new(random_u64())),
-        GameKind::Fighter => Box::new(FighterGame::new()),
-    }
-}
 
 pub(super) async fn manage_player(req: RequestCtx<'_>, target: &str, transfer: bool) {
     let RequestCtx { state, conn_id, out, session } = req;
@@ -85,6 +68,19 @@ pub(super) async fn switch_game(req: RequestCtx<'_>, from: GameKind, game: GameK
     }
 }
 
+pub(super) async fn party(req:RequestCtx<'_>, games:Option<Vec<GameKind>>, end:bool) {
+    let RequestCtx { state, conn_id, out, session } = req;
+    let Some(arc)=current_room(state,session,out).await else{return};
+    let pid=session.as_ref().unwrap().player.clone();
+    let now=now_ms();
+    let mut r=arc.lock().await;
+    if !is_current_conn(&r,&pid,conn_id){return;}
+    let result=if let Some(games)=games {r.start_party(&pid,games,now)}
+    else if end {r.end_party(&pid,now)}
+    else {r.next_party(&pid,now)};
+    match result {Ok(())=>r.broadcast(now),Err(e)=>out.send(err(e.code,&e.message))}
+}
+
 pub(super) async fn ready(req: RequestCtx<'_>, ready: bool) {
     let RequestCtx { state, conn_id, out, session } = req;
     let Some(arc) = current_room(state, session, out).await else { return };
@@ -112,6 +108,14 @@ pub(super) async fn action(req: RequestCtx<'_>, action: GameAction) {
     let seats = r.seats();
     let host = r.host.clone();
     let readiness = r.readiness();
+    if r.party_between() {
+        out.send(err("party_between","本站已结束，请等待派对赛下一站"));
+        return;
+    }
+    if r.party_active() && matches!(&action,GameAction::SetFighterMode{mode:protocol::FighterMode::Teams,..}) && seats.len()!=4{
+        out.send(err("party_mode","只有四人派对赛可以切换 2v2 模式"));
+        return;
+    }
     if matches!(&action, GameAction::Start) && pid != host {
         out.send(err("not_host", "只有房主可以开始游戏"));
         return;

@@ -2357,6 +2357,54 @@ async function testFighterUi(){
   }finally{pages.forEach(p=>p.close());}
 }
 
+async function testPartyUi(){
+  console.log('\n== Party route / station / scoreboard UI ==');
+  const host=await Page.open(APP),pages=[host],suffix=Date.now().toString(36).slice(-5);
+  try{
+    await host.wait("!!document.querySelector('#name-input')",'party lobby');
+    await resetToGuest(host,'party guest session');await setInput(host,'#name-input','TourA'+suffix);
+    await host.eval("document.querySelector('[data-create=fighter]').click()");
+    const code=await host.wait("(()=>{const v=document.querySelector('#room-code')?.textContent;return /^[A-Z0-9]{6}$/.test(v||'')?v:''})()",'party room');
+    const guest=await Page.open(APP+'/r/'+code);pages.push(guest);
+    await guest.wait("!!document.querySelector('#join-name')",'party join');
+    await setInput(guest,'#join-name','TourB'+suffix);await guest.eval("document.querySelector('#join-go').click()");
+    await host.wait("document.querySelectorAll('#players .chip').length===2",'two seats');
+    await host.send('Page.bringToFront');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    await host.wait("!document.querySelector('#party-start').disabled",'party setting');
+    ok(await host.eval("[...document.querySelectorAll('[data-party-game]')].map(e=>e.dataset.partyGame).join(',')==='gomoku,tank,fighter'"),'party plan matches player count');
+    await host.eval("document.querySelector('[data-party-game=tank]').click();document.querySelector('#party-start').click()");
+    await host.wait("!document.querySelector('#party-panel').hidden && document.querySelector('.room').dataset.gameKind==='gomoku'&&!document.querySelector('#room-settings').open",'party begins without room change');
+    ok(await host.eval("document.querySelectorAll('.party-stop').length===2 && document.querySelector('.party-stop.current').textContent.includes('五子棋') && !document.querySelector('#ready-strip').hidden"),'route current station and readiness displayed');
+    await guest.wait("!!document.querySelector('#gm-canvas')&&!document.querySelector('#party-panel').hidden",'guest follows route');
+    await host.eval("document.querySelector('#ready-toggle').click()");
+    await guest.eval("document.querySelector('#ready-toggle').click()");
+    await guest.wait("!!document.querySelector('[data-act=resign]')",'gomoku playing');
+    await host.wait("document.querySelector('#party-scores').hidden&&!document.querySelector('#party-expand').hidden",'compact live score');
+    await host.eval("document.querySelector('#party-expand').click()");
+    ok(await host.eval("!document.querySelector('#party-scores').hidden"),'scoreboard is collapsible during active games');
+    await guest.eval("window.confirm=()=>true;document.querySelector('[data-act=resign]').click()");
+    await host.wait("document.querySelector('#party-panel').dataset.phase==='between'",'station result');
+    ok(await host.eval("document.querySelector('.party-score.me strong').textContent.includes('3') && !document.querySelector('#party-countdown').hidden && getComputedStyle(document.querySelector('[data-act=rematch]')).display==='none'"),'real station score, countdown and duplicate rematch hidden');
+    if(process.env.UI_SCREENSHOT_DIR){
+      const {writeFile}=await import('node:fs/promises'),{join}=await import('node:path');
+      const {data}=await host.send('Page.captureScreenshot',{format:'png'});await writeFile(join(process.env.UI_SCREENSHOT_DIR,'party-between.png'),Buffer.from(data,'base64'));
+    }
+    await host.send('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+    await sleep(100);
+    ok(await host.eval("document.documentElement.scrollWidth<=document.documentElement.clientWidth+1"),'party score panel fits narrow mobile');
+    await host.eval("document.querySelector('#party-next').click()");
+    await host.wait("document.querySelector('.room').dataset.gameKind==='fighter'&&document.querySelector('.party-stop.current').textContent.includes('纸上擂台')",'next station');
+    ok(await host.eval("location.pathname.endsWith('/"+code+"')&&document.querySelector('.party-score.me strong').textContent.includes('3')"),'station switch preserves route and score');
+    await guest.wait("!!document.querySelector('.fg-canvas')",'guest follows next station');
+    await host.eval("document.querySelector('#room-settings-btn').click()");
+    await host.eval("window.confirm=()=>true;document.querySelector('#party-end').click()");
+    await host.wait("document.querySelector('#party-panel').dataset.phase==='cancelled'",'cancel series');
+    ok(await host.eval("document.querySelector('.party-score.me strong').textContent.includes('3')&&!document.querySelector('#party-start').disabled"),'completed station scores remain on cancel');
+    ok(pages.every(p=>p.errors.length===0),'party pages no exceptions');
+  }finally{pages.forEach(p=>p.close());}
+}
+
 async function testFighterArenasUi(){
   console.log('\n== Paper arena maps and mobility UI ==');
   const host=await Page.open(APP),pages=[host],suffix=Date.now().toString(36).slice(-5);
@@ -2495,6 +2543,7 @@ async function testLegacyFighterGuard(){
 
 try {
   if(process.env.UI_LEGACY_FIGHTER_ONLY==='1'){await testLegacyFighterGuard();console.log('Legacy runtime checks passed: '+passed);process.exit(0);}
+  if(process.env.UI_PARTY_ONLY==='1'){await testPartyUi(); console.log('Party UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_ARENA_ONLY==='1'){await testFighterArenasUi();console.log('Fighter arena UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_TEAM_ONLY==='1'){await testFighterTeamsUi();console.log('Fighter teams UI checks passed: '+passed);process.exit(0);}
   if(process.env.UI_FIGHTER_ONLY==='1'){await testFighterUi();console.log('Fighter UI checks passed: '+passed);process.exit(0);}
@@ -2563,6 +2612,7 @@ try {
   await testFighterUi();
   await testFighterTeamsUi();
   await testFighterArenasUi();
+  await testPartyUi();
   console.log(`\n浏览器端到端全部通过（${passed} 项断言）`);
   process.exit(0);
 } catch (e) {

@@ -23,6 +23,7 @@ export declare const GOMOKU_SIZE: 15;
 export declare const MAX_CHAT_LEN: 120;
 export declare const MAX_GUESS_LEN: 40;
 export declare const MAX_NAME_LEN: 16;
+export declare const PARTY_BREAK_MS: 10000;
 export declare const ROOM_CODE_ALPHABET: "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 export declare const ROOM_CODE_LEN: 6;
 export declare const TANK_COLS: 20;
@@ -61,6 +62,9 @@ export type ClientMsg =
   | { "type": "action"; "action": GameAction; }
   | { "type": "ready"; "ready": boolean; }
   | { "type": "switch_game"; "from": GameKind; "game": GameKind; }
+  | { "type": "start_party"; "games"?: Array<GameKind>; }
+  | { "type": "party_next"; }
+  | { "type": "end_party"; }
   | { "type": "transfer_host"; "target": PlayerId; }
   | { "type": "remove_offline"; "target": PlayerId; }
   | { "type": "set_ready_gate"; "wait_ready": boolean; }
@@ -190,6 +194,20 @@ export type MatchPoint = { "name": string; "points": number; };
 
 export type MatchRecord = { "ts": number; "game": GameKind; "room": string; "players": Array<string>; "winner"?: string | null; "winner_label"?: string | null; "points"?: Array<MatchPoint>; "detail"?: string | null; };
 
+export type PartyAward = { "player": PlayerId; "points": number; };
+
+export type PartyPhase =
+  | "active"
+  | "between"
+  | "finished"
+  | "cancelled";
+
+export type PartyRound = { "game": GameKind; "awards": Array<PartyAward>; };
+
+export type PartyScore = { "player": PlayerId; "name": string; "total": number; };
+
+export type PartyView = { "phase": PartyPhase; "games": Array<GameKind>; "station": number; "scores": Array<PartyScore>; "rounds": Array<PartyRound>; "next_at_ms": number; "champions": Array<PlayerId>; "reason"?: string | null; };
+
 export type PersonalMatchResult = { "game": GameKind; "outcome": PersonalOutcome; "points"?: number | null; };
 
 export type PersonalOutcome =
@@ -210,9 +228,9 @@ export type ReadinessView = { "enforced": boolean; "open": boolean; "ready_count
 
 export type ReplayName = { "player": PlayerId; "name": string; };
 
-export type RoomSummary = { "room": string; "game_kind": GameKind; "host": string; "players": number; "online_players"?: number; "max_players": number; "readiness"?: ReadinessView; "phase": string; "locked": boolean; };
+export type RoomSummary = { "room": string; "game_kind": GameKind; "host": string; "players": number; "online_players"?: number; "max_players": number; "readiness"?: ReadinessView; "phase": string; "locked": boolean; "party_active"?: boolean; };
 
-export type RoomView = { "room": string; "host": PlayerId; "you": PlayerId; "players": Array<PlayerView>; "readiness"?: ReadinessView; "switch_games"?: Array<SwitchGameOption>; "can_manage_room"?: boolean; "host_grace_secs"?: number; "host_grace_max_secs"?: number; "settlement_pending"?: boolean; "replay_names"?: Array<ReplayName>; "game_kind": GameKind; "game": GameView; "log": Array<LogEntry>; "now_ms": number; };
+export type RoomView = { "room": string; "host": PlayerId; "you": PlayerId; "players": Array<PlayerView>; "party_supported"?: boolean; "party_plan"?: Array<GameKind>; "party"?: PartyView | null; "readiness"?: ReadinessView; "switch_games"?: Array<SwitchGameOption>; "can_manage_room"?: boolean; "host_grace_secs"?: number; "host_grace_max_secs"?: number; "settlement_pending"?: boolean; "replay_names"?: Array<ReplayName>; "game_kind": GameKind; "game": GameView; "log": Array<LogEntry>; "now_ms": number; };
 
 export type RoundScore = { "player": PlayerId; "gained": number; "guess_order"?: number | null; "is_drawer": boolean; };
 

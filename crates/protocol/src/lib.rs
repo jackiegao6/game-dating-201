@@ -153,6 +153,10 @@ pub enum ClientMsg {
     Ready { ready: bool },
     /// 房主在等待或结算期间切换游戏；from 防止过时的操作误切当前游戏。
     SwitchGame { from: GameKind, game: GameKind },
+    /// Room-level multi-game tournament. Empty route chooses all eligible games.
+    StartParty { #[serde(default)] games: Vec<GameKind> },
+    PartyNext,
+    EndParty,
     /// 等待/结算时房主可移交给在线玩家。
     TransferHost { target: PlayerId },
     /// 等待/结算时释放离线席位，不封禁该用户。
@@ -429,6 +433,7 @@ pub struct RoomSummary {
     /// waiting（等人/等待开始）| playing（进行中）| ended（一局结束）
     pub phase: String,
     pub locked: bool,
+    #[serde(default)] pub party_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -454,12 +459,53 @@ pub struct SwitchGameOption {
     pub max_players: usize,
 }
 
+pub const PARTY_BREAK_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartyPhase { Active, Between, Finished, Cancelled }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyScore {
+    pub player: PlayerId,
+    pub name: String,
+    pub total: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyAward {
+    pub player: PlayerId,
+    pub points: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyRound {
+    pub game: GameKind,
+    pub awards: Vec<PartyAward>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyView {
+    pub phase: PartyPhase,
+    pub games: Vec<GameKind>,
+    /// Zero-based current station. On finish it stays at the last station.
+    pub station: usize,
+    pub scores: Vec<PartyScore>,
+    pub rounds: Vec<PartyRound>,
+    pub next_at_ms: u64,
+    pub champions: Vec<PlayerId>,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomView {
     pub room: String,
     pub host: PlayerId,
     pub you: PlayerId,
     pub players: Vec<PlayerView>,
+    #[serde(default)]
+    pub party_supported: bool,
+    #[serde(default)]
+    pub party_plan: Vec<GameKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party: Option<PartyView>,
     #[serde(default)]
     pub readiness: ReadinessView,
     /// 非房主、对局进行中为空。人数超限的选项由客户端禁用，服务端仍检查。
